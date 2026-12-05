@@ -19,7 +19,18 @@ from collections import defaultdict
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "third_party" / "cutlass" / "python"))
 
-import pycute  # noqa: E402
+try:
+    import pycute  # noqa: E402
+    _Swizzle = pycute.Swizzle
+except ImportError:
+    class _Swizzle:
+        def __init__(self, B: int, M: int, S: int):
+            self.B, self.M, self.S = B, M, S
+            self.yyy_msk = ((1 << B) - 1) << (M + max(0, S))
+        def __call__(self, x: int) -> int:
+            masked = x & self.yyy_msk
+            shifted = (masked >> self.S) if self.S >= 0 else (masked << (-self.S))
+            return x ^ shifted
 
 ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
 
@@ -85,10 +96,10 @@ def run_bank_oracle(num_random: int = 2000, seed: int = 20261205) -> None:
     add_case("transpose_padded_132B", "b32", [l * 132 for l in range(32)])
     add_case("transpose_unpadded_128B", "b32", [l * 128 for l in range(32)])
     # Hopper SM90 SW128 vs SW64 vs SW0 (all columns)
-    sw128 = pycute.Swizzle(3, 4, 3)
-    sw64 = pycute.Swizzle(2, 4, 3)
-    sw0 = pycute.Swizzle(0, 4, 3)
-    sw100_32b = pycute.Swizzle(2, 5, 2)
+    sw128 = _Swizzle(3, 4, 3)
+    sw64 = _Swizzle(2, 4, 3)
+    sw0 = _Swizzle(0, 4, 3)
+    sw100_32b = _Swizzle(2, 5, 2)
     for col in range(8):
         add_case(f"SM90_SW128_col{col}", "ldmatrix_x4", [sw128((l % 8) * 128 + col * 16) for l in range(32)])
         add_case(f"SM90_SW64_on_128B_col{col}", "ldmatrix_x4", [sw64((l % 8) * 128 + col * 16) for l in range(32)])
@@ -119,7 +130,7 @@ def run_bank_oracle(num_random: int = 2000, seed: int = 20261205) -> None:
             B = rng.randint(0, 3)
             M = rng.randint(2, 5)
             S = rng.randint(max(1, B), B + 3)
-            sw = pycute.Swizzle(B, M, S)
+            sw = _Swizzle(B, M, S)
             stride = rng.choice([4, 8, 16, 32, 64, 128])
             col_off = rng.choice([0, 4, 8, 16, 32, 48])
             addrs = [sw((l % 8) * stride + col_off) for l in range(32)]

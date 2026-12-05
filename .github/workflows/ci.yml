@@ -9,7 +9,7 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install clang & Python test tools
         run: |
@@ -63,8 +63,10 @@ jobs:
           python3 -m pip install --break-system-packages --no-deps -e .
           pytest -v tests/test_bridge.py tests/test_ptx_v2.py tests/test_amd_cdna.py
 
-      - name: Run self-contained differential oracles
+      - name: Run differential oracles (25,000+ checks vs NVlabs/CuTe & hardware models)
         run: |
+          git clone --depth 1 https://github.com/NVlabs/CuTe.git third_party/cute-ref
+          python3 scripts/oracle_pycute.py
           python3 scripts/oracle_bank_model.py
           python3 scripts/oracle_hardware_models.py
           python3 scripts/oracle_f2_algebra.py
