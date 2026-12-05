@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """
-Unified `tilecert` CLI wrapping both:
+Unified `tilecert` CLI wrapping:
   - Native Lean 4 layout verifier (`tilecert-lean`: parse, check, scan, export, check-2d, check-tma, check-ptx-expr)
-  - TileCert v2 NVPTX multi-thread CTA verifier (`check-ptx`, `emit-certs`, `sweep`)
+  - TileCert NVPTX CTA & memory-hierarchy verifiers (`check-ptx`, `audit-ptx`, `audit-binary`, `wrap-nvcc`)
+  - Certificate emission & sweeps (`emit-certs`, `sweep`)
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
+from typing import Any, Dict, List, Optional, Tuple
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
@@ -28,6 +35,464 @@ def _delegate_lean(subcmd: str, rest: list[str]) -> int:
         )
         return 2
     return subprocess.run([LEAN_CLI, subcmd] + rest).returncode
+
+
+def _detect_ptx_arch(ptx_text: str, default: str = "sm_100a") -> str:
+    m = re.search(r"^\s*\.target\s+(sm_[0-9a-zA-Z_]+)", ptx_text, flags=re.M)
+    return m.group(1) if m else default
+
+
+def _split_cuobjdump_ptx(dump_text: str) -> List[Tuple[str, str]]:
+    """
+    Split `cuobjdump --dump-ptx` output into `(arch, ptx_module_text)` pairs.
+    Each embedded fatbin PTX section starts with `.version X.Y`.
+    """
+    sections: List[Tuple[str, str]] = []
+    cur_lines: List[str] = []
+    in_ptx = False
+    for ln in dump_text.splitlines():
+        if re.match(r"^\s*\.version\s+\d+\.\d+", ln):
+            if in_ptx and cur_lines:
+                txt = "\n".join(cur_lines)
+                sections.append((_detect_ptx_arch(txt), txt))
+            cur_lines = [ln]
+            in_ptx = True
+        elif in_ptx:
+            if ln.startswith("Fatbin ") or ln.startswith("====="):
+                txt = "\n".join(cur_lines)
+                sections.append((_detect_ptx_arch(txt), txt))
+                cur_lines = []
+                in_ptx = False
+            else:
+                cur_lines.append(ln)
+    if in_ptx and cur_lines:
+        txt = "\n".join(cur_lines)
+        sections.append((_detect_ptx_arch(txt), txt))
+    return sections
+
+
+def _find_cuobjdump() -> Optional[str]:
+    env_bin = os.environ.get("TILECERT_CUOBJDUMP")
+    if env_bin and os.path.isfile(env_bin):
+        return env_bin
+    found = shutil.which("cuobjdump")
+    if found:
+        return found
+    for cand in (
+        "/usr/local/cuda/bin/cuobjdump",
+        os.path.join(REPO_ROOT, ".venv/lib/python3.13/site-packages/nvidia/cuda_cuobjdump/bin/cuobjdump"),
+        os.path.join(REPO_ROOT, ".venv/lib/python3.12/site-packages/nvidia/cuda_cuobjdump/bin/cuobjdump"),
+    ):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _audit_to_dict(a: Any, source: str, arch: str) -> Dict[str, Any]:
+    return {
+        "source": source,
+        "arch": arch,
+        "name": a.name,
+        "ok": a.ok,
+        "ptx_lines": a.ptx_lines,
+        "static_smem_bytes": a.static_smem_bytes,
+        "local_spill_ops": a.local_spill_ops,
+        "ldmatrix_ops": a.ldmatrix_ops,
+        "stmatrix_ops": a.stmatrix_ops,
+        "wgmma_ops": a.wgmma_ops,
+        "tcgen05_mma_ops": a.tcgen05_mma_ops,
+        "tma_ops": a.tma_ops,
+        "tmem_alloc_cols": a.tmem_alloc_cols,
+        "tmem_stores": len(a.tmem_report.stores),
+        "tmem_store_packing": a.tmem_report.store_packing,
+        "tmem_loads": len(a.tmem_report.loads),
+        "tmem_load_packing": a.tmem_report.load_packing,
+        "tmem_max_end_col": a.tmem_report.max_single_instr_end_col,
+        "smem_sites_total": a.smem_sites_total,
+        "smem_sites_sliced": a.smem_sites_sliced,
+        "smem_sites_verified_bcf": a.smem_sites_verified_bcf,
+        "smem_sites_bank_conflicts": a.smem_sites_bank_conflicts,
+        "smem_site_reports": [
+            {
+                "pc": sr.pc,
+                "opcode": sr.opcode,
+                "access_bytes": sr.access_bytes,
+                "sexpr": sr.sexpr,
+                "iv_strides": sr.iv_strides,
+                "max_way": sr.max_way,
+                "bank_conflict_free": sr.bank_conflict_free,
+                "lean_verified": sr.lean_verified,
+                "witness": sr.witness,
+            }
+            for sr in a.smem_site_reports
+        ],
+        "errors": list(a.errors),
+        "warnings": list(a.warnings),
+    }
+
+
+def _to_sarif(records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """Build a SARIF 2.1.0 report for GitHub Code Scanning / CI integration."""
+    results: List[Dict[str, Any]] = []
+    for rec in records:
+        src = rec["source"]
+        kname = rec["name"]
+        for err in rec["errors"]:
+            results.append({
+                "ruleId": "tilecert/memory-layout-error",
+                "level": "error",
+                "message": {"text": f"[{kname}] {err}"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": src}}}],
+            })
+        for warn in rec["warnings"]:
+            results.append({
+                "ruleId": "tilecert/memory-layout-warning",
+                "level": "warning",
+                "message": {"text": f"[{kname}] {warn}"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": src}}}],
+            })
+    return {
+        "version": "2.1.0",
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "TileCert",
+                        "version": "0.1.0",
+                        "informationUri": "https://github.com/djsaunde/tilecert",
+                        "rules": [
+                            {
+                                "id": "tilecert/memory-layout-error",
+                                "shortDescription": {"text": "TileCert GPU memory-layout / TMEM / TMA violation"},
+                            },
+                            {
+                                "id": "tilecert/memory-layout-warning",
+                                "shortDescription": {"text": "TileCert GPU memory-layout warning (spills / alignment / packing)"},
+                            },
+                        ],
+                    }
+                },
+                "results": results,
+            }
+        ],
+    }
+
+
+def _print_audit_record(rec: Dict[str, Any], stream=sys.stdout) -> None:
+    st = "PASS" if rec["ok"] else "FAIL"
+    short = rec["name"][:46]
+    print(
+        f"  [{st}] {short:46s} arch={rec['arch']:8s} smem={rec['static_smem_bytes']:6d}B "
+        f"spills={rec['local_spill_ops']:3d} ldm={rec['ldmatrix_ops']:2d} stm={rec['stmatrix_ops']:2d} "
+        f"wgmma={rec['wgmma_ops']:3d} tc05={rec['tcgen05_mma_ops']:2d} tma={rec['tma_ops']:2d} "
+        f"tmem={str(rec['tmem_alloc_cols']):4s} sites={rec['smem_sites_sliced']}/{rec['smem_sites_total']} "
+        f"(bcf={rec['smem_sites_verified_bcf']},conf={rec['smem_sites_bank_conflicts']})",
+        file=stream,
+    )
+    for e in rec["errors"]:
+        print(f"      ERROR: {e}", file=stream)
+    for w in rec["warnings"]:
+        print(f"      WARN : {w}", file=stream)
+
+
+def _audit_ptx_text(
+    ptx_text: str,
+    source: str,
+    arch: Optional[str] = None,
+    verify_smem_sites: bool = True,
+    use_lean: bool = False,
+) -> List[Dict[str, Any]]:
+    from tilecert_ptx import audit_ptx_module
+
+    eff_arch = arch or _detect_ptx_arch(ptx_text)
+    audits = audit_ptx_module(
+        ptx_text,
+        arch=eff_arch,
+        verify_smem_sites=verify_smem_sites,
+        use_lean=use_lean,
+        lean_cli_path=LEAN_CLI,
+    )
+    return [_audit_to_dict(a, source=source, arch=eff_arch) for a in audits]
+
+
+def _collect_artifact_files(paths: List[str]) -> List[str]:
+    exts = (".ptx", ".cubin", ".fatbin", ".o", ".so", ".a")
+    out: List[str] = []
+    for p in paths:
+        if os.path.isdir(p):
+            for root, _, files in os.walk(p):
+                for fn in sorted(files):
+                    if fn.endswith(exts) or ".so." in fn:
+                        out.append(os.path.join(root, fn))
+        else:
+            out.append(p)
+    return out
+
+
+def _audit_artifact_file(
+    path: str,
+    arch: Optional[str],
+    verify_smem_sites: bool,
+    use_lean: bool,
+    cuobjdump: Optional[str],
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    if path.endswith(".ptx"):
+        with open(path, "r", errors="replace") as f:
+            txt = f.read()
+        return _audit_ptx_text(txt, source=path, arch=arch, verify_smem_sites=verify_smem_sites, use_lean=use_lean), None
+
+    if not cuobjdump:
+        return [], f"cuobjdump not found (required to extract PTX from binary artifact {path})"
+    res = subprocess.run([cuobjdump, "--dump-ptx", path], text=True, capture_output=True)
+    if res.returncode != 0:
+        return [], f"cuobjdump failed on {path}: {res.stderr.strip()}"
+    sections = _split_cuobjdump_ptx(res.stdout)
+    records: List[Dict[str, Any]] = []
+    for sec_arch, ptx_txt in sections:
+        records.extend(
+            _audit_ptx_text(
+                ptx_txt,
+                source=path,
+                arch=arch or sec_arch,
+                verify_smem_sites=verify_smem_sites,
+                use_lean=use_lean,
+            )
+        )
+    return records, None
+
+
+def _cmd_audit_ptx_or_binary(argv: list[str], prog: str) -> int:
+    p = argparse.ArgumentParser(prog=prog)
+    p.add_argument("paths", nargs="+", help="PTX file(s), CUDA binaries (.cubin/.o/.so/.a), or directories")
+    p.add_argument("--arch", default=None, help="Override target SM arch (auto-detected from .target by default)")
+    p.add_argument("--lean", action="store_true", help="Cross-verify sliced SMEM address expressions with native tilecert-lean")
+    p.add_argument("--no-smem-sites", action="store_true", help="Skip per-site symbolic SMEM slicing")
+    p.add_argument("--json", dest="json_out", default=None, help="Write JSON audit report to path")
+    p.add_argument("--sarif", dest="sarif_out", default=None, help="Write SARIF 2.1.0 report to path")
+    p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
+    p.add_argument("--quiet", action="store_true", help="Suppress per-kernel stdout lines")
+    args = p.parse_args(argv)
+
+    cuobjdump = _find_cuobjdump()
+    files = _collect_artifact_files(args.paths)
+    all_records: List[Dict[str, Any]] = []
+    had_tool_error = False
+
+    for fp in files:
+        if not os.path.exists(fp):
+            print(f"ERROR: path not found: {fp}", file=sys.stderr)
+            had_tool_error = True
+            continue
+        recs, err = _audit_artifact_file(
+            fp,
+            arch=args.arch,
+            verify_smem_sites=(not args.no_smem_sites),
+            use_lean=args.lean,
+            cuobjdump=cuobjdump,
+        )
+        if err:
+            print(f"ERROR: {err}", file=sys.stderr)
+            had_tool_error = True
+            continue
+        if not args.quiet:
+            print(f"[TileCert] {fp}: {len(recs)} kernel(s)")
+            for r in recs:
+                _print_audit_record(r)
+        all_records.extend(recs)
+
+    if args.json_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
+        with open(args.json_out, "w") as f:
+            json.dump(all_records, f, indent=2)
+    if args.sarif_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.sarif_out)), exist_ok=True)
+        with open(args.sarif_out, "w") as f:
+            json.dump(_to_sarif(all_records), f, indent=2)
+
+    n_err = sum(1 for r in all_records if not r["ok"])
+    n_warn = sum(1 for r in all_records if r["warnings"])
+    if not args.quiet:
+        print(f"SUMMARY: kernels={len(all_records)} passed={len(all_records) - n_err} failed={n_err} with_warnings={n_warn}")
+    if had_tool_error:
+        return 2
+    if n_err > 0 or (args.strict and n_warn > 0):
+        return 1
+    return 0
+
+
+def _find_real_nvcc(explicit: Optional[str]) -> Optional[str]:
+    if explicit:
+        return explicit
+    env_nvcc = os.environ.get("TILECERT_REAL_NVCC")
+    if env_nvcc and os.path.isfile(env_nvcc):
+        return env_nvcc
+    self_paths = {
+        os.path.realpath(os.path.join(SCRIPTS_DIR, "tilecert-nvcc")),
+        os.path.realpath(sys.argv[0]),
+    }
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        cand = os.path.join(d, "nvcc")
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            if os.path.realpath(cand) not in self_paths:
+                return cand
+    if os.path.isfile("/usr/local/cuda/bin/nvcc"):
+        return "/usr/local/cuda/bin/nvcc"
+    return None
+
+
+def _build_ptx_sidecar_args(nvcc_args: List[str], out_ptx: str) -> Optional[List[str]]:
+    """
+    Transform a normal `nvcc` compile invocation into a `-ptx -o <out_ptx>` sidecar command.
+    Returns `None` if the invocation is not a CUDA compile (e.g., `--version`, link-only).
+    """
+    skip_flags = {"-c", "--compile", "-cubin", "--cubin", "-fatbin", "--fatbin", "-shared", "--shared", "-E", "-M", "-MM", "-MD", "-MMD"}
+    has_cu = any(a.endswith((".cu", ".cuh")) for a in nvcc_args)
+    if not has_cu:
+        return None
+    out: List[str] = []
+    i = 0
+    while i < len(nvcc_args):
+        a = nvcc_args[i]
+        if a in skip_flags:
+            i += 1
+            continue
+        if a in ("-o", "--output-file"):
+            i += 2
+            continue
+        if a.startswith("-o") and len(a) > 2:
+            i += 1
+            continue
+        if a in ("-MF", "-MT", "-MQ"):
+            i += 2
+            continue
+        out.append(a)
+        i += 1
+    out.extend(["-ptx", "-o", out_ptx])
+    return out
+
+
+def _cmd_wrap_nvcc(argv: list[str]) -> int:
+    """
+    Drop-in `nvcc` compiler interceptor (`CMAKE_CUDA_COMPILER` / `NVCC` wrapper):
+      1. Executes the real `nvcc` verbatim (never breaks or alters normal builds).
+      2. Extracts PTX from the compiled output (directly if `-ptx`, via `cuobjdump --dump-ptx`
+         on `.o/.cubin/.so`, or via a sidecar `-ptx` pass if no PTX was embedded).
+      3. Runs TileCert's automated PTX audit + symbolic SMEM slicing and writes a JSON report
+         to `TILECERT_REPORT_DIR` (default `.tilecert_reports/`).
+    """
+    real_nvcc: Optional[str] = None
+    report_dir = os.environ.get("TILECERT_REPORT_DIR", ".tilecert_reports")
+    use_lean = os.environ.get("TILECERT_LEAN", "0") == "1"
+    strict = os.environ.get("TILECERT_STRICT", "0") == "1"
+    verify_sites = os.environ.get("TILECERT_NO_SMEM_SITES", "0") != "1"
+
+    nvcc_args: List[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            nvcc_args.extend(argv[i + 1 :])
+            break
+        if a == "--real-nvcc" and i + 1 < len(argv):
+            real_nvcc = argv[i + 1]
+            i += 2
+            continue
+        if a == "--report-dir" and i + 1 < len(argv):
+            report_dir = argv[i + 1]
+            i += 2
+            continue
+        if a == "--lean":
+            use_lean = True
+            i += 1
+            continue
+        if a == "--strict":
+            strict = True
+            i += 1
+            continue
+        if a == "--no-smem-sites":
+            verify_sites = False
+            i += 1
+            continue
+        nvcc_args.append(a)
+        i += 1
+
+    nvcc_bin = _find_real_nvcc(real_nvcc)
+    if not nvcc_bin:
+        print("ERROR: TileCert wrap-nvcc could not locate real `nvcc` (set TILECERT_REAL_NVCC or --real-nvcc)", file=sys.stderr)
+        return 2
+
+    # 1. Always run the real nvcc command transparently first
+    rc = subprocess.run([nvcc_bin] + nvcc_args).returncode
+    if rc != 0:
+        return rc
+
+    # Skip info-only invocations (`--version`, `-V`, `--help`)
+    if any(f in nvcc_args for f in ("--version", "-V", "--help", "-h", "-E", "-M", "-MM")):
+        return 0
+
+    # Determine output file path (`-o <path>` or `-o<path>`)
+    out_path: Optional[str] = None
+    for idx, a in enumerate(nvcc_args):
+        if a in ("-o", "--output-file") and idx + 1 < len(nvcc_args):
+            out_path = nvcc_args[idx + 1]
+        elif a.startswith("-o") and len(a) > 2:
+            out_path = a[2:]
+
+    is_ptx_mode = ("-ptx" in nvcc_args) or ("--ptx" in nvcc_args)
+    cu_inputs = [a for a in nvcc_args if a.endswith((".cu", ".cuh"))]
+    source_label = cu_inputs[0] if cu_inputs else (out_path or "nvcc_unit")
+
+    records: List[Dict[str, Any]] = []
+    # Strategy A: output is already a `.ptx` file
+    if is_ptx_mode and out_path and os.path.isfile(out_path):
+        with open(out_path, "r", errors="replace") as f:
+            records = _audit_ptx_text(f.read(), source=source_label, verify_smem_sites=verify_sites, use_lean=use_lean)
+    else:
+        # Strategy B: extract embedded PTX from output `.o`/`.cubin`/`.so` via `cuobjdump`
+        cuobjdump = _find_cuobjdump()
+        if out_path and os.path.isfile(out_path) and cuobjdump:
+            recs, _ = _audit_artifact_file(out_path, arch=None, verify_smem_sites=verify_sites, use_lean=use_lean, cuobjdump=cuobjdump)
+            records = recs
+
+        # Strategy C: sidecar `nvcc -ptx` fallback when binary didn't embed PTX (or cuobjdump unavailable)
+        if not records and cu_inputs:
+            with tempfile.NamedTemporaryFile(suffix=".ptx", delete=False) as tf:
+                tmp_ptx = tf.name
+            try:
+                sidecar = _build_ptx_sidecar_args(nvcc_args, tmp_ptx)
+                if sidecar is not None:
+                    sres = subprocess.run([nvcc_bin] + sidecar, text=True, capture_output=True)
+                    if sres.returncode == 0 and os.path.isfile(tmp_ptx):
+                        with open(tmp_ptx, "r", errors="replace") as f:
+                            records = _audit_ptx_text(f.read(), source=source_label, verify_smem_sites=verify_sites, use_lean=use_lean)
+            finally:
+                if os.path.exists(tmp_ptx):
+                    os.unlink(tmp_ptx)
+
+    if not records:
+        return 0
+
+    os.makedirs(report_dir, exist_ok=True)
+    digest = hashlib.sha1((source_label + ":" + " ".join(nvcc_args)).encode()).hexdigest()[:10]
+    safe_base = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.basename(source_label))
+    rep_path = os.path.join(report_dir, f"{safe_base}.{digest}.json")
+    with open(rep_path, "w") as f:
+        json.dump(records, f, indent=2)
+
+    n_fail = sum(1 for r in records if not r["ok"])
+    n_warn = sum(1 for r in records if r["warnings"])
+    print(
+        f"[TileCert] audited {source_label}: kernels={len(records)} failed={n_fail} warnings={n_warn} -> {rep_path}",
+        file=sys.stderr,
+    )
+    for r in records:
+        if not r["ok"]:
+            _print_audit_record(r, stream=sys.stderr)
+
+    if strict and n_fail > 0:
+        return 1
+    return 0
 
 
 def _cmd_check_ptx(argv: list[str]) -> int:
@@ -80,6 +545,9 @@ def _cmd_check_ptx(argv: list[str]) -> int:
             and not rep.has_races
             and not rep.has_deadlock
             and rep.bank_conflict_free
+            and not rep.tmem_oobs
+            and not rep.tmem_packing_errors
+            and not rep.tma_alignment_errors
         )
         status = "PASS" if ok else "FAIL"
         print(f"[{status}] {rep.summary()}")
@@ -95,6 +563,12 @@ def _cmd_check_ptx(argv: list[str]) -> int:
                 print(f"  barrier deadlock: {rep.barrier_deadlocks[0]}")
             if rep.bank_conflicts:
                 print(f"  first bank conflict: {rep.bank_conflicts[0]}")
+            if rep.tmem_oobs:
+                print(f"  first TMEM OOB: {rep.tmem_oobs[0]}")
+            if rep.tmem_packing_errors:
+                print(f"  first TMEM packing error: {rep.tmem_packing_errors[0]}")
+            if rep.tma_alignment_errors:
+                print(f"  first TMA align error: {rep.tma_alignment_errors[0]}")
     return 1 if any_fail else 0
 
 
@@ -103,17 +577,26 @@ def main(argv: list[str] | None = None) -> int:
     lean_cmds = {"parse", "check", "scan", "export", "check-2d", "check-tma", "check-ptx-expr"}
 
     if not argv or argv[0] in ("-h", "--help"):
-        print("TileCert v0.2.0 — Formal GPU Layout & NVPTX Verifier (Lean 4)")
+        print("TileCert v0.1.0 — Formal GPU Layout & NVPTX Verifier (Lean 4)")
         print("\nCommands:")
-        print("  tilecert check-ptx <file.cu> [--kernel K] [--arch sm_80] [--block 32,1,1] [-I dir] [-D def]")
-        print("  tilecert emit-certs          Generate Lean 4 certificates from real upstream headers")
-        print("  tilecert sweep               Run 106-case upstream PTX sweep (CUTLASS/FlashInfer/TK/vLLM)")
+        print("  tilecert audit-ptx    <file.ptx|dir...> [--arch sm_100a] [--lean] [--json out.json] [--sarif out.sarif] [--strict]")
+        print("  tilecert audit-binary <file.so|.cubin|.o|.ptx|dir...> [--arch sm_100a] [--lean] [--json out.json] [--sarif out.sarif] [--strict]")
+        print("  tilecert wrap-nvcc    [--real-nvcc PATH] [--report-dir DIR] [--lean] [--strict] [--] <nvcc args...>")
+        print("  tilecert check-ptx    <file.cu> [--kernel K] [--arch sm_80] [--block 32,1,1] [-I dir] [-D def]")
+        print("  tilecert emit-certs   Generate Lean 4 certificates from real upstream headers")
+        print("  tilecert sweep        Run 106-case upstream PTX sweep (CUTLASS/FlashInfer/TK/vLLM)")
         print("  tilecert parse|check|scan|export|check-2d|check-tma|check-ptx-expr ...")
         return 0
 
     cmd, rest = argv[0], argv[1:]
     if cmd in lean_cmds:
         return _delegate_lean(cmd, rest)
+    if cmd == "audit-ptx":
+        return _cmd_audit_ptx_or_binary(rest, prog="tilecert audit-ptx")
+    if cmd == "audit-binary":
+        return _cmd_audit_ptx_or_binary(rest, prog="tilecert audit-binary")
+    if cmd == "wrap-nvcc":
+        return _cmd_wrap_nvcc(rest)
     if cmd == "check-ptx":
         return _cmd_check_ptx(rest)
     if cmd == "emit-certs":

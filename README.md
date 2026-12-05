@@ -13,7 +13,9 @@ TileCert combines:
    - `prove_valid_descriptor` & `prove_tma_base_aligned` (SM90 `wgmma`/TMA & SM100 `tcgen05`/TMA conformance)
    - `TmemModel` (`TileCert/Hardware/TmemModel.lean` + `audit_ptx_tmem`): Blackwell SM100 `tcgen05` Tensor Memory packing (`.packed` vs `.sparse16b` / `pack::16b`), column span, and `allocCols ≤ 512` bounds
    - `prove_injective_2d` ($O(R \cdot C \cdot \log N)$ balanced radix-tree left-inverse bijectivity certificate), `prove_producer_consumer_consistent`, and `prove_step_sound`
-3. **Zero-GPU NVPTX → Lean 4 Layout Extraction Frontend:** compiles unmodified upstream CUDA C++17/C++20 headers (`CUTLASS`, `FlashInfer`, `ThunderKittens`, `vLLM`, `SGLang`) directly to `-O2` NVPTX via pluggable `clang++` or `nvcc -ptx`, executes warp/CTA address schedules (`ldmatrix`/`stmatrix`, `cp.async`, `tcgen05`), and emits kernel-checked Lean 4 certificates.
+3. **Zero-GPU NVPTX → Lean 4 Verification & Zero-Config Build Auditing:**
+   - **Zero-config build/binary auditing:** `tilecert wrap-nvcc` (drop-in `CMAKE_CUDA_COMPILER` / `NVCC` shim via `scripts/tilecert-nvcc`) and `tilecert audit-binary` (`cuobjdump --dump-ptx` multi-arch fatbin extraction on `.so`/`.cubin`/`.o`/`.ptx`), emitting JSON & SARIF 2.1.0 CI reports.
+   - **CFG-aware symbolic PTX → Lean lowering:** backward-slices `ld.shared`/`st.shared`/`ldmatrix`/`stmatrix` across loops (affine induction variables `iv = init + k * stride` verified via `tilecert-lean check-ptx-expr --iv-bound N`) and branches (`selp`/CFG diamonds), plus concrete `PtxCtaExecutor` CTA simulation with abstract TMA & Blackwell `tcgen05` TMEM verification.
 
 ---
 
@@ -26,11 +28,14 @@ LEAN_NUM_THREADS=2 lake build
 # 2. Install unified `tilecert` Python CLI into your venv
 uv pip install --python .venv/bin/python --no-deps -e .
 
-# 3. Verify layouts, 2D swizzles, TMA alignment, or raw CUDA files (CPU-only, zero GPU needed)
+# 3. Verify layouts, 2D swizzles, TMA alignment, PTX/binaries, or wrap full CMake/JIT builds (zero GPU needed)
 .venv/bin/tilecert check --arch sm90 --width b128 --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)"
 .venv/bin/tilecert check-2d --kind fi128 --rows 64 --cols 12     # catches OOB + collision + step drift
 .venv/bin/tilecert check-tma --arch sm90 --mode SW128 --base 1024
 .venv/bin/tilecert check-ptx path/to/kernel.cu --arch sm_80 --block 32,1,1
+.venv/bin/tilecert audit-ptx kernel.ptx --lean --sarif report.sarif
+.venv/bin/tilecert audit-binary build/libkernels.so --sarif report.sarif
+CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build   # zero-config full-repo NVCC audit
 .venv/bin/tilecert emit-certs                                   # regenerate PtxCertificates.lean from real headers
 ```
 
@@ -81,7 +86,7 @@ Full ledger & live H100/B200 GPU reproducers in [docs/WILD_KERNEL_AUDIT.md](docs
 ## Running Tests & Oracles
 
 ```bash
-# Lean 4 build (62 jobs, 0 errors, 0 warnings)
+# Lean 4 build (63 jobs, 0 errors, 0 warnings)
 LEAN_NUM_THREADS=2 lake build
 
 # Regression suite (TileCert PTX engine, TMEM auditor, real-header driver, CLI, C++20 exporter)

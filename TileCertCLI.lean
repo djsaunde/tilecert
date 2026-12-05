@@ -188,7 +188,7 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean export --name <Name> [--arch sm90|sm100] [--width <w>] [--tma <mode>] [--elem-bytes N] [--allow-unverified] --layout \"<expr>\" [-o <out.hpp>]"
   IO.println "  tilecert-lean check-2d --kind <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L] [--vec V] [--per-phase P] [--max-phase M] [--swizzle B,M,S]"
   IO.println "  tilecert-lean check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
-  IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>]"
+  IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -213,6 +213,7 @@ private structure CliOpts where
   baseAddr : Nat := 0
   ptxExpr : Option String := none
   readExpr : Option String := none
+  ivBound : Nat := 1
   positional : List String := []
 
 private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
@@ -275,6 +276,10 @@ private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
       | none => .error s!"invalid --base '{v}'"
   | "--expr" :: v :: rest => parseFlags rest { opts with ptxExpr := some v }
   | "--read-expr" :: v :: rest => parseFlags rest { opts with readExpr := some v }
+  | "--iv-bound" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with ivBound := max 1 n }
+      | none => .error s!"invalid --iv-bound '{v}'"
   | flag :: rest =>
       if flag.startsWith "-" then .error s!"unknown flag '{flag}'"
       else parseFlags rest { opts with positional := opts.positional ++ [flag] }
@@ -569,18 +574,34 @@ private def cmdCheckPtxExpr (args : List String) : IO UInt32 := do
                           IO.println s!"  [PASS] ProducerConsumerConsistent ({rows}x{cols})"
               | none => pure ()
           | _, _ => pure ()
-          -- 2. Optional 32-lane warp bank-conflict check
+          -- 2. Optional 32-lane warp bank-conflict check (optionally across loop IV `k ∈ [0, ivBound)`)
           match opts.width with
           | some w =>
-              let addr : Fin 32 → Nat := fun l => writeE.eval (fun v => if v == "l" || v == "tid" then l.val else 0)
-              let bcf := checkBankConflictFree w addr
-              let mw := warpMaxWay w addr
-              if bcf then
-                IO.println s!"  [PASS] BankConflictFree ({widthName w}, maxWay={mw})"
-              else
-                allOk := false
-                let witStr := match findFirstConflict w addr with | some wt => s!"{wt}" | none => ""
-                IO.println s!"  [FAIL] BankConflict ({widthName w}, maxWay={mw}): {witStr}"
+              let mut worstWay : Nat := 1
+              let mut firstBad : Option (Nat × Nat × String) := none
+              for k in List.range opts.ivBound do
+                let addr : Fin 32 → Nat := fun l =>
+                  writeE.eval (fun v =>
+                    if v == "l" || v == "tid" then l.val
+                    else if v == "k" then k
+                    else 0)
+                let mw := warpMaxWay w addr
+                if mw > worstWay then worstWay := mw
+                if !(checkBankConflictFree w addr) && firstBad.isNone then
+                  let witStr := match findFirstConflict w addr with | some wt => s!"{wt}" | none => ""
+                  firstBad := some (k, mw, witStr)
+              match firstBad with
+              | none =>
+                  if opts.ivBound > 1 then
+                    IO.println s!"  [PASS] BankConflictFree ({widthName w}, maxWay={worstWay}, iv_iters={opts.ivBound})"
+                  else
+                    IO.println s!"  [PASS] BankConflictFree ({widthName w}, maxWay={worstWay})"
+              | some (badK, badMw, witStr) =>
+                  allOk := false
+                  if opts.ivBound > 1 then
+                    IO.println s!"  [FAIL] BankConflict ({widthName w}, k={badK}, maxWay={badMw}): {witStr}"
+                  else
+                    IO.println s!"  [FAIL] BankConflict ({widthName w}, maxWay={badMw}): {witStr}"
           | none => pure ()
           IO.println s!"STATUS={if allOk then "PASS" else "FAIL"}"
           return (if allOk then 0 else 1)

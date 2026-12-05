@@ -233,11 +233,13 @@ def _parse_addr_bracket(tok: str) -> Tuple[str, int]:
     inner = tok.strip()
     if inner.startswith("[") and inner.endswith("]"):
         inner = inner[1:-1].strip()
-    m = re.match(r"^([%A-Za-z0-9_.$]+)\s*([+-])\s*(0x[0-9a-fA-F]+|\d+)$", inner)
+    # Handle `[%r+8]`, `[%r-8]`, and nvcc's `[%r+-8]` negative-offset syntax
+    m = re.match(r"^([%A-Za-z0-9_.$]+)\s*([+-])\s*([+-]?)(0x[0-9a-fA-F]+|\d+)$", inner)
     if m:
         reg = m.group(1)
-        off = int(m.group(3), 0)
-        return reg, (off if m.group(2) == "+" else -off)
+        off = int(m.group(4), 0)
+        sign = (1 if m.group(2) == "+" else -1) * (-1 if m.group(3) == "-" else 1)
+        return reg, sign * off
     return inner, 0
 
 
@@ -479,8 +481,10 @@ def _parse_kernel_body(
             ops = _split_operands(parts[1]) if len(parts) > 1 else []
 
             # Determine dst vs srcs depending on instruction class
-            if opcode.startswith(("st.", "cp.async", "bra", "bar.", "barrier.", "fence.", "membar.", "ret", "exit", "trap", "stmatrix")):
+            if opcode.startswith(("st.", "cp.async", "bra", "bar.", "barrier.", "fence.", "membar.", "griddepcontrol.", "ret", "exit", "trap", "stmatrix", "wgmma.", "mbarrier.", "tcgen05.st", "tcgen05.alloc", "tcgen05.dealloc", "tcgen05.relinquish", "tcgen05.mma", "tcgen05.wait", "tcgen05.fence", "tcgen05.commit", "tcgen05.cp")):
                 insts.append(PtxInst(opcode=opcode, dst=None, srcs=ops, raw=stmt, pred=pred, line_no=line_no))
+            elif opcode.startswith("elect."):
+                insts.append(PtxInst(opcode=opcode, dst=ops[0] if ops else None, srcs=ops[1:], raw=stmt, pred=pred, line_no=line_no))
             elif opcode.startswith("setp."):
                 # setp can have 1 or 2 dst predicates (`%p1` or `%p1|%p2`)
                 insts.append(PtxInst(opcode=opcode, dst=ops[0], srcs=ops[1:], raw=stmt, pred=pred, line_no=line_no))
@@ -757,6 +761,10 @@ class CtaTraceReport:
     all_smem_events: int = 0
     max_bank_way: int = 1
     total_excess_wavefronts: int = 0
+    tmem_alloc_cols: Optional[int] = None
+    tmem_oobs: List[str] = field(default_factory=list)
+    tmem_packing_errors: List[str] = field(default_factory=list)
+    tma_alignment_errors: List[str] = field(default_factory=list)
 
     @property
     def has_oob(self) -> bool:
@@ -880,6 +888,13 @@ class PtxCtaExecutor:
         self.epoch_writers: Dict[int, Tuple[int, int, int]] = {}  # byte_addr -> (tid, pc, hit)
         self.epoch_readers: Dict[int, Tuple[int, int]] = {}       # byte_addr -> (tid, pc)
         self.all_smem_events = 0
+
+        # Abstract Blackwell TMEM & Hopper/Blackwell TMA state
+        self.tmem_alloc_cols: Optional[int] = None
+        self.tmem_col_packing: Dict[int, str] = {}
+        self.tmem_oobs: List[str] = []
+        self.tmem_packing_errors: List[str] = []
+        self.tma_alignment_errors: List[str] = []
 
         # Track per-(warp_id, epoch, pc, dyn_count) lane addresses for warp-level bank/coalescing analysis
         self._warp_smem_log: Dict[Tuple[int, int, int, int], Tuple[str, int, Dict[int, int]]] = {}
@@ -1127,7 +1142,7 @@ class PtxCtaExecutor:
             return "EXIT"
         if base_op == "trap":
             raise RuntimeError(f"PTX trap executed by tid={th.flat_tid} at pc={pc}")
-        if base_op in ("fence", "membar", "prefetch", "prefetchu", "nanosleep"):
+        if base_op in ("fence", "membar", "prefetch", "prefetchu", "nanosleep", "griddepcontrol", "discard", "pmevent"):
             th.pc += 1
             return None
         if base_op == "bra":
@@ -1261,6 +1276,31 @@ class PtxCtaExecutor:
             th.pc += 1
             return None
 
+        # Abstract Hopper/Blackwell TMA (`cp.async.bulk.tensor.*` / `cp.async.bulk.*`):
+        # verifies SMEM destination/source 16-byte alignment & bounds without needing full tensor-map memory.
+        if op.startswith("cp.async.bulk"):
+            if ".shared::cta" in op or ".shared::cluster" in op:
+                # Find the `[%r...]` SMEM address operand (dst for g->s, src for s->g)
+                smem_op = None
+                for src in inst.srcs:
+                    st = src.strip()
+                    if st.startswith("[") and st.endswith("]"):
+                        # Skip tensor-map `[desc, {coords}]` operands containing `{`
+                        if "{" not in st:
+                            smem_op = st
+                            break
+                if smem_op is not None:
+                    raw_addr = self._eval_tok(th, smem_op)
+                    off = self._to_smem_offset(raw_addr)
+                    if off % 16 != 0:
+                        self.tma_alignment_errors.append(
+                            f"tid={th.flat_tid} pc={pc} ({op}): TMA SMEM addr={off} not 16B-aligned"
+                        )
+                    if off < 0 or off >= self.smem_limit:
+                        self.smem_oobs.append(OobEvent("smem", th.flat_tid, pc, op, off, 16, self.smem_limit))
+            th.pc += 1
+            return None
+
         if op.startswith("cp.async") and "bulk" not in op:
             smem_addr = self._eval_tok(th, inst.srcs[0])
             gmem_addr = self._eval_tok(th, inst.srcs[1])
@@ -1271,6 +1311,75 @@ class PtxCtaExecutor:
                 got = self._read_gmem(th.flat_tid, pc, op, gmem_addr, min(nbytes, src_size))
                 raw_b[: len(got)] = got
             self._write_smem(th.flat_tid, pc, op, smem_addr, bytes(raw_b))
+            th.pc += 1
+            return None
+
+        # Abstract Blackwell `tcgen05` TMEM allocation, store/load packing & column-bounds verifier
+        if op.startswith("tcgen05.alloc"):
+            if len(inst.srcs) >= 2:
+                smem_addr = self._eval_tok(th, inst.srcs[0])
+                ncols = self._eval_tok(th, inst.srcs[1])
+                if ncols not in (32, 64, 128, 256, 512):
+                    self.tmem_oobs.append(
+                        f"tid={th.flat_tid} pc={pc}: tcgen05.alloc ncols={ncols} not in valid SM100 set {{32,64,128,256,512}}"
+                    )
+                self.tmem_alloc_cols = ncols
+                # Write TMEM base address 0 to SMEM slot
+                self._write_smem(th.flat_tid, pc, op, smem_addr, (0).to_bytes(4, "little"))
+            th.pc += 1
+            return None
+
+        if op.startswith(("tcgen05.st", "tcgen05.ld")):
+            tm = _TMEM_INST_RE.search(inst.raw)
+            if tm:
+                top, shape, mult_s, pack_mod = tm.group(1), tm.group(2), tm.group(3), tm.group(4)
+                mult = int(mult_s)
+                packing = "sparse16b" if pack_mod in ("pack::16b", "unpack::16b") else "packed"
+                cols = _TMEM_SHAPE_BASE_COLS[shape] * mult * (2 if packing == "sparse16b" else 1)
+                addr_tok = inst.srcs[0] if inst.srcs else "0"
+                taddr = self._eval_tok(th, addr_tok)
+                col_off = taddr & 0xFFFF
+                lim = self.tmem_alloc_cols if self.tmem_alloc_cols is not None else 512
+                if col_off + cols > lim or col_off + cols > 512:
+                    self.tmem_oobs.append(
+                        f"tid={th.flat_tid} pc={pc} ({op}): TMEM [{col_off}..{col_off+cols}) exceeds alloc={lim} (hw=512)"
+                    )
+                if top == "st":
+                    for c_i in range(col_off, min(col_off + cols, 512)):
+                        self.tmem_col_packing[c_i] = packing
+                else:
+                    for c_i in range(col_off, min(col_off + cols, 512)):
+                        prev = self.tmem_col_packing.get(c_i)
+                        if prev is not None and prev != packing:
+                            self.tmem_packing_errors.append(
+                                f"tid={th.flat_tid} pc={pc} ({op}): TMEM col={c_i} written as {prev} but read as {packing}"
+                            )
+                            break
+                    # Populate dst registers with 0 so subsequent ops don't crash
+                    if inst.dst:
+                        for r in _parse_vec_regs(inst.dst):
+                            if r != "_":
+                                th.regs[r] = 0
+            th.pc += 1
+            return None
+
+        if op.startswith(("tcgen05.", "wgmma.", "mbarrier.")):
+            if inst.dst and inst.dst != "_":
+                th.regs[inst.dst] = 0
+            th.pc += 1
+            return None
+
+        if op.startswith("elect."):
+            if inst.dst:
+                parts = [p.strip() for p in inst.dst.split("|")]
+                is_elected = (th.flat_tid % 32) == 0
+                if len(parts) == 2:
+                    if parts[0] != "_":
+                        th.regs[parts[0]] = 1 if is_elected else 0
+                    if parts[1] != "_":
+                        th.preds[parts[1]] = is_elected
+                elif parts[0] != "_":
+                    th.preds[parts[0]] = is_elected
             th.pc += 1
             return None
 
@@ -1867,6 +1976,10 @@ class PtxCtaExecutor:
             all_smem_events=self.all_smem_events,
             max_bank_way=max_way,
             total_excess_wavefronts=total_excess,
+            tmem_alloc_cols=self.tmem_alloc_cols,
+            tmem_oobs=self.tmem_oobs,
+            tmem_packing_errors=self.tmem_packing_errors,
+            tma_alignment_errors=self.tma_alignment_errors,
         )
 
 
@@ -1925,6 +2038,71 @@ class SymExpr:
         if self.op == "var":
             return {"op": "var", "name": self.args[0]}
         return {"op": self.op, "args": [a.to_ptx_ir_json() for a in self.args]}
+
+    def free_vars(self) -> set:
+        if self.op == "const":
+            return set()
+        if self.op == "var":
+            return {self.args[0]}
+        out: set = set()
+        for a in self.args:
+            if isinstance(a, SymExpr):
+                out |= a.free_vars()
+        return out
+
+    def eval_env(self, env: Dict[str, int]) -> int:
+        if self.op == "const":
+            return int(self.args[0])
+        if self.op == "var":
+            return int(env.get(self.args[0], 0))
+        if self.op == "add":
+            return self.args[0].eval_env(env) + self.args[1].eval_env(env)
+        if self.op == "sub":
+            return max(0, self.args[0].eval_env(env) - self.args[1].eval_env(env))
+        if self.op == "mul":
+            return self.args[0].eval_env(env) * self.args[1].eval_env(env)
+        if self.op == "div":
+            d = self.args[1].eval_env(env)
+            return self.args[0].eval_env(env) // d if d != 0 else 0
+        if self.op == "rem":
+            d = self.args[1].eval_env(env)
+            return self.args[0].eval_env(env) % d if d != 0 else 0
+        if self.op == "shl":
+            return self.args[0].eval_env(env) << self.args[1].eval_env(env)
+        if self.op == "shr":
+            return self.args[0].eval_env(env) >> self.args[1].eval_env(env)
+        if self.op == "and":
+            return self.args[0].eval_env(env) & self.args[1].eval_env(env)
+        if self.op == "or":
+            return self.args[0].eval_env(env) | self.args[1].eval_env(env)
+        if self.op == "xor":
+            return self.args[0].eval_env(env) ^ self.args[1].eval_env(env)
+        if self.op == "bfe":
+            a = self.args[0].eval_env(env)
+            pos = self.args[1].eval_env(env)
+            length = self.args[2].eval_env(env)
+            return (a >> pos) & ((1 << length) - 1)
+        if self.op == "bfi":
+            f = self.args[0].eval_env(env)
+            a = self.args[1].eval_env(env)
+            pos = self.args[2].eval_env(env)
+            length = self.args[3].eval_env(env)
+            mask = ((1 << length) - 1) << pos
+            return (a & ~mask) | ((f << pos) & mask)
+        if self.op == "lop3":
+            a = self.args[0].eval_env(env) & 0xFFFFFFFF
+            b = self.args[1].eval_env(env) & 0xFFFFFFFF
+            c = self.args[2].eval_env(env) & 0xFFFFFFFF
+            imm = self.args[3].eval_env(env) & 0xFF
+            res = 0
+            for bit in range(8):
+                if (imm >> bit) & 1:
+                    ta = a if (bit & 4) else (~a & 0xFFFFFFFF)
+                    tb = b if (bit & 2) else (~b & 0xFFFFFFFF)
+                    tc = c if (bit & 1) else (~c & 0xFFFFFFFF)
+                    res |= (ta & tb & tc)
+            return res
+        raise NotImplementedError(f"eval_env unsupported op={self.op}")
 
     def to_sexpr(self) -> str:
         """Serialize `SymExpr` to S-expression accepted by `tilecert-lean check-ptx-expr`."""
@@ -2047,97 +2225,385 @@ def _simplify_sym(op: str, args: Tuple[SymExpr, ...]) -> SymExpr:
     return SymExpr(op, args)
 
 
+@dataclass
+class BasicBlock:
+    bb_id: int
+    start_pc: int
+    end_pc: int  # exclusive
+    preds: List[int] = field(default_factory=list)
+    succs: List[int] = field(default_factory=list)
+
+
+@dataclass
+class PtxCfg:
+    blocks: List[BasicBlock]
+    pc_to_bb: Dict[int, int]
+    loop_headers: Dict[int, set]  # header_bb -> set of back-edge source bbs
+
+
+def build_ptx_cfg(kernel: ParsedKernel) -> PtxCfg:
+    """Build a basic-block control-flow graph and detect natural loop back-edges."""
+    n = len(kernel.insts)
+    if n == 0:
+        return PtxCfg(blocks=[], pc_to_bb={}, loop_headers={})
+
+    leaders = {0}
+    for pc, ins in enumerate(kernel.insts):
+        if ins.is_label:
+            leaders.add(pc)
+        else:
+            bop = ins.opcode.split(".")[0]
+            if bop in ("bra", "ret", "exit", "trap"):
+                if pc + 1 < n:
+                    leaders.add(pc + 1)
+                if bop == "bra" and ins.srcs:
+                    tgt = ins.srcs[0].strip()
+                    if tgt in kernel.labels:
+                        leaders.add(kernel.labels[tgt])
+
+    sorted_leaders = sorted(leaders)
+    blocks: List[BasicBlock] = []
+    pc_to_bb: Dict[int, int] = {}
+    for bi, st in enumerate(sorted_leaders):
+        en = sorted_leaders[bi + 1] if bi + 1 < len(sorted_leaders) else n
+        blocks.append(BasicBlock(bb_id=bi, start_pc=st, end_pc=en))
+        for pc in range(st, en):
+            pc_to_bb[pc] = bi
+
+    for bb in blocks:
+        if bb.start_pc >= bb.end_pc:
+            continue
+        last = kernel.insts[bb.end_pc - 1]
+        bop = last.opcode.split(".")[0] if not last.is_label else ""
+        if bop == "bra":
+            tgt = last.srcs[0].strip() if last.srcs else ""
+            if tgt in kernel.labels:
+                tbb = pc_to_bb[kernel.labels[tgt]]
+                if tbb not in bb.succs:
+                    bb.succs.append(tbb)
+            if last.pred is not None and bb.bb_id + 1 < len(blocks):
+                if bb.bb_id + 1 not in bb.succs:
+                    bb.succs.append(bb.bb_id + 1)
+        elif bop in ("ret", "exit", "trap"):
+            if last.pred is not None and bb.bb_id + 1 < len(blocks):
+                if bb.bb_id + 1 not in bb.succs:
+                    bb.succs.append(bb.bb_id + 1)
+        else:
+            if bb.bb_id + 1 < len(blocks):
+                bb.succs.append(bb.bb_id + 1)
+
+    for bb in blocks:
+        for s in bb.succs:
+            if bb.bb_id not in blocks[s].preds:
+                blocks[s].preds.append(bb.bb_id)
+
+    # Detect loop headers via back-edges `u -> h` where `h <= u` (standard structured PTX loop order)
+    loop_headers: Dict[int, set] = {}
+    for bb in blocks:
+        for s in bb.succs:
+            if s <= bb.bb_id:
+                loop_headers.setdefault(s, set()).add(bb.bb_id)
+
+    return PtxCfg(blocks=blocks, pc_to_bb=pc_to_bb, loop_headers=loop_headers)
+
+
+@dataclass
+class SymPathResult:
+    expr: SymExpr
+    iv_strides: Dict[str, int] = field(default_factory=dict)
+    path_tags: Tuple[str, ...] = ()
+
+
+def _parse_int_const(tok: str) -> Optional[int]:
+    tok = tok.strip()
+    if re.match(r"^-?(0x[0-9a-fA-F]+|\d+)[uU]?$", tok):
+        return int(tok.rstrip("uU"), 0)
+    return None
+
+
+def _detect_loop_ivs(kernel: ParsedKernel, cfg: PtxCfg) -> Dict[str, Tuple[int, int, int]]:
+    """
+    Detect affine loop induction variables across natural loops in `cfg`.
+    Returns `reg -> (init_def_pc, stride_bytes, header_bb)` for registers updated inside
+    a loop via `add/sub reg, reg, const` and initialized prior to the loop header.
+    """
+    ivs: Dict[str, Tuple[int, int, int]] = {}
+    for hdr_bb, back_srcs in cfg.loop_headers.items():
+        max_src = max(back_srcs)
+        hdr_start = cfg.blocks[hdr_bb].start_pc
+        loop_end = cfg.blocks[max_src].end_pc
+
+        # Collect candidate self-updates inside `[hdr_start, loop_end)`
+        updates: Dict[str, List[Tuple[int, int]]] = {}
+        for pc in range(hdr_start, loop_end):
+            ins = kernel.insts[pc]
+            if ins.is_label or ins.dst is None:
+                continue
+            bop = ins.opcode.split(".")[0]
+            if bop in ("add", "sub") and len(ins.srcs) >= 2:
+                s0, s1 = ins.srcs[0].strip(), ins.srcs[1].strip()
+                c1 = _parse_int_const(s1)
+                c0 = _parse_int_const(s0)
+                if s0 == ins.dst and c1 is not None:
+                    stride = c1 if bop == "add" else -c1
+                    updates.setdefault(ins.dst, []).append((pc, stride))
+                elif bop == "add" and s1 == ins.dst and c0 is not None:
+                    updates.setdefault(ins.dst, []).append((pc, c0))
+
+        # For each single-update candidate, find its latest pre-header initialization
+        for reg, upd_list in updates.items():
+            if len(upd_list) != 1:
+                continue
+            _, stride = upd_list[0]
+            if stride == 0:
+                continue
+            init_pc = None
+            for pc in range(hdr_start - 1, -1, -1):
+                ins = kernel.insts[pc]
+                if not ins.is_label and ins.dst == reg:
+                    init_pc = pc
+                    break
+            if init_pc is not None:
+                ivs[reg] = (init_pc, stride, hdr_bb)
+    return ivs
+
+
+def extract_sym_expr_paths(
+    kernel: ParsedKernel,
+    inst_idx: int,
+    var_map: Dict[str, str],
+    max_paths: int = 8,
+    max_depth: int = 64,
+    allow_opaque_params: bool = False,
+) -> List[SymPathResult]:
+    """
+    CFG-aware backward symbolic slicer for PTX shared-memory address operands at `inst_idx`.
+
+    Upgrades straight-line slicing to handle real looped/branched kernels:
+      1. Recognizes affine loop induction variables (`%r = init + k * stride`) and exposes
+         `k` as a symbolic iteration variable + records `iv_strides["k"] = stride`.
+      2. Splits bounded paths (up to `max_paths`) across `selp` predicates and `if/else`
+         CFG merge diamonds (multiple non-loop reaching definitions of a register).
+      3. Preserves exact constant folding, algebraic simplification, and negative offsets (`+-k`).
+    """
+    inst = kernel.insts[inst_idx]
+    addr_tok = inst.srcs[0]
+    reg, off = _parse_addr_bracket(addr_tok)
+
+    cfg = build_ptx_cfg(kernel)
+    loop_ivs = _detect_loop_ivs(kernel, cfg)
+
+    # Index all definitions per register as sorted list of `(pc, PtxInst)`
+    all_defs: Dict[str, List[Tuple[int, PtxInst]]] = {}
+    for pc, ins in enumerate(kernel.insts):
+        if not ins.is_label and ins.dst is not None:
+            all_defs.setdefault(ins.dst, []).append((pc, ins))
+
+    def _reaching_defs(tok: str, before_pc: int) -> List[Tuple[int, PtxInst]]:
+        """Find reaching definitions of `tok` strictly before `before_pc` (diamond-aware)."""
+        cand = [(pc, ins) for pc, ins in all_defs.get(tok, []) if pc < before_pc]
+        if not cand:
+            return []
+        use_bb = cfg.pc_to_bb.get(before_pc, 0)
+        # Check for a same-block def strictly before `before_pc` (dominates within BB)
+        same_bb = [(pc, ins) for pc, ins in cand if cfg.pc_to_bb.get(pc, -1) == use_bb]
+        if same_bb:
+            return [same_bb[-1]]
+        # Otherwise walk CFG predecessors (bounded BFS) to collect reaching defs across branches
+        found: Dict[int, PtxInst] = {}
+        visited_bb = {use_bb}
+        stack = list(cfg.blocks[use_bb].preds) if use_bb < len(cfg.blocks) else []
+        while stack:
+            pbb = stack.pop()
+            if pbb in visited_bb:
+                continue
+            visited_bb.add(pbb)
+            bb_defs = [(pc, ins) for pc, ins in cand if cfg.pc_to_bb.get(pc, -1) == pbb]
+            if bb_defs:
+                # Take the last definition in this predecessor block
+                pc_last, ins_last = bb_defs[-1]
+                found[pc_last] = ins_last
+            else:
+                for pp in cfg.blocks[pbb].preds:
+                    if pp not in visited_bb and pp < pbb:
+                        stack.append(pp)
+        if not found:
+            # Fallback to latest textual def before `before_pc`
+            return [cand[-1]]
+        return sorted(found.items(), key=lambda x: x[0])
+
+    iv_name_map: Dict[str, str] = {}
+
+    def _get_iv_name(rname: str) -> str:
+        if rname not in iv_name_map:
+            iv_name_map[rname] = "k" if len(iv_name_map) == 0 else f"k{len(iv_name_map)}"
+        return iv_name_map[rname]
+
+    def _combine_bin(
+        op_name: str,
+        lhs_list: List[SymPathResult],
+        rhs_list: List[SymPathResult],
+    ) -> List[SymPathResult]:
+        out: List[SymPathResult] = []
+        for l_res in lhs_list:
+            for r_res in rhs_list:
+                e = _simplify_sym(op_name, (l_res.expr, r_res.expr))
+                ivs = {**l_res.iv_strides, **r_res.iv_strides}
+                tags = l_res.path_tags + tuple(t for t in r_res.path_tags if t not in l_res.path_tags)
+                out.append(SymPathResult(expr=e, iv_strides=ivs, path_tags=tags))
+                if len(out) >= max_paths:
+                    return out
+        return out
+
+    def build_paths(tok: str, at_pc: int, depth: int, active_stack: frozenset) -> List[SymPathResult]:
+        if depth > max_depth:
+            raise RecursionError(f"Symbolic slice depth exceeded {max_depth} at {tok}")
+        tok = tok.strip()
+        if tok in var_map:
+            return [SymPathResult(expr=SymExpr("var", (var_map[tok],)))]
+        if tok in kernel.smem_decls:
+            return [SymPathResult(expr=SymExpr("const", (kernel.smem_decls[tok].base_offset,)))]
+        if tok.startswith("[") and tok.endswith("]"):
+            r2, o2 = _parse_addr_bracket(tok)
+            base_paths = build_paths(r2, at_pc, depth + 1, active_stack)
+            if o2 == 0:
+                return base_paths
+            op_n = "add" if o2 > 0 else "sub"
+            c_e = [SymPathResult(expr=SymExpr("const", (abs(o2),)))]
+            return _combine_bin(op_n, base_paths, c_e)
+        cval = _parse_int_const(tok)
+        if cval is not None:
+            if cval < 0:
+                cval &= 0xFFFFFFFF
+            return [SymPathResult(expr=SymExpr("const", (cval,)))]
+
+        # Check affine loop induction variable BEFORE chasing cyclic def-use edges!
+        if tok in loop_ivs:
+            init_pc, stride, hdr_bb = loop_ivs[tok]
+            use_bb = cfg.pc_to_bb.get(at_pc, 0)
+            hdr_start = cfg.blocks[hdr_bb].start_pc
+            max_back = max(cfg.loop_headers[hdr_bb])
+            loop_end = cfg.blocks[max_back].end_pc
+            if hdr_start <= at_pc < loop_end and tok not in active_stack:
+                iv_var = _get_iv_name(tok)
+                init_ins = kernel.insts[init_pc]
+                # Slice the pre-loop initialization expression!
+                init_paths = _eval_def_inst(init_ins, init_pc, depth + 1, active_stack | {tok})
+                out: List[SymPathResult] = []
+                for ip in init_paths:
+                    step_term = _simplify_sym("mul", (SymExpr("var", (iv_var,)), SymExpr("const", (abs(stride),))))
+                    iv_expr = _simplify_sym("add" if stride >= 0 else "sub", (ip.expr, step_term))
+                    ivs = {**ip.iv_strides, iv_var: stride}
+                    out.append(SymPathResult(expr=iv_expr, iv_strides=ivs, path_tags=ip.path_tags + (f"iv:{iv_var}+={stride}",)))
+                    if len(out) >= max_paths:
+                        break
+                return out
+
+        rdefs = _reaching_defs(tok, at_pc)
+        if not rdefs:
+            if allow_opaque_params:
+                clean = re.sub(r"[^A-Za-z0-9_]", "_", tok).strip("_") or "p"
+                return [SymPathResult(expr=SymExpr("var", (f"p_{clean}",)))]
+            raise KeyError(f"Unbound PTX token during symbolic slicing: {tok}")
+
+        if tok in active_stack:
+            if allow_opaque_params:
+                clean = re.sub(r"[^A-Za-z0-9_]", "_", tok).strip("_") or "phi"
+                return [SymPathResult(expr=SymExpr("var", (f"phi_{clean}",)))]
+            raise RecursionError(f"Non-affine cyclic register dependency on {tok}")
+
+        results: List[SymPathResult] = []
+        multi = len(rdefs) > 1
+        for d_pc, d_ins in rdefs:
+            branch_res = _eval_def_inst(d_ins, d_pc, depth + 1, active_stack | {tok})
+            for br in branch_res:
+                tags = br.path_tags + ((f"bb{cfg.pc_to_bb.get(d_pc, 0)}:{tok}",) if multi else ())
+                results.append(SymPathResult(expr=br.expr, iv_strides=br.iv_strides, path_tags=tags))
+                if len(results) >= max_paths:
+                    return results
+        return results
+
+    def _eval_def_inst(d: PtxInst, d_pc: int, depth: int, active_stack: frozenset) -> List[SymPathResult]:
+        dop = d.opcode
+        bop = dop.split(".")[0]
+        if dop.startswith("ld.param"):
+            pname = d.srcs[0].strip().strip("[]")
+            if pname in var_map:
+                return [SymPathResult(expr=SymExpr("var", (var_map[pname],)))]
+            if d.srcs[0] in var_map:
+                return [SymPathResult(expr=SymExpr("var", (var_map[d.srcs[0]],)))]
+            if allow_opaque_params:
+                clean = re.sub(r"[^A-Za-z0-9_]", "_", pname).strip("_") or "param"
+                return [SymPathResult(expr=SymExpr("var", (f"param_{clean}",)))]
+            return build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+        if bop in ("mov", "cvt", "cvta"):
+            return build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+        if bop == "selp" and len(d.srcs) >= 3:
+            # Split both predicate arms (up to max_paths)
+            t_paths = build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+            f_paths = build_paths(d.srcs[1], d_pc, depth + 1, active_stack)
+            pred_tok = d.srcs[2].strip()
+            out: List[SymPathResult] = []
+            for tp in t_paths:
+                out.append(SymPathResult(expr=tp.expr, iv_strides=tp.iv_strides, path_tags=tp.path_tags + (f"{pred_tok}=1",)))
+                if len(out) >= max_paths:
+                    return out
+            for fp in f_paths:
+                out.append(SymPathResult(expr=fp.expr, iv_strides=fp.iv_strides, path_tags=fp.path_tags + (f"{pred_tok}=0",)))
+                if len(out) >= max_paths:
+                    return out
+            return out
+        if bop in ("add", "sub", "mul", "div", "rem", "shl", "shr", "and", "or", "xor"):
+            lhs = build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+            rhs = build_paths(d.srcs[1], d_pc, depth + 1, active_stack)
+            return _combine_bin(bop, lhs, rhs)
+        if bop == "mad":
+            a = build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+            b = build_paths(d.srcs[1], d_pc, depth + 1, active_stack)
+            c = build_paths(d.srcs[2], d_pc, depth + 1, active_stack)
+            return _combine_bin("add", _combine_bin("mul", a, b), c)
+        if bop == "bfe":
+            a = build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+            pos = build_paths(d.srcs[1], d_pc, depth + 1, active_stack)
+            ln = build_paths(d.srcs[2], d_pc, depth + 1, active_stack)
+            return [SymPathResult(expr=SymExpr("bfe", (a[0].expr, pos[0].expr, ln[0].expr)), iv_strides={**a[0].iv_strides, **pos[0].iv_strides, **ln[0].iv_strides}, path_tags=a[0].path_tags)]
+        if bop == "bfi":
+            f = build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+            a = build_paths(d.srcs[1], d_pc, depth + 1, active_stack)
+            pos = build_paths(d.srcs[2], d_pc, depth + 1, active_stack)
+            ln = build_paths(d.srcs[3], d_pc, depth + 1, active_stack)
+            return [SymPathResult(expr=SymExpr("bfi", (f[0].expr, a[0].expr, pos[0].expr, ln[0].expr)), iv_strides={**f[0].iv_strides, **a[0].iv_strides}, path_tags=a[0].path_tags)]
+        if bop == "lop3":
+            a = build_paths(d.srcs[0], d_pc, depth + 1, active_stack)
+            b = build_paths(d.srcs[1], d_pc, depth + 1, active_stack)
+            c = build_paths(d.srcs[2], d_pc, depth + 1, active_stack)
+            imm = build_paths(d.srcs[3], d_pc, depth + 1, active_stack)
+            return [SymPathResult(expr=SymExpr("lop3", (a[0].expr, b[0].expr, c[0].expr, imm[0].expr)), iv_strides={**a[0].iv_strides, **b[0].iv_strides, **c[0].iv_strides}, path_tags=a[0].path_tags)]
+        if allow_opaque_params:
+            clean = re.sub(r"[^A-Za-z0-9_]", "_", d.dst or bop).strip("_") or "op"
+            return [SymPathResult(expr=SymExpr("var", (f"opaque_{clean}",)))]
+        raise NotImplementedError(f"Unsupported op in symbolic slice: {d.raw}")
+
+    base_paths = build_paths(reg, inst_idx, 0, frozenset())
+    if off == 0:
+        return base_paths
+    op_n = "add" if off > 0 else "sub"
+    c_e = [SymPathResult(expr=SymExpr("const", (abs(off),)))]
+    return _combine_bin(op_n, base_paths, c_e)
+
+
 def extract_sym_expr(
     kernel: ParsedKernel,
     inst_idx: int,
     var_map: Dict[str, str],
 ) -> SymExpr:
     """
-    Backward-slice the SSA definition of the shared-memory address operand at `inst_idx`
+    Backward-slice the SSA/CFG definition of the shared-memory address operand at `inst_idx`
     into a simplified symbolic `SymExpr` suitable for Lean 4 certificate emission.
+    Supports straight-line code, affine loop induction variables (`k`), and `selp`/branch paths.
     """
-    inst = kernel.insts[inst_idx]
-    op = inst.opcode
-    if op.startswith(("ld.shared", "ld.volatile.shared", "ldmatrix")):
-        addr_tok = inst.srcs[0]
-    else:
-        addr_tok = inst.srcs[0]
-    reg, off = _parse_addr_bracket(addr_tok)
-
-    defs: Dict[str, PtxInst] = {}
-    for ins in kernel.insts[:inst_idx]:
-        if ins.dst is not None:
-            defs[ins.dst] = ins
-
-    memo: Dict[str, SymExpr] = {}
-
-    def build(tok: str) -> SymExpr:
-        tok = tok.strip()
-        if tok in memo:
-            return memo[tok]
-        if tok in var_map:
-            return SymExpr("var", (var_map[tok],))
-        if tok in kernel.smem_decls:
-            return SymExpr("const", (kernel.smem_decls[tok].base_offset,))
-        if tok.startswith("[") and tok.endswith("]"):
-            r2, o2 = _parse_addr_bracket(tok)
-            base_e = build(r2)
-            return _simplify_sym("add", (base_e, SymExpr("const", (o2,)))) if o2 >= 0 else _simplify_sym("sub", (base_e, SymExpr("const", (-o2,))))
-        if re.match(r"^-?(0x[0-9a-fA-F]+|\d+)[uU]?$", tok):
-            v = int(tok.rstrip("uU"), 0)
-            if v < 0:
-                v &= 0xFFFFFFFF
-            return SymExpr("const", (v,))
-        if tok not in defs:
-            raise KeyError(f"Unbound PTX token during symbolic slicing: {tok}")
-
-        d = defs[tok]
-        dop = d.opcode
-        bop = dop.split(".")[0]
-        if dop.startswith("ld.param"):
-            res = build(d.srcs[0])
-        elif bop in ("mov", "cvt", "cvta"):
-            res = build(d.srcs[0])
-        elif bop == "add":
-            res = _simplify_sym("add", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "sub":
-            res = _simplify_sym("sub", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "mul":
-            res = _simplify_sym("mul", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "mad":
-            prod = _simplify_sym("mul", (build(d.srcs[0]), build(d.srcs[1])))
-            res = _simplify_sym("add", (prod, build(d.srcs[2])))
-        elif bop == "div":
-            res = _simplify_sym("div", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "rem":
-            res = _simplify_sym("rem", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "shl":
-            res = _simplify_sym("shl", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "shr":
-            res = _simplify_sym("shr", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "and":
-            res = _simplify_sym("and", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "or":
-            res = _simplify_sym("or", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "xor":
-            res = _simplify_sym("xor", (build(d.srcs[0]), build(d.srcs[1])))
-        elif bop == "bfe":
-            res = SymExpr("bfe", (build(d.srcs[0]), build(d.srcs[1]), build(d.srcs[2])))
-        elif bop == "bfi":
-            res = SymExpr("bfi", (build(d.srcs[0]), build(d.srcs[1]), build(d.srcs[2]), build(d.srcs[3])))
-        elif bop == "lop3":
-            res = SymExpr("lop3", (build(d.srcs[0]), build(d.srcs[1]), build(d.srcs[2]), build(d.srcs[3])))
-        else:
-            raise NotImplementedError(f"Unsupported op in symbolic slice: {d.raw}")
-        memo[tok] = res
-        return res
-
-    base = build(reg)
-    if off > 0:
-        return _simplify_sym("add", (base, SymExpr("const", (off,))))
-    if off < 0:
-        return _simplify_sym("sub", (base, SymExpr("const", (-off,))))
-    return base
+    paths = extract_sym_expr_paths(kernel, inst_idx, var_map, max_paths=1)
+    return paths[0].expr
 
 
 # ============================================================================
@@ -2526,6 +2992,7 @@ class TmemInstr:
     packing: str     # "packed" or "sparse16b"
     cols_per_instr: int
     raw: str
+    col_offset: int = 0
 
 
 @dataclass
@@ -2540,24 +3007,31 @@ class TmemAuditReport:
     load_cols_spanned: int
     alloc_cols: Optional[int]
     errors: List[str]
+    max_single_instr_end_col: int = 0
+
+
+_TMEM_ADDR_BRACKET_RE = re.compile(r"\[\s*([%A-Za-z0-9_.$]+)(?:\s*([+-])\s*([+-]?(?:0x[0-9a-fA-F]+|\d+)))?\s*\]")
 
 
 def audit_ptx_tmem(
     ptx_text: str,
     kernel_name: Optional[str] = None,
     alloc_cols: Optional[int] = None,
+    per_instr_only: bool = False,
 ) -> TmemAuditReport:
     """
     Parse all `tcgen05.st` and `tcgen05.ld` instructions from SM100a PTX (optionally scoped
-    to `kernel_name`) and verify packing consistency and TMEM column bounds against
-    `TileCert/Hardware/TmemModel.lean` (SM100 max 512 columns).
+    to `kernel_name`) and verify:
+      - `tcgen05.alloc` power-of-2 `{32, 64, 128, 256, 512}` and `<= 512` limit
+      - Per-instruction `col_offset + cols_per_instr <= min(alloc_cols, 512)` (works on full MMA kernels!)
+      - Whole-kernel packing consistency & column-span equality (when `per_instr_only=False`).
     """
     lines = ptx_text.splitlines()
     if kernel_name is not None:
         scoped: List[str] = []
         in_k = False
         for ln in lines:
-            if not in_k and re.match(rf"^\s*\.visible\s+\.entry\s+{re.escape(kernel_name)}\s*\(", ln):
+            if not in_k and re.match(rf"^\s*(?:\.(?:visible|weak)\s+)?\.entry\s+{re.escape(kernel_name)}\s*\(", ln):
                 in_k = True
             if in_k:
                 scoped.append(ln)
@@ -2565,10 +3039,17 @@ def audit_ptx_tmem(
                     break
         lines = scoped
 
+    # Track simple constant column offsets from `add.s32/u32 %rDst, %rBase, imm`
+    reg_const_col_off: Dict[str, int] = {}
     stores: List[TmemInstr] = []
     loads: List[TmemInstr] = []
     for ln in lines:
         s = ln.strip()
+        addm = re.match(r"^add\.[su]32\s+(%[A-Za-z0-9_]+)\s*,\s*(%[A-Za-z0-9_]+)\s*,\s*(0x[0-9a-fA-F]+|\d+)\s*;", s)
+        if addm:
+            dst_r, src_r, imm_s = addm.group(1), addm.group(2), addm.group(3)
+            imm_v = int(imm_s, 0) & 0xFFFF
+            reg_const_col_off[dst_r] = reg_const_col_off.get(src_r, 0) + imm_v
         m = _TMEM_INST_RE.search(s)
         if not m:
             continue
@@ -2576,7 +3057,15 @@ def audit_ptx_tmem(
         mult = int(mult_s)
         packing = "sparse16b" if pack_mod in ("pack::16b", "unpack::16b") else "packed"
         cols = _TMEM_SHAPE_BASE_COLS[shape] * mult * (2 if packing == "sparse16b" else 1)
-        inst = TmemInstr(op=op, shape=shape, mult=mult, packing=packing, cols_per_instr=cols, raw=s)
+        col_off = 0
+        bm = _TMEM_ADDR_BRACKET_RE.search(s)
+        if bm:
+            base_r = bm.group(1)
+            col_off = reg_const_col_off.get(base_r, 0)
+            if bm.group(2) and bm.group(3):
+                sign = 1 if bm.group(2) == "+" else -1
+                col_off = max(0, col_off + sign * (int(bm.group(3), 0) & 0xFFFF))
+        inst = TmemInstr(op=op, shape=shape, mult=mult, packing=packing, cols_per_instr=cols, raw=s, col_offset=col_off)
         if op == "st":
             stores.append(inst)
         else:
@@ -2589,25 +3078,32 @@ def audit_ptx_tmem(
 
     store_cols = sum(i.cols_per_instr for i in stores)
     load_cols = sum(i.cols_per_instr for i in loads)
+    all_tmem = stores + loads
+    max_end_col = max((i.col_offset + i.cols_per_instr for i in all_tmem), default=0)
     errors: List[str] = []
 
     packing_mismatch = bool(stores and loads and store_packs != load_packs)
-    if packing_mismatch:
+    if packing_mismatch and not per_instr_only:
         errors.append(
             f"TMEM packing mismatch: tcgen05.st uses {sorted(store_packs)} "
             f"while tcgen05.ld uses {sorted(load_packs)}"
         )
-    if stores and loads and store_cols != load_cols:
+    if stores and loads and store_cols != load_cols and not per_instr_only:
         errors.append(
             f"TMEM column-span mismatch: store spans {store_cols} cols vs load spans {load_cols} cols"
         )
+    if max_end_col > 512:
+        errors.append(f"TMEM per-instruction OOB: col_end={max_end_col} exceeds SM100 hardware limit 512")
     if alloc_cols is not None:
         if alloc_cols > 512:
             errors.append(f"TMEM alloc_cols={alloc_cols} exceeds SM100 hardware limit 512")
-        if store_cols > alloc_cols:
-            errors.append(f"TMEM store OOB: spans {store_cols} cols > alloc_cols={alloc_cols}")
-        if load_cols > alloc_cols:
-            errors.append(f"TMEM load OOB: spans {load_cols} cols > alloc_cols={alloc_cols}")
+        if max_end_col > alloc_cols:
+            errors.append(f"TMEM per-instruction OOB: col_end={max_end_col} > alloc_cols={alloc_cols}")
+        if not per_instr_only:
+            if store_cols > alloc_cols:
+                errors.append(f"TMEM store OOB: spans {store_cols} cols > alloc_cols={alloc_cols}")
+            if load_cols > alloc_cols:
+                errors.append(f"TMEM load OOB: spans {load_cols} cols > alloc_cols={alloc_cols}")
 
     return TmemAuditReport(
         ok=(len(errors) == 0),
@@ -2620,7 +3116,288 @@ def audit_ptx_tmem(
         load_cols_spanned=load_cols,
         alloc_cols=alloc_cols,
         errors=errors,
+        max_single_instr_end_col=max_end_col,
     )
+
+
+_TMEM_ALLOC_RE = re.compile(r"tcgen05\.alloc\S*\s+\[[^\]]+\]\s*,\s*(\d+)\s*;")
+_SMEM_DECL_RE = re.compile(r"\.shared\s+(?:\.align\s+(\d+)\s+)?\.[bufs]\d+\s+([A-Za-z0-9_.$]+)(?:\[(\d+)\])?\s*;")
+
+
+@dataclass
+class SmemSiteReport:
+    pc: int
+    opcode: str
+    access_bytes: int
+    sexpr: str
+    iv_strides: Dict[str, int]
+    max_way: int
+    bank_conflict_free: bool
+    lean_verified: bool = False
+    witness: Optional[str] = None
+
+
+@dataclass
+class KernelPtxAudit:
+    name: str
+    ptx_lines: int
+    static_smem_bytes: int
+    local_spill_ops: int
+    ldmatrix_ops: int
+    stmatrix_ops: int
+    wgmma_ops: int
+    tcgen05_mma_ops: int
+    tma_ops: int
+    tmem_alloc_cols: Optional[int]
+    tmem_report: TmemAuditReport
+    warnings: List[str]
+    errors: List[str]
+    smem_sites_total: int = 0
+    smem_sites_sliced: int = 0
+    smem_sites_verified_bcf: int = 0
+    smem_sites_bank_conflicts: int = 0
+    smem_site_reports: List[SmemSiteReport] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return len(self.errors) == 0
+
+
+def _width_name_from_bytes(nb: int) -> str:
+    if nb >= 16:
+        return "b128"
+    if nb == 8:
+        return "b64"
+    if nb == 2:
+        return "b16"
+    if nb == 1:
+        return "b8"
+    return "b32"
+
+
+def audit_ptx_module(
+    ptx_text: str,
+    arch: str = "sm_100a",
+    verify_smem_sites: bool = True,
+    max_smem_sites: int = 64,
+    use_lean: bool = False,
+    lean_cli_path: Optional[str] = None,
+) -> List[KernelPtxAudit]:
+    """
+    Fully automated TileCert memory-hierarchy audit over every `.entry` kernel in a
+    compiled NVPTX module (from `clang++`, `nvcc -ptx`, or `cuobjdump --dump-ptx`).
+
+    Checks (all strictly inside TileCert's memory-layout & hardware-conformance scope):
+      1. Blackwell `tcgen05` TMEM allocation (`{32,64,128,256,512}`), per-instruction
+         `col_offset + cols_per_instr <= alloc_cols` (even inside full `tcgen05.mma` kernels!),
+         and `.packed` vs `.sparse16b` packing consistency.
+      2. Static `.shared` footprint against architecture SMEM capacity (228 KiB SM90/SM100/SM120,
+         164 KiB SM80) and alignment vs TMA (`>= 16B`) / WGMMA & UMMA (`>= 128B`).
+      3. Register-to-local spills (`ld.local` / `st.local` counts).
+      4. Complete inventory of `ldmatrix`, `stmatrix`, `wgmma`, `tcgen05.mma`, and TMA ops.
+      5. Automatic CFG-aware symbolic address slicing on `ld.shared`, `st.shared`, `ldmatrix`,
+         and `stmatrix` sites across loops (`k`) and branches (`selp`/diamonds), verifying
+         warp bank-conflict freedom (with optional native Lean 4 `tilecert-lean check-ptx-expr`).
+    """
+    smem_limit = 228 * 1024 if ("90" in arch or "100" in arch or "120" in arch) else 164 * 1024
+    # Split into per-entry kernel blocks
+    blocks: List[Tuple[str, List[str]]] = []
+    cur_name: Optional[str] = None
+    cur_lines: List[str] = []
+    depth = 0
+    for ln in ptx_text.splitlines():
+        s = ln.strip()
+        if cur_name is None:
+            m = re.match(r"^(?:\.(?:visible|weak)\s+)?\.entry\s+([A-Za-z0-9_.$]+)\s*\(", s)
+            if m:
+                cur_name = m.group(1)
+                cur_lines = [ln]
+                depth = ln.count("{") - ln.count("}")
+        else:
+            cur_lines.append(ln)
+            depth += ln.count("{") - ln.count("}")
+            if depth <= 0 and "}" in ln:
+                blocks.append((cur_name, cur_lines))
+                cur_name = None
+                cur_lines = []
+                depth = 0
+
+    cli_bin = lean_cli_path or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".lake", "build", "bin", "tilecert-lean"))
+    lean_available = use_lean and os.path.isfile(cli_bin)
+    parsed_mod: Dict[str, ParsedKernel] = {}
+    if verify_smem_sites:
+        try:
+            parsed_mod = parse_ptx_module(ptx_text)
+        except Exception:
+            parsed_mod = {}
+
+    audits: List[KernelPtxAudit] = []
+    for kname, klines in blocks:
+        ktxt = "\n".join(klines)
+        static_smem = 0
+        large_smem_min_align: Optional[int] = None
+        local_spills = 0
+        ldm_ops = stm_ops = wgmma_ops = tc05_mma_ops = tma_ops = 0
+        tmem_allocs: List[int] = []
+
+        for ln in klines:
+            s = ln.strip()
+            if not s or s.startswith("//"):
+                continue
+            sm = _SMEM_DECL_RE.search(s)
+            if sm and not s.startswith(".extern"):
+                align_v = int(sm.group(1)) if sm.group(1) else 1
+                cnt = int(sm.group(3)) if sm.group(3) else 1
+                tm = re.search(r"\.[bufs](\d+)\s+", s)
+                eb = (int(tm.group(1)) // 8) if tm else 1
+                sz = cnt * eb
+                static_smem += sz
+                if sz >= 128:
+                    large_smem_min_align = align_v if large_smem_min_align is None else min(large_smem_min_align, align_v)
+            if re.search(r"\b(?:ld|st)\.local\b", s):
+                local_spills += 1
+            if "ldmatrix." in s:
+                ldm_ops += 1
+            if "stmatrix." in s:
+                stm_ops += 1
+            if "wgmma.mma_async" in s:
+                wgmma_ops += 1
+            if "tcgen05.mma." in s:
+                tc05_mma_ops += 1
+            if "cp.async.bulk.tensor" in s:
+                tma_ops += 1
+            am = _TMEM_ALLOC_RE.search(s)
+            if am:
+                tmem_allocs.append(int(am.group(1)))
+
+        alloc_cols = max(tmem_allocs) if tmem_allocs else None
+        # Always enforce per-instruction TMEM column-bounds & power-of-2 alloc even on full MMA kernels;
+        # enforce whole-kernel sum equality on pure TMEM load/store kernels (`tc05_mma_ops == 0`).
+        tmem_rep = audit_ptx_tmem(ktxt, alloc_cols=alloc_cols, per_instr_only=(tc05_mma_ops > 0))
+        errors: List[str] = []
+        warnings: List[str] = []
+
+        if tmem_rep.packing_mismatch:
+            msg = f"tcgen05 st/ld packing differs: st={tmem_rep.store_packing}, ld={tmem_rep.load_packing}"
+            if tc05_mma_ops == 0:
+                errors.append(msg)
+            else:
+                warnings.append(msg + " (verify whether st=A-operand and ld=FP16-D-accumulator)")
+        for a_cols in tmem_allocs:
+            if a_cols > 512:
+                errors.append(f"tcgen05.alloc requests {a_cols} cols > SM100 hardware limit 512")
+            elif a_cols not in (32, 64, 128, 256, 512):
+                errors.append(f"tcgen05.alloc requests {a_cols} cols (must be power-of-2 in {{32,64,128,256,512}})")
+        for e in tmem_rep.errors:
+            if e not in errors and "packing mismatch" not in e:
+                errors.append(e)
+        if static_smem > smem_limit:
+            errors.append(f"static .shared {static_smem}B exceeds {arch} SMEM capacity {smem_limit}B")
+        if tma_ops > 0 and large_smem_min_align is not None and large_smem_min_align < 16:
+            errors.append(f"TMA kernel has large static .shared buffer with align={large_smem_min_align}B < 16B")
+        if (wgmma_ops > 0 or tc05_mma_ops > 0) and large_smem_min_align is not None and large_smem_min_align < 128:
+            warnings.append(f"MMA kernel has large static .shared buffer with align={large_smem_min_align}B < 128B (verify swizzle alignment)")
+        if local_spills > 0:
+            warnings.append(f"{local_spills} local-memory spill ops (ld.local/st.local)")
+
+        # Automatic per-site SMEM CFG-aware symbolic address slicing & bank-conflict verification
+        sites_total = 0
+        sites_sliced = 0
+        sites_bcf = 0
+        sites_conf = 0
+        site_reports: List[SmemSiteReport] = []
+        if verify_smem_sites:
+            parsed_k = parsed_mod.get(kname)
+            if parsed_k is None:
+                try:
+                    parsed_k = parse_ptx_module(ktxt).get(kname)
+                except Exception:
+                    parsed_k = None
+            if parsed_k is not None:
+                vmap = {"%tid.x": "l", "%laneid": "l", "%warpid": "0", "%tid.y": "0", "%tid.z": "0"}
+                for pc_i, ins in enumerate(parsed_k.insts):
+                    if ins.is_label:
+                        continue
+                    op_s = ins.opcode
+                    if not (op_s.startswith(("ld.shared", "ld.volatile.shared", "st.shared", "st.volatile.shared", "ldmatrix", "stmatrix"))):
+                        continue
+                    sites_total += 1
+                    if len(site_reports) >= max_smem_sites:
+                        continue
+                    try:
+                        paths = extract_sym_expr_paths(parsed_k, pc_i, vmap, max_paths=4, max_depth=48, allow_opaque_params=True)
+                    except Exception:
+                        continue
+                    ab = _access_bytes_from_opcode(op_s)
+                    for pr in paths:
+                        fvs = pr.expr.free_vars()
+                        if not (fvs <= {"l", "k"}):
+                            continue
+                        sites_sliced += 1
+                        iv_iters = 32 if "k" in fvs else 1
+                        worst_way = 1
+                        wit_str: Optional[str] = None
+                        for kv in range(iv_iters):
+                            lane_addrs = {lane: pr.expr.eval_env({"l": lane, "k": kv}) for lane in range(32)}
+                            mw, _, wit = check_warp_bank_conflicts(lane_addrs, ab)
+                            if mw > worst_way:
+                                worst_way = mw
+                                if wit is not None and wit_str is None:
+                                    wit_str = f"k={kv} phase={wit[0]} lanes=({wit[1]},{wit[2]}) bank={wit[3]}"
+                        bcf = worst_way <= 1
+                        lean_ok = False
+                        sx = pr.expr.to_sexpr()
+                        if lean_available:
+                            try:
+                                lr = subprocess.run(
+                                    [cli_bin, "check-ptx-expr", "--expr", sx, "--width", _width_name_from_bytes(ab), "--iv-bound", str(iv_iters)],
+                                    text=True, capture_output=True, timeout=5,
+                                )
+                                lean_ok = (lr.returncode == 0) == bcf
+                            except Exception:
+                                lean_ok = False
+                        if bcf:
+                            sites_bcf += 1
+                        else:
+                            sites_conf += 1
+                        site_reports.append(
+                            SmemSiteReport(
+                                pc=pc_i,
+                                opcode=op_s,
+                                access_bytes=ab,
+                                sexpr=sx,
+                                iv_strides=dict(pr.iv_strides),
+                                max_way=worst_way,
+                                bank_conflict_free=bcf,
+                                lean_verified=lean_ok,
+                                witness=wit_str,
+                            )
+                        )
+                        break  # one representative closed-form path per instruction site in summary
+
+        audits.append(
+            KernelPtxAudit(
+                name=kname,
+                ptx_lines=len(klines),
+                static_smem_bytes=static_smem,
+                local_spill_ops=local_spills,
+                ldmatrix_ops=ldm_ops,
+                stmatrix_ops=stm_ops,
+                wgmma_ops=wgmma_ops,
+                tcgen05_mma_ops=tc05_mma_ops,
+                tma_ops=tma_ops,
+                tmem_alloc_cols=alloc_cols,
+                tmem_report=tmem_rep,
+                warnings=warnings,
+                errors=errors,
+                smem_sites_total=sites_total,
+                smem_sites_sliced=sites_sliced,
+                smem_sites_verified_bcf=sites_bcf,
+                smem_sites_bank_conflicts=sites_conf,
+                smem_site_reports=site_reports,
+            )
+        )
+    return audits
 
 
 if __name__ == "__main__":

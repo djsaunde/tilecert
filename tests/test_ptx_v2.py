@@ -35,9 +35,11 @@ from tilecert_driver import compile_real_cuda_to_ptx, run_roundtrip_check
 from tilecert_ptx import (
     PtxCtaExecutor,
     TmaDescriptorConfig,
+    audit_ptx_module,
     audit_ptx_tmem,
     compile_cuda_to_ptx,
     extract_sym_expr,
+    extract_sym_expr_paths,
     parse_ptx_module,
     validate_ptx_with_ptxas,
 )
@@ -302,3 +304,327 @@ def test_tmem_tcgen05_auditor():
     good = audit_ptx_tmem(fixed_ptx, kernel_name="tk_sm100_t2r_bf16_32x32", alloc_cols=16)
     assert good.ok and not good.packing_mismatch
     assert good.store_cols_spanned == 16 and good.load_cols_spanned == 16
+
+
+def test_audit_ptx_module_and_griddepcontrol():
+    ptx = """
+.version 8.7
+.target sm_100a
+.address_size 64
+
+.weak .entry weak_pdl_kernel(.param .u64 out_ptr) {
+    .reg .b32 %r<4>;
+    .reg .b64 %rd<4>;
+    griddepcontrol.wait;
+    ld.param.u64 %rd1, [out_ptr];
+    mov.u32 %r1, %tid.x;
+    mul.wide.u32 %rd2, %r1, 4;
+    add.s64 %rd3, %rd1, %rd2;
+    st.global.u32 [%rd3], %r1;
+    griddepcontrol.launch_dependents;
+    ret;
+}
+
+.visible .entry bad_tmem_alloc(.param .u32 p0) {
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r1], 768;
+    ret;
+}
+"""
+    audits = audit_ptx_module(ptx, arch="sm_100a")
+    assert len(audits) == 2
+    assert audits[0].name == "weak_pdl_kernel" and audits[0].ok
+    assert audits[1].name == "bad_tmem_alloc" and not audits[1].ok
+    assert any("512" in e for e in audits[1].errors)
+
+    parsed = parse_ptx_module(ptx)
+    out_buf = bytearray(32 * 4)
+    ex = PtxCtaExecutor(
+        parsed["weak_pdl_kernel"],
+        block_dim=(32, 1, 1),
+        gmem_buffers={"out_ptr": out_buf},
+    )
+    rep = ex.run()
+    assert not rep.has_oob
+    for lane in range(32):
+        assert struct.unpack_from("<I", out_buf, lane * 4)[0] == lane
+
+
+def test_cfg_symbolic_slicer_loops_branches_and_neg_offset():
+    """Gap 3: CFG-aware symbolic PTX -> Lean lowering across loops (IV `k`), `selp`, diamonds, and `[%r+-8]`."""
+    looped_ptx = """
+.version 8.7
+.target sm_100a
+.address_size 64
+.extern .shared .align 16 .b8 smem_buf[];
+
+.visible .entry looped_swizzle_kernel(.param .u32 iters) {
+    .reg .pred %p<4>;
+    .reg .b32 %r<16>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [iters];
+    // Conflict-free stride-4B per lane, initialized +8 then accessed at [%r4+-8], loop stride +128B
+    shl.b32 %r3, %r1, 2;
+    add.s32 %r4, %r3, 8;
+    mov.u32 %r5, 0;
+$L_LOOP:
+    st.shared.u32 [%r4+-8], %r1;
+    add.s32 %r4, %r4, 128;
+    add.s32 %r5, %r5, 1;
+    setp.lt.u32 %p1, %r5, %r2;
+    @%p1 bra $L_LOOP;
+    ret;
+}
+
+.visible .entry selp_branch_kernel(.param .u32 flag) {
+    .reg .pred %p<2>;
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [flag];
+    setp.ne.u32 %p1, %r2, 0;
+    shl.b32 %r3, %r1, 2;   // 4B stride -> bank-conflict-free
+    shl.b32 %r4, %r1, 7;   // 128B stride -> 32-way conflict
+    selp.b32 %r5, %r3, %r4, %p1;
+    st.shared.u32 [%r5], %r1;
+    ret;
+}
+"""
+    parsed = parse_ptx_module(looped_ptx)
+    # 1. Looped kernel: extract IV `k` with stride 128 & verify across k=0..31 in native Lean CLI!
+    kl = parsed["looped_swizzle_kernel"]
+    st_idx = next(i for i, ins in enumerate(kl.insts) if ins.opcode.startswith("st.shared"))
+    paths = extract_sym_expr_paths(kl, st_idx, {"%tid.x": "l"})
+    assert len(paths) == 1
+    assert paths[0].iv_strides == {"k": 128}
+    sx = paths[0].expr.to_sexpr()
+    r = _run_cli(["check-ptx-expr", "--expr", sx, "--width", "b32", "--iv-bound", "32"])
+    assert r.returncode == 0 and "iv_iters=32" in r.stdout
+
+    # Also check `[%r4+-8]` executes cleanly in concrete PtxCtaExecutor with zero OOB/collisions!
+    ex = PtxCtaExecutor(kl, block_dim=(32, 1, 1), smem_bytes=1024, params={"iters": 4})
+    rep = ex.run()
+    assert not rep.has_oob and not rep.has_collisions and rep.bank_conflict_free
+
+    # 2. `selp` kernel: extracts BOTH paths; path 0 is conflict-free, path 1 has 32-way conflict!
+    ks = parsed["selp_branch_kernel"]
+    st2 = next(i for i, ins in enumerate(ks.insts) if ins.opcode.startswith("st.shared"))
+    spaths = extract_sym_expr_paths(ks, st2, {"%tid.x": "l"}, max_paths=4)
+    assert len(spaths) == 2
+    r_ok = _run_cli(["check-ptx-expr", "--expr", spaths[0].expr.to_sexpr(), "--width", "b32"])
+    r_bad = _run_cli(["check-ptx-expr", "--expr", spaths[1].expr.to_sexpr(), "--width", "b32"])
+    assert r_ok.returncode == 0 and "BankConflictFree" in r_ok.stdout
+    assert r_bad.returncode == 1 and "maxWay=32" in r_bad.stdout
+
+
+def test_fused_tma_tcgen05_audit_and_abstract_executor():
+    """Gap 2: Per-instruction TMEM bounds on fused MMA kernels + abstract TMA/tcgen05 execution."""
+    fused_good_ptx = """
+.version 8.7
+.target sm_100a
+.address_size 64
+
+.visible .entry fused_sm100_good(.param .u64 desc_ptr) {
+    .shared .align 128 .b8 tile_a[4096];
+    .shared .align 8 .b32 tmem_addr_slot[1];
+    .reg .pred %p<2>;
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<4>;
+    mov.u32 %r1, tile_a;
+    mov.u32 %r2, tmem_addr_slot;
+    elect.sync _|%p1, 0xffffffff;
+    @%p1 cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%r1], [%rd1, {%r3, %r4}], [%r2];
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r2], 256;
+    ld.shared.u32 %r5, [%r2];
+    tcgen05.mma.cta_group::1.kind::f16 [%r5], %rd2, %rd3, %r6, %p1;
+    tcgen05.st.sync.aligned.16x128b.x4.b32 [%r5], {%r7, %r8, %r9, %r10};
+    tcgen05.ld.sync.aligned.16x128b.x4.b32 {%r11, %r12, %r13, %r14}, [%r5];
+    ret;
+}
+
+.visible .entry fused_sm100_bad_tmem_oob(.param .u32 p0) {
+    .shared .align 8 .b32 tmem_addr_slot[1];
+    .reg .b32 %r<16>;
+    .reg .b64 %rd<4>;
+    .reg .pred %p1;
+    mov.u32 %r2, tmem_addr_slot;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r2], 256;
+    ld.shared.u32 %r5, [%r2];
+    tcgen05.mma.cta_group::1.kind::f16 [%r5], %rd2, %rd3, %r6, %p1;
+    add.u32 %r6, %r5, 240;
+    // Per-instruction span = 32 cols at offset 240 -> end_col 272 > alloc 256!
+    tcgen05.ld.sync.aligned.16x128b.x8.b32 {%r7, %r8, %r9, %r10}, [%r6];
+    ret;
+}
+
+.visible .entry bad_tmem_non_pow2_and_tma_misalign(.param .u32 p0) {
+    .shared .align 128 .b8 tile_a[4096];
+    .shared .align 8 .b32 slot[1];
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<2>;
+    mov.u32 %r1, tile_a;
+    add.u32 %r2, %r1, 8;
+    mov.u32 %r3, slot;
+    cp.async.bulk.tensor.2d.shared::cta.global.mbarrier::complete_tx::bytes [%r2], [%rd1, {%r4, %r5}], [%r3];
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r3], 96;
+    tcgen05.st.sync.aligned.16x128b.x4.b32 [%r6], {%r4, %r5};
+    tcgen05.ld.sync.aligned.16x128b.x4.pack::16b.b32 {%r4, %r5}, [%r6];
+    ret;
+}
+"""
+    audits = audit_ptx_module(fused_good_ptx, arch="sm_100a")
+    by_name = {a.name: a for a in audits}
+    assert by_name["fused_sm100_good"].ok
+    assert by_name["fused_sm100_good"].tcgen05_mma_ops == 1
+    assert by_name["fused_sm100_good"].tma_ops == 1
+
+    # Fused MMA kernel per-instruction TMEM OOB caught statically!
+    assert not by_name["fused_sm100_bad_tmem_oob"].ok
+    assert any("272" in e and "256" in e for e in by_name["fused_sm100_bad_tmem_oob"].errors)
+
+    # Non-power-of-2 tcgen05.alloc caught statically!
+    assert not by_name["bad_tmem_non_pow2_and_tma_misalign"].ok
+    assert any("power-of-2" in e for e in by_name["bad_tmem_non_pow2_and_tma_misalign"].errors)
+
+    # Abstract CTA execution checks TMA alignment, TMEM OOB, and TMEM packing mismatches dynamically!
+    parsed = parse_ptx_module(fused_good_ptx)
+    rep_ok = PtxCtaExecutor(parsed["fused_sm100_good"], block_dim=(32, 1, 1), smem_bytes=8192).run()
+    assert not rep_ok.tmem_oobs and not rep_ok.tmem_packing_errors and not rep_ok.tma_alignment_errors
+
+    rep_oob = PtxCtaExecutor(parsed["fused_sm100_bad_tmem_oob"], block_dim=(32, 1, 1), smem_bytes=4096).run()
+    assert any("272" in e for e in rep_oob.tmem_oobs)
+
+    rep_bad = PtxCtaExecutor(parsed["bad_tmem_non_pow2_and_tma_misalign"], block_dim=(32, 1, 1), smem_bytes=8192).run()
+    assert len(rep_bad.tma_alignment_errors) > 0
+    assert len(rep_bad.tmem_packing_errors) > 0
+    assert any("96" in e for e in rep_bad.tmem_oobs)
+
+
+def test_cli_audit_ptx_audit_binary_and_wrap_nvcc(tmp_path):
+    """Gap 1: Zero-config `tilecert audit-ptx`, `audit-binary` (cuobjdump), and `wrap-nvcc` + SARIF."""
+    import json
+    import stat
+
+    good_ptx = """.version 8.7
+.target sm_100a
+.address_size 64
+.visible .entry clean_k(.param .u32 p0) {
+    .reg .b32 %r<4>;
+    mov.u32 %r1, %tid.x;
+    shl.b32 %r2, %r1, 2;
+    st.shared.u32 [%r2], %r1;
+    ret;
+}
+"""
+    bad_ptx = """.version 8.7
+.target sm_100a
+.address_size 64
+.visible .entry bad_k(.param .u32 p0) {
+    .reg .b32 %r<4>;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r1], 768;
+    ret;
+}
+"""
+    ptx_good = tmp_path / "good.ptx"
+    ptx_bad = tmp_path / "bad.ptx"
+    ptx_good.write_text(good_ptx)
+    ptx_bad.write_text(bad_ptx)
+
+    # 1. `tilecert audit-ptx` with `--lean`, `--json`, `--sarif`
+    json_out = tmp_path / "audit.json"
+    sarif_out = tmp_path / "audit.sarif"
+    r1 = subprocess.run(
+        [sys.executable, "-m", "tilecert.cli", "audit-ptx", str(ptx_good), "--lean", "--json", str(json_out), "--sarif", str(sarif_out)],
+        cwd=REPO_ROOT, text=True, capture_output=True,
+    )
+    assert r1.returncode == 0
+    jdata = json.loads(json_out.read_text())
+    assert len(jdata) == 1 and jdata[0]["ok"] and jdata[0]["smem_sites_verified_bcf"] == 1
+    assert jdata[0]["smem_site_reports"][0]["lean_verified"] is True
+    sdata = json.loads(sarif_out.read_text())
+    assert sdata["version"] == "2.1.0" and sdata["runs"][0]["results"] == []
+
+    # 2. `tilecert audit-binary` via mock `cuobjdump --dump-ptx` (multi-arch fatbin output)
+    mock_cuobjdump = tmp_path / "mock_cuobjdump"
+    mock_cuobjdump.write_text(
+        f"""#!/usr/bin/env bash
+echo "Fatbin ptx code:"
+echo "================"
+cat "{ptx_good}"
+echo "Fatbin ptx code:"
+echo "================"
+cat "{ptx_bad}"
+"""
+    )
+    mock_cuobjdump.chmod(mock_cuobjdump.stat().st_mode | stat.S_IEXEC)
+    fake_so = tmp_path / "libkernels.so"
+    fake_so.write_bytes(b"ELF_FAKE")
+    sarif_bin = tmp_path / "bin.sarif"
+    env = dict(os.environ, TILECERT_CUOBJDUMP=str(mock_cuobjdump))
+    r2 = subprocess.run(
+        [sys.executable, "-m", "tilecert.cli", "audit-binary", str(fake_so), "--sarif", str(sarif_bin)],
+        cwd=REPO_ROOT, env=env, text=True, capture_output=True,
+    )
+    assert r2.returncode == 1
+    assert "clean_k" in r2.stdout and "bad_k" in r2.stdout
+    sbin = json.loads(sarif_bin.read_text())
+    assert len(sbin["runs"][0]["results"]) >= 1
+    assert sbin["runs"][0]["results"][0]["level"] == "error"
+
+    # 3. `tilecert wrap-nvcc` (transparent build passthrough + sidecar `-ptx` + `--strict` gate)
+    mock_nvcc = tmp_path / "mock_nvcc"
+    mock_nvcc.write_text(
+        f"""#!/usr/bin/env bash
+out=""
+is_ptx=0
+src=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -ptx) is_ptx=1; shift ;;
+    *.cu) src="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "$is_ptx" -eq 1 ]]; then
+  if [[ "$src" == *bad* ]]; then
+    cat "{ptx_bad}" > "$out"
+  else
+    cat "{ptx_good}" > "$out"
+  fi
+else
+  echo "OBJ_OK" > "$out"
+fi
+"""
+    )
+    mock_nvcc.chmod(mock_nvcc.stat().st_mode | stat.S_IEXEC)
+    cu_good = tmp_path / "kernel_good.cu"
+    cu_bad = tmp_path / "kernel_bad.cu"
+    cu_good.write_text("// stub")
+    cu_bad.write_text("// stub")
+    rep_dir = tmp_path / "reports"
+    env_wrap = dict(os.environ)
+    env_wrap.pop("TILECERT_CUOBJDUMP", None)
+
+    # Clean kernel compiles .o AND triggers sidecar -ptx audit -> exit 0 + JSON report written!
+    r3 = subprocess.run(
+        [
+            sys.executable, "-m", "tilecert.cli", "wrap-nvcc",
+            "--real-nvcc", str(mock_nvcc), "--report-dir", str(rep_dir), "--strict", "--",
+            "-c", "-arch=sm_100a", str(cu_good), "-o", str(tmp_path / "good.o"),
+        ],
+        cwd=REPO_ROOT, env=env_wrap, text=True, capture_output=True,
+    )
+    assert r3.returncode == 0
+    assert (tmp_path / "good.o").exists()
+    assert len(list(rep_dir.glob("*.json"))) == 1
+
+    # Buggy kernel fails under `--strict`!
+    r4 = subprocess.run(
+        [
+            sys.executable, "-m", "tilecert.cli", "wrap-nvcc",
+            "--real-nvcc", str(mock_nvcc), "--report-dir", str(rep_dir), "--strict", "--",
+            "-c", "-arch=sm_100a", str(cu_bad), "-o", str(tmp_path / "bad.o"),
+        ],
+        cwd=REPO_ROOT, env=env_wrap, text=True, capture_output=True,
+    )
+    assert r4.returncode == 1
+    assert "768" in r4.stderr
