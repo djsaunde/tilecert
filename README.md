@@ -1,8 +1,8 @@
 # TileCert
 
-Formal GPU memory-layout, swizzle, bank-conflict, and NVPTX verifier written in Lean 4 (`v4.36.0`, `Init` + `Std` only — no Mathlib, no `sorry`, no `native_decide`).
+A Lean 4 verifier for GPU memory layouts, swizzles, bank conflicts, and compiled NVPTX kernels.
 
-TileCert verifies CuTe tile layouts and compiled NVPTX kernels on a CPU without a GPU:
+TileCert mechanizes CuTe layout algebra and NVIDIA memory-hierarchy models directly in Lean 4 (`v4.36.0`, core `Init` + `Std`), producing kernel-checked proofs and static/dynamic PTX audits on CPU:
 - **Layout & swizzle algebra** ([TileCert/](TileCert.lean)): colexicographical `idx2crd`/`crd2idx`, `coalesce`, partial `compose`, `complement`, `right_inverse`/`left_inverse`, `logical_divide`, `Swizzle<B, M, S>` (`|S| ≥ B`), `ComposedLayout`, `upcast`/`downcast`, and $\mathbb{F}_2[x]$ swizzle algebra.
 - **Hardware memory models & tactics** ([TileCert/Hardware/](TileCert/Hardware/BankModel.lean)):
   - `BankModel`: 32-bank shared memory (`b8`–`b256`, `ldmatrix.x1/x2/x4`, load vs. store broadcast rules, exact $k$-way conflict and replay wavefront counts).
