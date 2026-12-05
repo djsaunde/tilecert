@@ -32,7 +32,7 @@ CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build
 
 - **H100 `ncu` concordance:** 19/19 exact match (0 FP, 0 FN) against NVIDIA Nsight Compute `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` and global 32B `t_sectors` ([h100_ncu_concordance.json](tests/gpu_validation/h100_ncu_concordance.json)).
 - **Differential oracles:** 21,000+ randomized/structured checks matching `NVlabs/CuTe` (`pycute`) and independent Python hardware models.
-- **Upstream bug reports:** 20 open PRs/issues across 9 repos (`NVIDIA/cutlass`, `flashinfer-ai/flashinfer`, `HazyResearch/ThunderKittens`, `vllm-project/vllm`, `sgl-project/sglang`, `Dao-AILab/flash-attention`, `tile-ai/tilelang`, `triton-lang/triton`, `NVlabs/CuTe`) — 14 layout/swizzle/TMEM/OOB fixes and 6 audit-assisted concurrency/scheduler/mask fixes, with H100/B200 reproducers logged in [docs/WILD_KERNEL_AUDIT.md](docs/WILD_KERNEL_AUDIT.md).
+- **Upstream bug reports:** see [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Tests
 
