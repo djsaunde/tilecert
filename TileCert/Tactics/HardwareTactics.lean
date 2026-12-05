@@ -1,5 +1,5 @@
 /-
-  CuteLean.Tactics.HardwareTactics
+  TileCert.Tactics.HardwareTactics
   ================================
   Automated Lean 4 proof tactics for GPU memory performance & safety:
   - `prove_coalesced`: lifts 32B-aligned symbolic bases via `coalesced_add_aligned` /
@@ -18,15 +18,15 @@
 -/
 
 import Lean
-import CuteLean.Hardware.CoalesceModel
-import CuteLean.Hardware.DescriptorModel
-import CuteLean.Hardware.BoundsModel
-import CuteLean.Hardware.ConsistencyModel
+import TileCert.Hardware.CoalesceModel
+import TileCert.Hardware.DescriptorModel
+import TileCert.Hardware.BoundsModel
+import TileCert.Hardware.ConsistencyModel
 
-namespace CuteLean.Tactics
+namespace TileCert.Tactics
 
 open Lean Meta Elab Tactic
-open CuteLean.Hardware
+open TileCert.Hardware
 
 /-! ### Fast Executable Diagnostics (Never Enter Kernel Proof Terms) -/
 
@@ -126,12 +126,12 @@ private def tryLiftCoalesced : TacticM Unit := do
       setGoals [mEq.mvarId!]
       evalTactic (← `(tactic| funext _l; omega))
       let mAlign ← mvarId.withContext do
-        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[base, mkConst ``CuteLean.Hardware.sectorSizeBytes]) (mkNatLit 0))
+        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[base, mkConst ``TileCert.Hardware.sectorSizeBytes]) (mkNatLit 0))
       setGoals [mAlign.mvarId!]
-      evalTactic (← `(tactic| first | omega | (simp only [CuteLean.Hardware.sectorSizeBytes]; omega)))
+      evalTactic (← `(tactic| first | omega | (simp only [TileCert.Hardware.sectorSizeBytes]; omega)))
       let mMain ← mvarId.withContext do
         mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Coalesced) bytesExpr maxSExpr innerFn)
-      let iffProof := mkAppN (mkConst ``CuteLean.Hardware.coalesced_add_aligned)
+      let iffProof := mkAppN (mkConst ``TileCert.Hardware.coalesced_add_aligned)
         #[bytesExpr, maxSExpr, base, innerFn, ← instantiateMVars mAlign]
       let finalProof ← mvarId.withContext do
         let rhsProof ← mkAppM ``Iff.mpr #[iffProof, mMain]
@@ -147,12 +147,12 @@ private def tryLiftCoalesced : TacticM Unit := do
       setGoals [mEq.mvarId!]
       evalTactic (← `(tactic| funext _l; omega))
       let mAlign ← mvarId.withContext do
-        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[shift, mkConst ``CuteLean.Hardware.sectorSizeBytes]) (mkNatLit 0))
+        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[shift, mkConst ``TileCert.Hardware.sectorSizeBytes]) (mkNatLit 0))
       setGoals [mAlign.mvarId!]
-      evalTactic (← `(tactic| first | omega | (simp only [CuteLean.Hardware.sectorSizeBytes]; omega)))
+      evalTactic (← `(tactic| first | omega | (simp only [TileCert.Hardware.sectorSizeBytes]; omega)))
       let mMain ← mvarId.withContext do
         mkFreshExprSyntheticOpaqueMVar (mkApp3 (mkConst ``Coalesced) bytesExpr maxSExpr innerFn)
-      let iffProof := mkAppN (mkConst ``CuteLean.Hardware.coalesced_add_aligned_right)
+      let iffProof := mkAppN (mkConst ``TileCert.Hardware.coalesced_add_aligned_right)
         #[bytesExpr, maxSExpr, shift, innerFn, ← instantiateMVars mAlign]
       let finalProof ← mvarId.withContext do
         let rhsProof ← mkAppM ``Iff.mpr #[iffProof, mMain]
@@ -178,7 +178,7 @@ private def checkCoalesceCounterexample (goalType : Expr) : MetaM Unit := do
     on failure, and closes purely in the Lean kernel via `decide`. -/
 elab "prove_coalesced" : tactic => do
   evalTactic (← `(tactic| intros))
-  try evalTactic (← `(tactic| rw [CuteLean.Hardware.optimalCoalesced_iff_coalesced])) catch _ => pure ()
+  try evalTactic (← `(tactic| rw [TileCert.Hardware.optimalCoalesced_iff_coalesced])) catch _ => pure ()
   try evalTactic (← `(tactic| dsimp only)) catch _ => pure ()
   tryLiftCoalesced
   let tgt ← (← getMainGoal).withContext do instantiateMVars (← (← getMainGoal).getType)
@@ -208,7 +208,7 @@ elab "prove_valid_descriptor" : tactic => do
         evalTactic (← `(tactic| decide))
   else
     -- Split symbolic `baseByteOffset` from the static descriptor fields
-    evalTactic (← `(tactic| rw [CuteLean.Hardware.validSmemDescriptor_iff_zero_base]))
+    evalTactic (← `(tactic| rw [TileCert.Hardware.validSmemDescriptor_iff_zero_base]))
     let goals ← getGoals
     match goals with
     | [gMain] =>
@@ -229,7 +229,7 @@ elab "prove_valid_descriptor" : tactic => do
           evalTactic (← `(tactic| decide))
         setGoals [gBase]
         try evalTactic (← `(tactic| dsimp only)) catch _ => pure ()
-        reduceConstNatApps #[``CuteLean.Swizzle.maxAlignment]
+        reduceConstNatApps #[``TileCert.Swizzle.maxAlignment]
         evalTactic (← `(tactic| omega))
       | _ => throwError "prove_valid_descriptor: unexpected goal split"
     | _ => throwError "prove_valid_descriptor: unexpected rewrite result"
@@ -246,11 +246,11 @@ elab "prove_in_bounds" : tactic => do
   -- Try swizzled warp in-bounds first: `WarpInBounds buf acc (fun l => sw.applyNat (inner l))`
   let savedSwWarp ← saveState
   try
-    evalTactic (← `(tactic| apply CuteLean.Hardware.SwizzlePreservesWarpInBounds))
+    evalTactic (← `(tactic| apply TileCert.Hardware.SwizzlePreservesWarpInBounds))
     let goals ← getGoals
     for g in goals do
       setGoals [g]
-      reduceConstNatApps #[``CuteLean.Swizzle.spanSize, ``CuteLean.Swizzle.maxAlignment]
+      reduceConstNatApps #[``TileCert.Swizzle.spanSize, ``TileCert.Swizzle.maxAlignment]
       evalTactic (← `(tactic| intros; first | omega | decide))
     return ()
   catch _ => restoreState savedSwWarp
@@ -258,11 +258,11 @@ elab "prove_in_bounds" : tactic => do
   -- Try swizzled single-access in-bounds: `InBounds buf (sw.applyNat x) acc`
   let savedSwIn ← saveState
   try
-    evalTactic (← `(tactic| apply CuteLean.Hardware.SwizzlePreservesInBounds))
+    evalTactic (← `(tactic| apply TileCert.Hardware.SwizzlePreservesInBounds))
     let goals ← getGoals
     for g in goals do
       setGoals [g]
-      reduceConstNatApps #[``CuteLean.Swizzle.spanSize, ``CuteLean.Swizzle.maxAlignment]
+      reduceConstNatApps #[``TileCert.Swizzle.spanSize, ``TileCert.Swizzle.maxAlignment]
       evalTactic (← `(tactic| first | omega | decide))
     return ()
   catch _ => restoreState savedSwIn
@@ -272,17 +272,17 @@ elab "prove_in_bounds" : tactic => do
   try
     evalTactic (← `(tactic|
       first
-      | apply CuteLean.Hardware.SwizzlePreservesWarpNoOverflowI32
-      | apply CuteLean.Hardware.SwizzlePreservesWarpNoOverflowU32
-      | apply CuteLean.Hardware.SwizzlePreservesNoOverflowI32
-      | apply CuteLean.Hardware.SwizzlePreservesNoOverflowU32))
+      | apply TileCert.Hardware.SwizzlePreservesWarpNoOverflowI32
+      | apply TileCert.Hardware.SwizzlePreservesWarpNoOverflowU32
+      | apply TileCert.Hardware.SwizzlePreservesNoOverflowI32
+      | apply TileCert.Hardware.SwizzlePreservesNoOverflowU32))
     let goals ← getGoals
     for g in goals do
       setGoals [g]
-      reduceConstNatApps #[``CuteLean.Swizzle.windowBits]
+      reduceConstNatApps #[``TileCert.Swizzle.windowBits]
       try evalTactic (← `(tactic|
-        dsimp only [CuteLean.Hardware.NoOverflowI32, CuteLean.Hardware.NoOverflowU32,
-                    CuteLean.Hardware.WarpNoOverflowI32, CuteLean.Hardware.WarpNoOverflowU32]))
+        dsimp only [TileCert.Hardware.NoOverflowI32, TileCert.Hardware.NoOverflowU32,
+                    TileCert.Hardware.WarpNoOverflowI32, TileCert.Hardware.WarpNoOverflowU32]))
       catch _ => pure ()
       evalTactic (← `(tactic| intros; first | omega | decide))
     return ()
@@ -290,9 +290,9 @@ elab "prove_in_bounds" : tactic => do
 
   -- General linear/symbolic bounds & overflow discharge via `omega` or `decide`
   try evalTactic (← `(tactic|
-    dsimp only [CuteLean.Hardware.InBounds, CuteLean.Hardware.WarpInBounds,
-                CuteLean.Hardware.NoOverflowI32, CuteLean.Hardware.NoOverflowU32,
-                CuteLean.Hardware.WarpNoOverflowI32, CuteLean.Hardware.WarpNoOverflowU32]))
+    dsimp only [TileCert.Hardware.InBounds, TileCert.Hardware.WarpInBounds,
+                TileCert.Hardware.NoOverflowI32, TileCert.Hardware.NoOverflowU32,
+                TileCert.Hardware.WarpNoOverflowI32, TileCert.Hardware.WarpNoOverflowU32]))
   catch _ => pure ()
   evalTactic (← `(tactic| intros; first | omega | decide))
 
@@ -350,7 +350,7 @@ elab "prove_in_bounds_2d" : tactic => do
     let checkExpr := mkAppN (mkConst ``findOob2D) args
     if let some (r, c, off) ← mvarId.withContext (evalOob2D checkExpr) then
       throwError "prove_in_bounds_2d failed: out-of-bounds access at coord ({r}, {c}) -> offset {off} >= limit"
-    evalTactic (← `(tactic| apply CuteLean.Hardware.inBounds2D_of_check; decide))
+    evalTactic (← `(tactic| apply TileCert.Hardware.inBounds2D_of_check; decide))
   else
     evalTactic (← `(tactic| intro _r _c _hr _hc; first | omega | decide))
 
@@ -432,7 +432,7 @@ elab "prove_producer_consumer_consistent" : tactic => do
     let checkExpr := mkAppN (mkConst ``findMismatch2D) args
     if let some (r, c, wo, ro) ← mvarId.withContext (evalMismatch2D checkExpr) then
       throwError "prove_producer_consumer_consistent failed: write/read mismatch at ({r}, {c}) — producer writes offset {wo}, consumer reads offset {ro}"
-    evalTactic (← `(tactic| apply CuteLean.Hardware.consistent2D_of_check; decide))
+    evalTactic (← `(tactic| apply TileCert.Hardware.consistent2D_of_check; decide))
   else
     evalTactic (← `(tactic| intro _r _c _hr _hc; first | rfl | omega | decide))
 
@@ -448,14 +448,14 @@ elab "prove_step_sound" : tactic => do
     let checkExpr := mkAppN (mkConst ``findStepMismatch2D) args
     if let some (r, c, stepped, exact) ← mvarId.withContext (evalMismatch2D checkExpr) then
       throwError "prove_step_sound failed: pointer step drifted at ({r}, {c}) — stepped={stepped} != exact={exact}"
-    evalTactic (← `(tactic| apply CuteLean.Hardware.stepSound_of_check; decide))
+    evalTactic (← `(tactic| apply TileCert.Hardware.stepSound_of_check; decide))
   else
     evalTactic (← `(tactic| intro _r _c _hr _hc; first | rfl | omega | decide))
 
 /-- Automated tactic proving TMA/WGMMA/tcgen05 base-address alignment (`TmaBaseAligned base swBytes`). -/
 elab "prove_tma_base_aligned" : tactic => do
   evalTactic (← `(tactic| intros))
-  evalTactic (← `(tactic| unfold CuteLean.Hardware.TmaBaseAligned))
+  evalTactic (← `(tactic| unfold TileCert.Hardware.TmaBaseAligned))
   evalTactic (← `(tactic| first | decide | omega))
 
-end CuteLean.Tactics
+end TileCert.Tactics

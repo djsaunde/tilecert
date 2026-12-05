@@ -1,5 +1,5 @@
 /-
-  CuteLean.Hardware.TmemModel
+  TileCert.Hardware.TmemModel
   ===========================
   Hardware-faithful NVIDIA Blackwell (SM100 `tcgen05`) Tensor Memory (TMEM)
   layout, packing, and column-bounds verification model.
@@ -14,7 +14,7 @@
   and only standard Lean axioms.
 -/
 
-namespace CuteLean.Hardware
+namespace TileCert.Hardware
 
 /-- Blackwell SM100 Tensor Memory hardware row (datapath) capacity. -/
 def SM100_MAX_TMEM_ROWS : Nat := 128
@@ -236,4 +236,4 @@ theorem tk_tmem_fp8_sound : tmemRoundtripConsistent tkTmemFp8Spec :=
 theorem tk_tmem_fp32_sound : tmemRoundtripConsistent tkTmemFp32Spec :=
   checkTmemRoundtrip_sound tkTmemFp32Spec (by decide)
 
-end CuteLean.Hardware
+end TileCert.Hardware

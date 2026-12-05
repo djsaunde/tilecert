@@ -1,5 +1,5 @@
 /-
-  CuteLean.Tactics.BankConflict
+  TileCert.Tactics.BankConflict
   =============================
   Automated Lean 4 proof tactic `prove_bank_conflict_free` with:
   1. Symbolic outer-offset modular lifting (`bankConflictFree_swizzled_add_aligned`,
@@ -14,12 +14,12 @@
 -/
 
 import Lean
-import CuteLean.Hardware.BankModel
+import TileCert.Hardware.BankModel
 
-namespace CuteLean.Tactics
+namespace TileCert.Tactics
 
 open Lean Meta Elab Tactic
-open CuteLean.Hardware
+open TileCert.Hardware
 
 /-- Executable helper to search for a conflict across a 1-ary (`Fin n`) family of layouts. -/
 def findConflictInFinFamily (n : Nat) (w : AccessWidth) (addrFamily : Fin n → Fin 32 → Nat) :
@@ -108,7 +108,7 @@ private def reduceSwizzleSpans : TacticM Unit := do
   mvarId.withContext do
     let tgt ← instantiateMVars (← mvarId.getType)
     let tgt' ← Meta.transform tgt (pre := fun e => do
-      if e.isAppOfArity ``CuteLean.Swizzle.spanSize 1 && !e.hasFVar && !e.hasMVar then
+      if e.isAppOfArity ``TileCert.Swizzle.spanSize 1 && !e.hasFVar && !e.hasMVar then
         let val ← Meta.whnf e
         let num := match val.rawNatLit? with | some n => mkNatLit n | none => val
         return .done num
@@ -171,16 +171,16 @@ private def tryLiftModular : TacticM Unit := do
       let lFVar := xs[0]!
       let lId := lFVar.fvarId!
       -- Pattern 1: `fun l => sw.applyNat (base + inner l)`
-      if body.isAppOfArity ``CuteLean.Swizzle.applyNat 2 then
+      if body.isAppOfArity ``TileCert.Swizzle.applyNat 2 then
         let sw := body.appFn!.appArg!
         let arg := body.appArg!
         if !sw.containsFVar lId then
           if let some (base, innerBody) ← splitLeadingBase lId arg then
             let innerFn ← mkLambdaFVars #[lFVar] innerBody
-            let rhsBody := mkApp2 (mkConst ``CuteLean.Swizzle.applyNat) sw (← mkAppM ``HAdd.hAdd #[base, innerBody])
+            let rhsBody := mkApp2 (mkConst ``TileCert.Swizzle.applyNat) sw (← mkAppM ``HAdd.hAdd #[base, innerBody])
             let rhsFn ← mkLambdaFVars #[lFVar] rhsBody
-            let boundTy ← mkForallFVars #[lFVar] (← mkAppM ``LT.lt #[innerBody, mkApp (mkConst ``CuteLean.Swizzle.spanSize) sw])
-            let reducedFn ← mkLambdaFVars #[lFVar] (mkApp2 (mkConst ``CuteLean.Swizzle.applyNat) sw innerBody)
+            let boundTy ← mkForallFVars #[lFVar] (← mkAppM ``LT.lt #[innerBody, mkApp (mkConst ``TileCert.Swizzle.spanSize) sw])
+            let reducedFn ← mkLambdaFVars #[lFVar] (mkApp2 (mkConst ``TileCert.Swizzle.applyNat) sw innerBody)
             return some (Sum.inl (sw, base, innerFn, rhsFn, boundTy, reducedFn))
       -- Pattern 2: `fun l => base + inner l` (128B-aligned symbolic base)
       if let some (base, innerBody) ← splitLeadingBase lId body then
@@ -203,11 +203,11 @@ private def tryLiftModular : TacticM Unit := do
       setGoals [mEq.mvarId!]
       evalTactic (← `(tactic| funext _l; apply congrArg; omega))
       let mWin ← mvarId.withContext do
-        mkFreshExprSyntheticOpaqueMVar (← mkAppM ``LE.le #[mkNatLit 7, mkApp (mkConst ``CuteLean.Swizzle.windowBits) sw])
+        mkFreshExprSyntheticOpaqueMVar (← mkAppM ``LE.le #[mkNatLit 7, mkApp (mkConst ``TileCert.Swizzle.windowBits) sw])
       setGoals [mWin.mvarId!]
       evalTactic (← `(tactic| decide))
       let mAlign ← mvarId.withContext do
-        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[base, mkApp (mkConst ``CuteLean.Swizzle.spanSize) sw]) (mkNatLit 0))
+        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[base, mkApp (mkConst ``TileCert.Swizzle.spanSize) sw]) (mkNatLit 0))
       setGoals [mAlign.mvarId!]
       reduceSwizzleSpans
       evalTactic (← `(tactic| omega))
@@ -217,7 +217,7 @@ private def tryLiftModular : TacticM Unit := do
       evalTactic (← `(tactic| intro _l; first | omega | decide))
       let mMain ← mvarId.withContext do
         mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``BankConflictFree) w reducedFn)
-      let iffProof := mkAppN (mkConst ``CuteLean.Hardware.bankConflictFree_swizzled_add_aligned)
+      let iffProof := mkAppN (mkConst ``TileCert.Hardware.bankConflictFree_swizzled_add_aligned)
         #[w, sw, base, innerFn, ← instantiateMVars mWin, ← instantiateMVars mAlign, ← instantiateMVars mBound]
       let finalProof ← mvarId.withContext do
         let rhsProof ← mkAppM ``Iff.mpr #[iffProof, mMain]
@@ -233,12 +233,12 @@ private def tryLiftModular : TacticM Unit := do
       setGoals [mEq.mvarId!]
       evalTactic (← `(tactic| funext _l; omega))
       let mAlign ← mvarId.withContext do
-        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[base, mkConst ``CuteLean.Hardware.bankCycleBytes]) (mkNatLit 0))
+        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[base, mkConst ``TileCert.Hardware.bankCycleBytes]) (mkNatLit 0))
       setGoals [mAlign.mvarId!]
-      evalTactic (← `(tactic| first | omega | (simp only [CuteLean.Hardware.bankCycleBytes]; omega)))
+      evalTactic (← `(tactic| first | omega | (simp only [TileCert.Hardware.bankCycleBytes]; omega)))
       let mMain ← mvarId.withContext do
         mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``BankConflictFree) w innerFn)
-      let iffProof := mkAppN (mkConst ``CuteLean.Hardware.bankConflictFree_add_aligned)
+      let iffProof := mkAppN (mkConst ``TileCert.Hardware.bankConflictFree_add_aligned)
         #[w, base, innerFn, ← instantiateMVars mAlign]
       let finalProof ← mvarId.withContext do
         let rhsProof ← mkAppM ``Iff.mpr #[iffProof, mMain]
@@ -254,12 +254,12 @@ private def tryLiftModular : TacticM Unit := do
       setGoals [mEq.mvarId!]
       evalTactic (← `(tactic| funext _l; omega))
       let mShift ← mvarId.withContext do
-        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[shift, mkConst ``CuteLean.Hardware.bankWidthBytes]) (mkNatLit 0))
+        mkFreshExprSyntheticOpaqueMVar (← mkEq (← mkAppM ``HMod.hMod #[shift, mkConst ``TileCert.Hardware.bankWidthBytes]) (mkNatLit 0))
       setGoals [mShift.mvarId!]
-      evalTactic (← `(tactic| first | omega | (simp only [CuteLean.Hardware.bankWidthBytes]; omega)))
+      evalTactic (← `(tactic| first | omega | (simp only [TileCert.Hardware.bankWidthBytes]; omega)))
       let mMain ← mvarId.withContext do
         mkFreshExprSyntheticOpaqueMVar (mkApp2 (mkConst ``BankConflictFree) w innerFn)
-      let iffProof := mkAppN (mkConst ``CuteLean.Hardware.bankConflictFree_add_word_aligned)
+      let iffProof := mkAppN (mkConst ``TileCert.Hardware.bankConflictFree_add_word_aligned)
         #[w, shift, innerFn, ← instantiateMVars mShift]
       let finalProof ← mvarId.withContext do
         let rhsProof ← mkAppM ``Iff.mpr #[iffProof, mMain]
@@ -302,4 +302,4 @@ elab "prove_bank_conflict_free" : tactic => do
   checkCounterexample tgt
   evalTactic (← `(tactic| decide))
 
-end CuteLean.Tactics
+end TileCert.Tactics

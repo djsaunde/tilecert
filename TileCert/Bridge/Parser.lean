@@ -1,5 +1,5 @@
 /-
-  CuteLean.Bridge.Parser
+  TileCert.Bridge.Parser
   ======================
   Pure Lean 4 recursive-descent parser and source-file scanner for BOTH:
   - **NVIDIA CUTLASS C++20** layout declarations (`Shape<...>`, `Stride<...>`,
@@ -12,11 +12,11 @@
   `decide` proofs execute directly with zero `sorry` and zero `native_decide`.
 -/
 
-import CuteLean.Bridge.Ast
+import TileCert.Bridge.Ast
 
-namespace CuteLean.Bridge
+namespace TileCert.Bridge
 
-open CuteLean
+open TileCert
 
 /-! ### Lexer -/
 
@@ -780,4 +780,4 @@ private def scanLinesAux :
 def scanSource (src : String) : List NamedLayout :=
   scanLinesAux 1 (splitLines src) none []
 
-end CuteLean.Bridge
+end TileCert.Bridge

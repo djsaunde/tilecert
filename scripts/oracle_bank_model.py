@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
-Differential Oracle for CuteLean.Hardware.BankModel.
+Differential Oracle for TileCert.Hardware.BankModel.
 
 Independently simulates NVIDIA SM70–SM120 32-bank shared memory (4-byte words,
 access-width sub-warp transaction phases, multi-bank footprints, word-level
 broadcasts, and exact k-way replay wavefront counts) and cross-checks 2,000+
-randomized & hardware-structured warp patterns against Lean's `cute-lean-oracle`.
+randomized & hardware-structured warp patterns against Lean's `tilecert-oracle`.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ sys.path.insert(0, str(ROOT / "third_party" / "cutlass" / "python"))
 
 import pycute  # noqa: E402
 
-ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "cute-lean-oracle"
+ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
 
 # (num_phases, lanes_per_phase, words_per_lane, align_bytes)
 WIDTH_SPEC = {

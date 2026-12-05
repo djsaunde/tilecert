@@ -1,5 +1,5 @@
 /-
-  CuteLean.Swizzle
+  TileCert.Swizzle
   ================
   Exact formalization of NVIDIA CUTLASS `cute::Swizzle<B, M, S>`,
   `cute::ComposedLayout<Swizzle, Offset, Layout>`, `upcast`/`downcast`,
@@ -18,9 +18,9 @@
   and only standard Lean axioms.
 -/
 
-import CuteLean.Core
+import TileCert.Core
 
-namespace CuteLean
+namespace TileCert
 
 /-- Exact CUTLASS `Swizzle<B, M, S>` parameters:
     - `B` (`BBits`): number of bits in the XOR mask (`B ≥ 0`).
@@ -584,4 +584,4 @@ theorem unswizzled_col_has_bank_conflict :
   decide
 
 end HardwareAtoms
-end CuteLean
+end TileCert

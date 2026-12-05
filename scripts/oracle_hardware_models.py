@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Differential Oracle for CuteLean Hardware Models:
+Differential Oracle for TileCert Hardware Models:
   1. CoalesceModel (32-byte L1TEX/L2 sector counter across b8/b16/b32/b64/b128)
   2. DescriptorModel (SM90 wgmma/TMA & SM100 tcgen05/TMA shared-memory descriptors)
 
 Independently implements byte-level 32B sector enumeration and hardware descriptor
 validation rules in Python and cross-checks 2,000+ randomized & structured cases
-against the compiled Lean executable `.lake/build/bin/cute-lean-oracle`.
+against the compiled Lean executable `.lake/build/bin/tilecert-oracle`.
 """
 
 import os
@@ -16,7 +16,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "cute-lean-oracle"
+ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
 
 
 def ref_distinct_sectors(bytes_per_lane: int, addrs: list[int]) -> int:
@@ -194,7 +194,7 @@ def main() -> int:
         check=False,
     )
     if proc.returncode != 0:
-        print(f"ERROR: cute-lean-oracle failed (rc={proc.returncode}):\n{proc.stderr}", file=sys.stderr)
+        print(f"ERROR: tilecert-oracle failed (rc={proc.returncode}):\n{proc.stderr}", file=sys.stderr)
         return 1
 
     actual = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]

@@ -1,5 +1,5 @@
 /-
-  CuteLean.Examples.HardwareSuiteExamples
+  TileCert.Examples.HardwareSuiteExamples
   =======================================
   End-to-end verification suite exercising `prove_coalesced`, `prove_valid_descriptor`,
   and `prove_in_bounds` across real NVIDIA Hopper (SM90), Blackwell (SM100), and
@@ -9,11 +9,11 @@
   and strictly standard Lean axioms (`propext`, `Classical.choice`, `Quot.sound`).
 -/
 
-import CuteLean.Tactics.HardwareTactics
+import TileCert.Tactics.HardwareTactics
 
-namespace CuteLean.Examples
+namespace TileCert.Examples
 
-open CuteLean CuteLean.Hardware CuteLean.HardwareAtoms
+open TileCert TileCert.Hardware TileCert.HardwareAtoms
 
 /-! ### 1. Global Memory 32B-Sector Coalescing (`prove_coalesced`) -/
 
@@ -118,7 +118,7 @@ theorem flashattn_headdim192_descriptor_valid (stage : Nat) :
 
 -- Negative control 3: Blackwell `SW128_32B` rejected on Hopper SM90 with clear diagnostic!
 /--
-error: prove_valid_descriptor failed: unsupported TMA swizzle mode CuteLean.Hardware.TmaSwizzleMode.b128_32B on architecture CuteLean.Hardware.GpuArch.sm90 (32B/64B-base swizzles require Blackwell SM100)
+error: prove_valid_descriptor failed: unsupported TMA swizzle mode TileCert.Hardware.TmaSwizzleMode.b128_32B on architecture TileCert.Hardware.GpuArch.sm90 (32B/64B-base swizzles require Blackwell SM100)
 -/
 #guard_msgs in
 example : ValidSmemDescriptor {
@@ -135,7 +135,7 @@ example : ValidSmemDescriptor {
 
 -- Negative control 4: Non-multiple `rowBytes = 96` under `SW128` (128B period) rejected!
 /--
-error: prove_valid_descriptor failed: misaligned rowBytes=96 for TMA mode CuteLean.Hardware.TmaSwizzleMode.b128_16B: must be divisible by swizzle period 128B
+error: prove_valid_descriptor failed: misaligned rowBytes=96 for TMA mode TileCert.Hardware.TmaSwizzleMode.b128_16B: must be divisible by swizzle period 128B
 -/
 #guard_msgs in
 example : ValidSmemDescriptor {
@@ -189,4 +189,4 @@ theorem dynamic_2d_fp16_in_bounds_and_no_overflow (M N row col : Nat)
   unfold NoOverflowI32
   omega
 
-end CuteLean.Examples
+end TileCert.Examples

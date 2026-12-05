@@ -1,13 +1,13 @@
-import CuteLean.Core
-import CuteLean.Swizzle
-import CuteLean.F2
-import CuteLean.F2Algebra
-import CuteLean.Hardware.BankModel
-import CuteLean.Hardware.CoalesceModel
-import CuteLean.Hardware.DescriptorModel
+import TileCert.Core
+import TileCert.Swizzle
+import TileCert.F2
+import TileCert.F2Algebra
+import TileCert.Hardware.BankModel
+import TileCert.Hardware.CoalesceModel
+import TileCert.Hardware.DescriptorModel
 
 /-!
-  CLI Oracle Bridge (`cute-lean-oracle`)
+  CLI Oracle Bridge (`tilecert-oracle`)
   --------------------------------------
   Evaluates `idx2crd`, `crd2idx`, `eval` (`Layout`), `swizzle` (`Swizzle<B,M,S>`
   over both `Nat` and `BitVec 64`), `composed` (`ComposedLayout`), and `bankcheck`
@@ -16,7 +16,7 @@ import CuteLean.Hardware.DescriptorModel
   32-bank GPU shared-memory simulator.
 -/
 
-open CuteLean CuteLean.HTuple CuteLean.Hardware
+open TileCert TileCert.HTuple TileCert.Hardware
 
 private def formatNatTuple : HTuple Nat → String
   | .atom n => toString n

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Differential Oracle for CuteLean.F2Algebra <-> Official NVlabs/CuTe (`pycute/algebra.py`):
+Differential Oracle for TileCert.F2Algebra <-> Official NVlabs/CuTe (`pycute/algebra.py`):
   1. `coalesceFlatF2` vs `pycute.coalesce` (1,000 arbitrary positive-extent F2 layouts)
   2. `composePow2F2` vs `pycute.composition` (600 power-of-two F2-on-F2 layouts, checking
      functional equivalence against A(B(i)) AND exact agreement with NVlabs/CuTe)
@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "third_party" / "cute-ref"))
 import pycute  # noqa: E402
 from pycute import F2, Layout, coalesce, composition, right_inverse, size  # noqa: E402
 
-ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "cute-lean-oracle"
+ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
 
 
 def fmt_flat(modes: list[tuple[int, int]]) -> str:
@@ -135,7 +135,7 @@ def run_oracle() -> int:
                     assert lean_L(i) == py_C(i), f"compose mismatch vs NVlabs/CuTe on {A} o {B} at {i}"
                 comp_vs_nvlabs += 1
             except (ValueError, TypeError):
-                pass  # CuteLean's total GF(2) composition succeeds even when NVlabs/CuTe declines
+                pass  # TileCert's total GF(2) composition succeeds even when NVlabs/CuTe declines
         elif kind == "rinv":
             modes = case[1]
             A = flat_to_layout(modes)

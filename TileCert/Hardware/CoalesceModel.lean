@@ -1,5 +1,5 @@
 /-
-  CuteLean.Hardware.CoalesceModel
+  TileCert.Hardware.CoalesceModel
   ===============================
   Hardware-faithful NVIDIA GPU global-memory coalescing model (SM70â€“SM120).
 
@@ -23,7 +23,7 @@
   and only standard Lean axioms.
 -/
 
-namespace CuteLean.Hardware
+namespace TileCert.Hardware
 
 /-- Hardware global-memory transaction sector size in bytes (NVIDIA L1TEX/L2 = 32B). -/
 abbrev sectorSizeBytes : Nat := 32
@@ -289,4 +289,4 @@ theorem optimalCoalesced_add_aligned (bytesPerLane base : Nat) (addr : Fin 32 â†
   unfold OptimalCoalesced
   rw [distinctSectors_add_aligned bytesPerLane base addr halign]
 
-end CuteLean.Hardware
+end TileCert.Hardware

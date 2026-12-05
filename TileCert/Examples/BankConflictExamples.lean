@@ -1,5 +1,5 @@
 /-
-  CuteLean.Examples.BankConflictExamples
+  TileCert.Examples.BankConflictExamples
   ======================================
   End-to-end verification suite exercising `prove_bank_conflict_free` across
   real NVIDIA Hopper (SM90), Blackwell (SM100), and FlashAttention-3/4 shared-memory
@@ -9,11 +9,11 @@
   and strictly standard Lean axioms (`propext`, `Classical.choice`, `Quot.sound`).
 -/
 
-import CuteLean.Tactics.BankConflict
+import TileCert.Tactics.BankConflict
 
-namespace CuteLean.Examples
+namespace TileCert.Examples
 
-open CuteLean CuteLean.Hardware CuteLean.HardwareAtoms
+open TileCert TileCert.Hardware TileCert.HardwareAtoms
 
 /-! ### 1. Multi-Width Vectorized & Broadcast Baseline Patterns (No False Positives!) -/
 
@@ -154,4 +154,4 @@ error: prove_bank_conflict_free failed: bank conflict detected!
 example : BankConflictFree .ldmatrix_x4 (fun l => sm90InterBytes.applyNat ((l.val % 8) * 128)) := by
   prove_bank_conflict_free
 
-end CuteLean.Examples
+end TileCert.Examples

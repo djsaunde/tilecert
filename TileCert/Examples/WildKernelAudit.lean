@@ -1,5 +1,5 @@
 /-
-  CuteLean.Examples.WildKernelAudit
+  TileCert.Examples.WildKernelAudit
   =================================
   Mechanized Lean 4 proofs of real-world GPU shared-memory bank-conflict bugs and
   verified fixes uncovered by auditing production NVIDIA CUTLASS CuTeDSL and
@@ -26,13 +26,13 @@
        tile sizes (`8, 16, 32, 64, 128`)!
 -/
 
-import CuteLean.Swizzle
-import CuteLean.Hardware.BankModel
-import CuteLean.Tactics.BankConflict
+import TileCert.Swizzle
+import TileCert.Hardware.BankModel
+import TileCert.Tactics.BankConflict
 
-namespace CuteLean.Examples.WildKernelAudit
+namespace TileCert.Examples.WildKernelAudit
 
-open CuteLean CuteLean.Hardware
+open TileCert TileCert.Hardware
 
 /-! ### 1. NVIDIA CUTLASS `hstu_attention.py:147` (`Swizzle<B, 4, 3>` vs `Swizzle<B, 3, 3>` in FP16) -/
 
@@ -127,4 +127,4 @@ theorem fa4_combine_lse_all_sizes_bcf :
     BankConflictFree .b32 (fun l => sw32.applyNat ((l.val % 2) * 128 + l.val / 2) * 4) := by
   decide
 
-end CuteLean.Examples.WildKernelAudit
+end TileCert.Examples.WildKernelAudit

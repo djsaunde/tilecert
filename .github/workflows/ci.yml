@@ -16,7 +16,7 @@ jobs:
           curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
-      - name: Build Lean 4 library & cute-verify CLI
+      - name: Build Lean 4 library & tilecert-lean CLI
         run: LEAN_NUM_THREADS=2 lake build
 
       - name: Audit zero sorry / admit / axiom / native_decide
@@ -24,7 +24,7 @@ jobs:
           python3 - << 'EOF'
           import glob, re
           bad = []
-          for p in sorted(glob.glob("CuteLean/**/*.lean", recursive=True) + ["CuteVerifyCLI.lean"]):
+          for p in sorted(glob.glob("TileCert/**/*.lean", recursive=True) + ["TileCertCLI.lean"]):
               txt = open(p).read()
               txt = re.sub(r"/-.*?-/", "", txt, flags=re.S)
               txt = "\n".join(ln.split("--")[0] for ln in txt.splitlines())
@@ -37,6 +37,6 @@ jobs:
 
       - name: Run native CLI v2 smoke tests
         run: |
-          .lake/build/bin/cute-verify check-2d --kind fi128 --rows 64 --cols 16
-          .lake/build/bin/cute-verify check-tma --arch sm90 --mode SW128 --base 1024
-          .lake/build/bin/cute-verify check-ptx-expr --expr "(bor (band (shl l 4) 112) (shl (band l 31) 7))" --width b128
+          .lake/build/bin/tilecert-lean check-2d --kind fi128 --rows 64 --cols 16
+          .lake/build/bin/tilecert-lean check-tma --arch sm90 --mode SW128 --base 1024
+          .lake/build/bin/tilecert-lean check-ptx-expr --expr "(bor (band (shl l 4) 112) (shl (band l 31) 7))" --width b128

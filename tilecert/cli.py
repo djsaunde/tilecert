@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Unified `tilecert` CLI wrapping both:
-  - Native Lean 4 layout verifier (`cute-verify`: parse, check, scan, export, check-2d, check-tma, check-ptx-expr)
+  - Native Lean 4 layout verifier (`tilecert-lean`: parse, check, scan, export, check-2d, check-tma, check-ptx-expr)
   - TileCert v2 NVPTX multi-thread CTA verifier (`check-ptx`, `emit-certs`, `sweep`)
 """
 
@@ -14,7 +14,7 @@ import sys
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
-LEAN_CLI = os.path.join(REPO_ROOT, ".lake", "build", "bin", "cute-verify")
+LEAN_CLI = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
 
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)

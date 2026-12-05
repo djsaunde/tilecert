@@ -1,5 +1,5 @@
 /-
-  CuteLean.Core
+  TileCert.Core
   =============
   Core hierarchical tuple (HTuple), Shape, Stride, congruence,
   colexicographical coordinate bijections (`idx2crd` / `crd2idx`),
@@ -11,7 +11,7 @@
   All theorems are kernel-checked with zero `sorry` and only standard axioms.
 -/
 
-namespace CuteLean
+namespace TileCert
 
 /-- Hierarchical tuple tree: either a terminal atom or a list of nested `HTuple`s. -/
 inductive HTuple (α : Type) where
@@ -395,4 +395,4 @@ theorem compact_layout_evalIdx (s : Shape) (hs : ValidShape s) (i : Nat) (hi : i
   rw [Nat.one_mul, crd2idx_idx2crd i hs hi]
 
 end HTuple
-end CuteLean
+end TileCert

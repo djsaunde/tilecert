@@ -1,5 +1,5 @@
 /-
-  CuteLean.F2
+  TileCert.F2
   ===========
   Formalization of NVIDIA CuTe's 2026 `F2` binary-field stride algebra
   (`NVlabs/CuTe/pycute/swizzle.py`, CuTe Whitepaper §2.3.1 "Field F_2", §2.4.4 "Semi-Linearity",
@@ -29,12 +29,12 @@
   and only standard Lean axioms.
 -/
 
-import CuteLean.Core
-import CuteLean.Swizzle
-import CuteLean.Hardware.BankModel
-import CuteLean.Tactics.BankConflict
+import TileCert.Core
+import TileCert.Swizzle
+import TileCert.Hardware.BankModel
+import TileCert.Tactics.BankConflict
 
-namespace CuteLean
+namespace TileCert
 
 /-! ### 1. Structurally-Recursive Bit-Length & Bitwise Helpers over `Nat` -/
 
@@ -1105,4 +1105,4 @@ theorem f2_whitepaper_fig6_b32_bcf :
       (fun l => f2_whitepaper_fig6.evalNat l.val * 4) := by
   prove_bank_conflict_free
 
-end CuteLean
+end TileCert

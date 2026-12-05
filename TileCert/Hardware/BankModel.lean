@@ -1,5 +1,5 @@
 /-
-  CuteLean.Hardware.BankModel
+  TileCert.Hardware.BankModel
   ===========================
   Hardware-faithful NVIDIA GPU shared-memory bank-conflict model (SM70–SM120).
 
@@ -26,9 +26,9 @@
   such as Meta's `lean_kernel_verify`).
 -/
 
-import CuteLean.Swizzle
+import TileCert.Swizzle
 
-namespace CuteLean.Hardware
+namespace TileCert.Hardware
 
 /-- Number of physical shared-memory banks on NVIDIA GPUs (SM70–SM120). -/
 abbrev numBanks : Nat := 32
@@ -559,4 +559,4 @@ theorem bankConflictFree_swizzled_add_aligned (w : AccessWidth) (sw : Swizzle) (
     exact Nat.mod_eq_zero_of_dvd (Nat.dvd_trans hdvd hbaseDvd)
   exact bankConflictFree_add_aligned w base (fun l => sw.applyNat (addr l)) h128
 
-end CuteLean.Hardware
+end TileCert.Hardware

@@ -1,4 +1,4 @@
-# TileCert (`CuteLean`)
+# TileCert
 
 **Formal GPU tile-layout, swizzle, TMEM/TMA, shared-memory bank-conflict, and NVPTX verifier in Lean 4** (zero Mathlib, zero `sorry`, zero `native_decide`, strictly standard Lean axioms `{propext, Classical.choice, Quot.sound}`).
 
@@ -11,7 +11,7 @@ TileCert combines:
    - `prove_coalesced` (32-byte global memory sectors)
    - `prove_in_bounds` & `prove_in_bounds_2d` (bounds & 32-bit index overflow safety)
    - `prove_valid_descriptor` & `prove_tma_base_aligned` (SM90 `wgmma`/TMA & SM100 `tcgen05`/TMA conformance)
-   - `TmemModel` (`CuteLean/Hardware/TmemModel.lean` + `audit_ptx_tmem`): Blackwell SM100 `tcgen05` Tensor Memory packing (`.packed` vs `.sparse16b` / `pack::16b`), column span, and `allocCols ≤ 512` bounds
+   - `TmemModel` (`TileCert/Hardware/TmemModel.lean` + `audit_ptx_tmem`): Blackwell SM100 `tcgen05` Tensor Memory packing (`.packed` vs `.sparse16b` / `pack::16b`), column span, and `allocCols ≤ 512` bounds
    - `prove_injective_2d` ($O(R \cdot C \cdot \log N)$ balanced radix-tree left-inverse bijectivity certificate), `prove_producer_consumer_consistent`, and `prove_step_sound`
 3. **Zero-GPU NVPTX → Lean 4 Layout Extraction Frontend:** compiles unmodified upstream CUDA C++17/C++20 headers (`CUTLASS`, `FlashInfer`, `ThunderKittens`, `vLLM`, `SGLang`) directly to `-O2` NVPTX via pluggable `clang++` or `nvcc -ptx`, executes warp/CTA address schedules (`ldmatrix`/`stmatrix`, `cp.async`, `tcgen05`), and emits kernel-checked Lean 4 certificates.
 
@@ -20,7 +20,7 @@ TileCert combines:
 ## Quickstart (`v0.1.0`)
 
 ```bash
-# 1. Build Lean 4 library & native `cute-verify` CLI (strictly sequential on 4-core laptops)
+# 1. Build Lean 4 library & native `tilecert-lean` CLI (strictly sequential on 4-core laptops)
 LEAN_NUM_THREADS=2 lake build
 
 # 2. Install unified `tilecert` Python CLI into your venv

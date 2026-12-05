@@ -1,5 +1,5 @@
 /-
-  CuteLean.Hardware.DescriptorModel
+  TileCert.Hardware.DescriptorModel
   =================================
   Hardware-faithful NVIDIA Hopper (SM90 `wgmma`/TMA) and Blackwell (SM100 `tcgen05`/TMA)
   shared-memory descriptor & TMA swizzle conformance model.
@@ -16,9 +16,9 @@
   and only standard Lean axioms.
 -/
 
-import CuteLean.Swizzle
+import TileCert.Swizzle
 
-namespace CuteLean.Hardware
+namespace TileCert.Hardware
 
 /-- Target NVIDIA GPU tensor-core / TMA architecture generation. -/
 inductive GpuArch where
@@ -178,4 +178,4 @@ theorem validSmemDescriptor_iff_zero_base (d : SmemDescriptor) :
       exact Nat.mod_eq_zero_of_dvd (Nat.dvd_trans hdvd16 (Nat.dvd_of_mod_eq_zero hbase))
     exact ⟨h1, h2, h3, hbase, h16, h6, h7, h8, h9, h10, h11⟩
 
-end CuteLean.Hardware
+end TileCert.Hardware

@@ -1,5 +1,5 @@
 /-
-  CuteLean.Hardware.BoundsModel
+  TileCert.Hardware.BoundsModel
   =============================
   Symbolic in-bounds memory safety & 32-bit index overflow-freedom model for GPU kernels
   (global memory and swizzled shared memory).
@@ -26,9 +26,9 @@
   and only standard Lean axioms.
 -/
 
-import CuteLean.Hardware.BankModel
+import TileCert.Hardware.BankModel
 
-namespace CuteLean.Hardware
+namespace TileCert.Hardware
 
 /-! ### Declarative Memory-Safety & Overflow-Freedom Predicates -/
 
@@ -350,4 +350,4 @@ theorem mul_le_mul_of_le {a A b B : Nat} (ha : a ≤ A) (hb : b ≤ B) :
     a * b ≤ A * B :=
   Nat.mul_le_mul ha hb
 
-end CuteLean.Hardware
+end TileCert.Hardware

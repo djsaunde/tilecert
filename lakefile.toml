@@ -1,14 +1,14 @@
-name = "CuteLean"
+name = "TileCert"
 version = "0.1.0"
-defaultTargets = ["CuteLean", "cute-lean-oracle", "cute-verify"]
+defaultTargets = ["TileCert", "tilecert-oracle", "tilecert-lean"]
 
 [[lean_lib]]
-name = "CuteLean"
+name = "TileCert"
 
 [[lean_exe]]
-name = "cute-lean-oracle"
+name = "tilecert-oracle"
 root = "Main"
 
 [[lean_exe]]
-name = "cute-verify"
-root = "CuteVerifyCLI"
+name = "tilecert-lean"
+root = "TileCertCLI"

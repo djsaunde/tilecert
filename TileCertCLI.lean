@@ -1,28 +1,28 @@
-import CuteLean.Core
-import CuteLean.Swizzle
-import CuteLean.Hardware.BankModel
-import CuteLean.Hardware.CoalesceModel
-import CuteLean.Hardware.DescriptorModel
-import CuteLean.Hardware.BoundsModel
-import CuteLean.Hardware.ConsistencyModel
-import CuteLean.Bridge.Ast
-import CuteLean.Bridge.Parser
-import CuteLean.Bridge.CppExporter
+import TileCert.Core
+import TileCert.Swizzle
+import TileCert.Hardware.BankModel
+import TileCert.Hardware.CoalesceModel
+import TileCert.Hardware.DescriptorModel
+import TileCert.Hardware.BoundsModel
+import TileCert.Hardware.ConsistencyModel
+import TileCert.Bridge.Ast
+import TileCert.Bridge.Parser
+import TileCert.Bridge.CppExporter
 
 /-!
-  `cute-verify` — Real-Kernel CuTe / CUTLASS Layout Verifier & C++20 Exporter CLI
+  `tilecert-lean` — Real-Kernel CuTe / CUTLASS Layout Verifier & C++20 Exporter CLI
   ===============================================================================
   Subcommands:
-    cute-verify parse  --layout "<expr>"
-    cute-verify check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N]
+    tilecert-lean parse  --layout "<expr>"
+    tilecert-lean check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N]
                        [--access-mode linear|col] [--eval-idx I] --layout "<expr>"
-    cute-verify scan   <file> [--arch sm90|sm100]
-    cute-verify export --name <Name> [--arch sm90|sm100] [--width <w>]
+    tilecert-lean scan   <file> [--arch sm90|sm100]
+    tilecert-lean export --name <Name> [--arch sm90|sm100] [--width <w>]
                        [--tma <mode>] [--elem-bytes N] [--allow-unverified]
                        --layout "<expr>" [-o <out.hpp>]
 -/
 
-open CuteLean CuteLean.HTuple CuteLean.Hardware CuteLean.Bridge
+open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge
 
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
@@ -182,13 +182,13 @@ private def verifyExpr (expr : LayoutExpr) (arch : GpuArch) (elemBytesOpt : Opti
 
 private def printUsage : IO Unit := do
   IO.println "Usage:"
-  IO.println "  cute-verify parse  --layout \"<expr>\""
-  IO.println "  cute-verify check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N] [--access-mode linear|col] [--eval-idx I] --layout \"<expr>\""
-  IO.println "  cute-verify scan   <file> [--arch sm90|sm100]"
-  IO.println "  cute-verify export --name <Name> [--arch sm90|sm100] [--width <w>] [--tma <mode>] [--elem-bytes N] [--allow-unverified] --layout \"<expr>\" [-o <out.hpp>]"
-  IO.println "  cute-verify check-2d --kind <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L] [--vec V] [--per-phase P] [--max-phase M] [--swizzle B,M,S]"
-  IO.println "  cute-verify check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
-  IO.println "  cute-verify check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>]"
+  IO.println "  tilecert-lean parse  --layout \"<expr>\""
+  IO.println "  tilecert-lean check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N] [--access-mode linear|col] [--eval-idx I] --layout \"<expr>\""
+  IO.println "  tilecert-lean scan   <file> [--arch sm90|sm100]"
+  IO.println "  tilecert-lean export --name <Name> [--arch sm90|sm100] [--width <w>] [--tma <mode>] [--elem-bytes N] [--allow-unverified] --layout \"<expr>\" [-o <out.hpp>]"
+  IO.println "  tilecert-lean check-2d --kind <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L] [--vec V] [--per-phase P] [--max-phase M] [--swizzle B,M,S]"
+  IO.println "  tilecert-lean check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
+  IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>]"
 
 private structure CliOpts where
   layout : Option String := none

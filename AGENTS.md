@@ -1,4 +1,4 @@
-# AGENTS.md — Verification Gates & Engineering Discipline (`CuteLean`)
+# AGENTS.md — Verification Gates & Engineering Discipline (`TileCert`)
 
 This repository formalizes NVIDIA's hierarchical CuTe layout algebra, swizzle functors, and GPU memory-layout verification tactics (`prove_bank_conflict_free`, `prove_coalesced`, `prove_in_bounds`, `prove_valid_descriptor`) in **Lean 4** (`leanprover/lean4:v4.36.0`, core `Init` + `Std` only — **no Mathlib**).
 
@@ -14,7 +14,7 @@ Every task or edit MUST satisfy all four gates before finishing:
    - Run `LEAN_NUM_THREADS=2 lake build` (strictly **single-process / sequential** — NEVER run concurrent `lake build` commands or parallel subagents invoking `lake build` on this 15 GiB RAM / 4-core machine, as multiple concurrent `lean` workers can exhaust RAM and freeze the system) and confirm exit status `0` with **zero errors and zero warnings**.
    - **Never run kernel `by decide` on `String` lexers, parsers, or code generators** (reducing `String.toList`/`Char` recursion inside Lean's uncompiled kernel causes unbounded memory blowup and Linux OOM kills); test string parsers/exporters via the compiled native CLI binary + `pytest`.
 2. **No Cheating (Zero `sorry`, `admit`, Custom `axiom`, or `native_decide`):**
-   - `sorry`, `admit`, and custom `axiom` declarations are strictly forbidden in all non-scratch source files under `CuteLean/`.
+   - `sorry`, `admit`, and custom `axiom` declarations are strictly forbidden in all non-scratch source files under `TileCert/`.
    - **`native_decide` is forbidden** for theorems (it introduces `Lean.ofReduceBool` / `Lean.trustCompiler`). Use kernel-checked `decide`, `omega`, `grind`, or `bv_decide` (LRAT-checked).
    - Every core theorem MUST be verified with `#print axioms <theorem_name>` showing **only standard Lean axioms**: `{propext, Classical.choice, Quot.sound}` (or empty for purely constructive proofs).
 3. **Differential Oracle Gate (PyCuTe & Host C++20 CUTLASS):**

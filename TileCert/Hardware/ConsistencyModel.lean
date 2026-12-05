@@ -1,5 +1,5 @@
 /-
-  CuteLean/Hardware/ConsistencyModel.lean
+  TileCert/Hardware/ConsistencyModel.lean
 
   Framework-agnostic formal verification models for:
   1. 2D Layout Bounds (`InBounds2D`) and Bijectivity (`Injective2D`)
@@ -13,7 +13,7 @@
   Zero Mathlib, zero `sorry`, zero `native_decide`.
 -/
 
-namespace CuteLean.Hardware
+namespace TileCert.Hardware
 
 /-! ## 1. Core Framework-Agnostic Predicates -/
 
@@ -209,7 +209,7 @@ def InvTree.lookup : Nat → InvTree → Nat × Nat
       else od.lookup (idx / 2)
 
 /-- Purely kernel-reducible `Nat` PTX bitvector expression AST (shared between Python PTX
-    extractor, Lean tactics, and `cute-verify check-ptx-expr`). -/
+    extractor, Lean tactics, and `tilecert-lean check-ptx-expr`). -/
 inductive PtxExpr where
   | const (v : Nat)
   | var (name : String)
@@ -496,4 +496,4 @@ theorem thunderkittens_float_nonswizzled_fixed_consistent :
   intro _ _ _ _
   rfl
 
-end CuteLean.Hardware
+end TileCert.Hardware

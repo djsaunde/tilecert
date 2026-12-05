@@ -19,11 +19,11 @@ import time
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 BENCH_MODULES = [
-    ("BankConflictExamples", "CuteLean/Examples/BankConflictExamples.lean"),
-    ("HardwareSuiteExamples", "CuteLean/Examples/HardwareSuiteExamples.lean"),
-    ("WildKernelAudit", "CuteLean/Examples/WildKernelAudit.lean"),
-    ("ConsistencyModel", "CuteLean/Hardware/ConsistencyModel.lean"),
-    ("PtxCertificates", "CuteLean/Examples/PtxCertificates.lean"),
+    ("BankConflictExamples", "TileCert/Examples/BankConflictExamples.lean"),
+    ("HardwareSuiteExamples", "TileCert/Examples/HardwareSuiteExamples.lean"),
+    ("WildKernelAudit", "TileCert/Examples/WildKernelAudit.lean"),
+    ("ConsistencyModel", "TileCert/Hardware/ConsistencyModel.lean"),
+    ("PtxCertificates", "TileCert/Examples/PtxCertificates.lean"),
 ]
 
 

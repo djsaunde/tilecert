@@ -16,7 +16,7 @@ Covers:
      - `NVIDIA/cutlass` (`cute/swizzle.hpp`)
      - `flashinfer-ai/flashinfer` (`flashinfer/permuted_smem.cuh`)
      - `HazyResearch/ThunderKittens` (`kittens.cuh`)
-  3. Native Lean 4 CLI v2 Subcommands (`cute-verify check-2d`, `check-tma`, `check-ptx-expr`)
+  3. Native Lean 4 CLI v2 Subcommands (`tilecert-lean check-2d`, `check-tma`, `check-ptx-expr`)
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from tilecert_ptx import (
     validate_ptx_with_ptxas,
 )
 
-CLI_BIN = os.path.join(REPO_ROOT, ".lake", "build", "bin", "cute-verify")
+CLI_BIN = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
 
 
 def _run_cli(args: list[str]) -> subprocess.CompletedProcess[str]:

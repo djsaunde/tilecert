@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-Differential Oracle: CuteLean (Lean 4) <-> Official NVlabs/CuTe Reference Implementation.
+Differential Oracle: TileCert (Lean 4) <-> Official NVlabs/CuTe Reference Implementation.
 
-Cross-checks Lean's `cute-lean-oracle` binary (in batch mode) against NVIDIA's
+Cross-checks Lean's `tilecert-oracle` binary (in batch mode) against NVIDIA's
 official `NVlabs/CuTe` (`third_party/cute-ref/pycute`) reference implementation across:
   1. Core `idx2crd`, `crd2idx`, and `Layout` offset evaluation (nested shapes/signed strides)
   2. `Swizzle<B, M, S>` (positive, negative, AND `S = 0` shifts, `|S| >= B`, `Nat` & `BitVec 64`)
@@ -32,7 +32,7 @@ sys.path.insert(0, str(CUTE_REF))
 
 import pycute  # noqa: E402
 
-ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "cute-lean-oracle"
+ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
 
 
 def fmt_tuple(x) -> str:

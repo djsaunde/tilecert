@@ -1,9 +1,9 @@
 """
-End-to-end integration tests for the CuteLean Real-Kernel Bridge:
-  - CuteLean.Bridge.Parser (Python CuTe DSL + CUTLASS C++20)
-  - CuteLean.Bridge.Ast (upcast/downcast normalization)
-  - CuteLean.Bridge.CppExporter (verified C++20 CUTLASS header generation)
-  - cute-verify CLI (`parse`, `check`, `scan`, `export`)
+End-to-end integration tests for the TileCert Real-Kernel Bridge:
+  - TileCert.Bridge.Parser (Python CuTe DSL + CUTLASS C++20)
+  - TileCert.Bridge.Ast (upcast/downcast normalization)
+  - TileCert.Bridge.CppExporter (verified C++20 CUTLASS header generation)
+  - tilecert-lean CLI (`parse`, `check`, `scan`, `export`)
   - Real NVIDIA CUTLASS header scanning (`mma_traits_sm90_gmma.hpp`, `mma_traits_sm100.hpp`)
   - Host-only C++20 compilation (`g++ -std=c++20 -O2 -Wall -Werror`) & runtime parity check
 """
@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
-CUTE_VERIFY = ROOT / ".lake" / "build" / "bin" / "cute-verify"
+CUTE_VERIFY = ROOT / ".lake" / "build" / "bin" / "tilecert-lean"
 CUTLASS_INC = ROOT / "third_party" / "cutlass" / "include"
 SM90_HEADER = CUTLASS_INC / "cute" / "atom" / "mma_traits_sm90_gmma.hpp"
 SM100_HEADER = CUTLASS_INC / "cute" / "atom" / "mma_traits_sm100.hpp"
@@ -39,7 +39,7 @@ def _cuda_include_dirs() -> list[Path]:
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess[str]:
-    assert CUTE_VERIFY.exists(), f"Missing cute-verify binary at {CUTE_VERIFY}"
+    assert CUTE_VERIFY.exists(), f"Missing tilecert-lean binary at {CUTE_VERIFY}"
     return subprocess.run(
         [str(CUTE_VERIFY), *args],
         text=True,

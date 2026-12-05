@@ -25,7 +25,7 @@ Upgrades the v1.5 straight-line PTX prototype to handle real compiled CUDA kerne
        * Host-side TMA descriptor conformance (`TmaDescriptorConfig`)
   3. Symbolic Bitvector Slice Extractor & Lean 4 Codegen (`extract_sym_expr`, `emit_lean_cert`):
      - Extracts simplified symbolic bitvector expressions from PTX address slices and emits
-       machine-checkable Lean 4 certificate theorems targeting `CuteLean.Hardware`.
+       machine-checkable Lean 4 certificate theorems targeting `TileCert.Hardware`.
 
 Zero GPU required; validates generated PTX with NVIDIA `ptxas` when present.
 """
@@ -1927,7 +1927,7 @@ class SymExpr:
         return {"op": self.op, "args": [a.to_ptx_ir_json() for a in self.args]}
 
     def to_sexpr(self) -> str:
-        """Serialize `SymExpr` to S-expression accepted by `cute-verify check-ptx-expr`."""
+        """Serialize `SymExpr` to S-expression accepted by `tilecert-lean check-ptx-expr`."""
         if self.op == "const":
             return str(self.args[0])
         if self.op == "var":
@@ -1990,8 +1990,8 @@ def _lop3_to_lean(a: SymExpr, b: SymExpr, c: SymExpr, imm: int) -> str:
         return f"({sa} &&& {sb} &&& {sc})"
     if imm == 0xE2:  # (A & B) | (~A & C) = mux
         return f"((({sa} &&& {sb})) ||| (({sc}) - ({sa} &&& {sc})))"
-    # General 32-bit fallback via `CuteLean.Hardware.ptxLop3`
-    return f"(CuteLean.Hardware.ptxLop3 {sa} {sb} {sc} {imm})"
+    # General 32-bit fallback via `TileCert.Hardware.ptxLop3`
+    return f"(TileCert.Hardware.ptxLop3 {sa} {sb} {sc} {imm})"
 
 
 def _simplify_sym(op: str, args: Tuple[SymExpr, ...]) -> SymExpr:
@@ -2501,7 +2501,7 @@ extern "C" __global__ void ldmatrix_x4_sw343(const u4* g_in, unsigned* g_out) {
 
 # =============================================================================
 # Blackwell SM100 `tcgen05` TMEM Layout, Packing & Column-Bounds Auditor
-# Mirrors `CuteLean/Hardware/TmemModel.lean` and CUTLASS `copy_traits_sm100.hpp`
+# Mirrors `TileCert/Hardware/TmemModel.lean` and CUTLASS `copy_traits_sm100.hpp`
 # =============================================================================
 
 _TMEM_SHAPE_BASE_COLS = {
@@ -2550,7 +2550,7 @@ def audit_ptx_tmem(
     """
     Parse all `tcgen05.st` and `tcgen05.ld` instructions from SM100a PTX (optionally scoped
     to `kernel_name`) and verify packing consistency and TMEM column bounds against
-    `CuteLean/Hardware/TmemModel.lean` (SM100 max 512 columns).
+    `TileCert/Hardware/TmemModel.lean` (SM100 max 512 columns).
     """
     lines = ptx_text.splitlines()
     if kernel_name is not None:

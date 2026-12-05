@@ -1,5 +1,5 @@
 /-
-  CuteLean.Bridge.Ast
+  TileCert.Bridge.Ast
   ===================
   Abstract syntax tree (AST) for parsed GPU layout expressions from both
   NVIDIA CUTLASS C++20 and Python CuTe DSL (`pycute` / `cute.*`), together with
@@ -11,11 +11,11 @@
   Zero `sorry`, zero `native_decide`, standard Lean axioms only.
 -/
 
-import CuteLean.Swizzle
+import TileCert.Swizzle
 
-namespace CuteLean.Bridge
+namespace TileCert.Bridge
 
-open CuteLean
+open TileCert
 
 mutual
   /-- Structural decidable equality for `HTuple α`. -/
@@ -267,4 +267,4 @@ theorem upcast_non_pow2_rejected :
     (LayoutExpr.upcast 3 (.swizzle HardwareAtoms.sm90Sw128Bytes)).swizzlePortion = none := by
   decide
 
-end CuteLean.Bridge
+end TileCert.Bridge

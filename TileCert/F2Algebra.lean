@@ -1,5 +1,5 @@
 /-
-  CuteLean.F2Algebra
+  TileCert.F2Algebra
   ==================
   Mechanized `F2`-stride layout algebra (`coalesce`, `compose`, `right_inverse`, and
   semi-linearity over GF(2)) aligned with NVIDIA's official 2026 `NVlabs/CuTe` reference
@@ -23,9 +23,9 @@
      `∀ k < flatSize R, evalFlatF2 A (evalFlatF2 R k).val = F2.mk k`.
 -/
 
-import CuteLean.F2
+import TileCert.F2
 
-namespace CuteLean
+namespace TileCert
 
 /-! ### 1. Integral Domain Laws for `F2` & Power-of-Two Characterization -/
 
@@ -1030,4 +1030,4 @@ theorem f2_whitepaper_fig6_coalesce :
     coalesceFlatF2 f2_whitepaper_fig6.toFlat = [(4, ⟨1⟩), (4, ⟨5⟩), (3, ⟨16⟩)] := by
   decide
 
-end CuteLean
+end TileCert
