@@ -1,8 +1,6 @@
 # AGENTS.md — Verification Gates & Engineering Discipline (`TileCert`)
 
-This repository formalizes NVIDIA's hierarchical CuTe layout algebra, swizzle functors, and GPU memory-layout verification tactics (`prove_bank_conflict_free`, `prove_coalesced`, `prove_in_bounds`, `prove_valid_descriptor`) in **Lean 4** (`leanprover/lean4:v4.36.0`, core `Init` + `Std` only — **no Mathlib**).
-
-Read [docs/PROPOSAL.md](docs/PROPOSAL.md), [RESEARCH_INVESTIGATION.md](RESEARCH_INVESTIGATION.md), and [PROJECT_PLAN.md](PROJECT_PLAN.md) before making architectural changes.
+This repository formalizes NVIDIA's hierarchical CuTe layout algebra, swizzle functors, GF(2) linear layouts, AMD CDNA3/CDNA4 LDS models, and GPU memory-layout verification tactics (`prove_bank_conflict_free`, `prove_coalesced`, `prove_in_bounds`, `prove_valid_descriptor`) in **Lean 4** (`leanprover/lean4:v4.36.0`, core `Init` + `Std` only — **no Mathlib**).
 
 ---
 
@@ -30,7 +28,7 @@ Every task or edit MUST satisfy all four gates before finishing:
 
 ## Ground-Truth Technical Guardrails (Audited vs CUTLASS & `arXiv:2603.02298v2`)
 
-The following primary-source corrections supersede errors/omissions in `docs/PROPOSAL.md`:
+Primary-source technical invariants enforced across Lean models and frontends:
 
 - **Colexicographical Ordering (`arXiv:2603.02298v2` §2.2.2, `pycute/int_tuple.py`):**
    - CuTe's `idx2crd` and `crd2idx` are **colexicographical** (column-major / leftmost-innermost dimension varies fastest), NOT lexicographical.
@@ -56,7 +54,7 @@ The following primary-source corrections supersede errors/omissions in `docs/PRO
 
 - **Toolchain:** `leanprover/lean4:v4.36.0` (installed via `~/.elan/bin`). Keep dependencies strictly to Lean core (`Init` + `Std`).
 - **Build:** `LEAN_NUM_THREADS=2 lake build` (strictly sequential)
-- **Oracles:** `.venv/bin/python scripts/oracle_pycute.py`, `scripts/oracle_bank_model.py`, `scripts/oracle_hardware_models.py`
-- **Bridge / C++20 Tests:** `.venv/bin/pytest -v tests/test_bridge.py`
+- **Oracles:** `.venv/bin/python scripts/oracle_pycute.py`, `oracle_bank_model.py`, `oracle_hardware_models.py`, `oracle_blockscaled.py`, `oracle_f2_algebra.py`, `oracle_amd_lds.py`, `oracle_linear_layout.py`
+- **Test Suite:** `.venv/bin/pytest -v tests/test_bridge.py tests/test_ptx_v2.py tests/test_amd_cdna.py`
 - **Host C++20 Check:** `g++ -std=c++20 -O2 -Ithird_party/cutlass/include ...`
 - **GPU Validation:** This machine has no NVIDIA GPU; keep CUDA/Nsight Compute scripts isolated under `tests/gpu_validation/` for remote H100/B200 runs.

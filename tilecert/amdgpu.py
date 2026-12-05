@@ -266,12 +266,31 @@ def _global_access_bytes(opcode: str) -> int:
     return 4
 
 
+_COMMENT_RE = re.compile(r"(//|;).*$")
+_OBJDUMP_ADDR_RE = re.compile(r"^[0-9a-fA-F]+:\s+")
+_INT_DEC_RE = re.compile(r"[+-]?\d+")
+_REG_SINGLE_RE = re.compile(r"([vs])(\d+)")
+_REG_RANGE_RE = re.compile(r"([vs])\[(\d+):(\d+)\]")
+_ENC_SUFFIX_RE = re.compile(r"_(?:e32|e64|sdwa|dpp)$")
+_OFF_RE = re.compile(r"\boffset:([0-9xXa-fA-F]+)")
+_OFF0_RE = re.compile(r"\boffset0:([0-9xXa-fA-F]+)")
+_OFF1_RE = re.compile(r"\boffset1:([0-9xXa-fA-F]+)")
+_DS_MOD_RE = re.compile(r"\b(?:offset0?|offset1):[0-9xXa-fA-F]+|\bgds\b")
+_GLOBAL_MOD_RE = re.compile(r"\b(?:offset:[0-9xXa-fA-F]+|glc|slc|dlc|nt|sc0|sc1)\b")
+_LDS_WORD_RE = re.compile(r"\blds\b")
+_S_RANGE_RE = re.compile(r"s\[(\d+):(\d+)\]")
+
+
 def _strip_comments_and_objdump_prefix(line: str) -> str:
-    # Remove trailing // or ; comments
-    line = re.sub(r"(//|;).*$", "", line).strip()
-    # llvm-objdump lines sometimes start with "  1234:  instr..." or have trailing hex encoding
-    # Note: llvm-objdump for AMDGPU places hex AFTER `// 000000000000: ...`, already stripped above.
-    line = re.sub(r"^[0-9a-fA-F]+:\s+", "", line)
+    idx = line.find("//")
+    if idx != -1:
+        line = line[:idx]
+    idx2 = line.find(";")
+    if idx2 != -1:
+        line = line[:idx2]
+    line = line.strip()
+    if line and ":" in line and line[0] in "0123456789abcdefABCDEF":
+        line = _OBJDUMP_ADDR_RE.sub("", line)
     return line.strip()
 
 
@@ -306,7 +325,7 @@ def _parse_int_lit(tok: str) -> Optional[int]:
     try:
         if t.startswith(("-0x", "+0x", "0x", "-0X", "+0X", "0X")):
             return int(t, 16) & MASK32
-        if re.fullmatch(r"[+-]?\d+", t):
+        if _INT_DEC_RE.fullmatch(t):
             return int(t, 10) & MASK32
     except ValueError:
         return None
@@ -316,10 +335,12 @@ def _parse_int_lit(tok: str) -> Optional[int]:
 def _parse_reg_base(tok: str) -> Optional[str]:
     """Return canonical single register name like `v3` or `s4` (first reg of `v[3:6]` -> `v3`)."""
     t = tok.strip()
-    m = re.fullmatch(r"([vs])(\d+)", t)
+    if not t or t[0] not in ("v", "s"):
+        return None
+    m = _REG_SINGLE_RE.fullmatch(t)
     if m:
         return f"{m.group(1)}{int(m.group(2))}"
-    m = re.fullmatch(r"([vs])\[(\d+):\d+\]", t)
+    m = _REG_RANGE_RE.fullmatch(t)
     if m:
         return f"{m.group(1)}{int(m.group(2))}"
     return None
@@ -332,7 +353,9 @@ def _is_uniform(vals: Sequence[int]) -> bool:
 
 def _invalidate_reg_range(tok: str, regs: Dict[str, List[int]]) -> None:
     t = tok.strip()
-    m = re.fullmatch(r"([vs])\[(\d+):(\d+)\]", t)
+    if not t or t[0] not in ("v", "s"):
+        return
+    m = _REG_RANGE_RE.fullmatch(t)
     if m:
         prefix = m.group(1)
         for idx_r in range(int(m.group(2)), int(m.group(3)) + 1):
@@ -522,44 +545,49 @@ def _split_amdgpu_kernels(text: str) -> List[Tuple[str, List[str], Dict[str, int
     return kernels
 
 
-def _verify_lds_via_lean(
-    lean_oracle: str, arch: str, width: str, addrs: Sequence[int], is_store: bool
-) -> Optional[bool]:
-    if not os.path.isfile(lean_oracle) or is_store:
-        return None
-    addr_csv = ",".join(str(a) for a in addrs)
-    req = f"amd_lds\t{normalize_amd_arch(arch)}\t{width}\t{addr_csv}\n"
+def _verify_lds_batch_via_lean(
+    lean_oracle: str,
+    queries: List[Tuple[str, str, Tuple[int, ...]]],
+) -> Dict[Tuple[str, str, Tuple[int, ...]], bool]:
+    """Cross-verify all unique 64-lane AMD LDS load sites in ONE batched `tilecert-oracle batch` call."""
+    if not queries or not os.path.isfile(lean_oracle):
+        return {}
+    lines = [
+        f"amd_lds\t{arch}\t{width}\t" + ",".join(str(a) for a in addrs)
+        for arch, width, addrs in queries
+    ]
     try:
         r = subprocess.run(
             [lean_oracle, "batch"],
-            input=req,
+            input="\n".join(lines) + "\n",
             text=True,
             capture_output=True,
-            timeout=10,
+            timeout=30,
         )
         if r.returncode != 0:
-            return None
-        line = r.stdout.strip().splitlines()[0]
-        parts = line.split(",")
-        if parts:
-            return parts[0] == "1"
+            return {}
+        out_lines = r.stdout.strip().splitlines()
+        if len(out_lines) != len(queries):
+            return {}
+        return {q: (ln.split(",", 1)[0] == "1") for q, ln in zip(queries, out_lines)}
     except Exception:
-        return None
-    return None
+        return {}
 
 
 def _extract_ds_offsets(ops_text: str) -> Tuple[int, Optional[int], Optional[int]]:
     """Extract `offset:N`, `offset0:N`, `offset1:M` from AMDGPU ds_* instruction tail."""
+    if "offset" not in ops_text:
+        return 0, None, None
     off = 0
     off0: Optional[int] = None
     off1: Optional[int] = None
-    m = re.search(r"\boffset:([0-9xXa-fA-F]+)", ops_text)
+    m = _OFF_RE.search(ops_text)
     if m:
         off = int(m.group(1), 0)
-    m0 = re.search(r"\boffset0:([0-9xXa-fA-F]+)", ops_text)
+    m0 = _OFF0_RE.search(ops_text)
     if m0:
         off0 = int(m0.group(1), 0)
-    m1 = re.search(r"\boffset1:([0-9xXa-fA-F]+)", ops_text)
+    m1 = _OFF1_RE.search(ops_text)
     if m1:
         off1 = int(m1.group(1), 0)
     return off, off0, off1
@@ -621,8 +649,12 @@ def audit_amdgpu_kernel(
         warnings.append(f"Metadata reports register spills (vgpr_spills={vgpr_spills}, sgpr_spills={sgpr_spills})")
 
     # Track 64-bit AMDGPU EXEC mask (default: all 64 lanes active) and saved EXEC masks in s[a:b]
-    exec_mask: int = (1 << 64) - 1
+    full_exec = (1 << 64) - 1
+    exec_mask: int = full_exec
     saved_exec: Dict[str, int] = {}
+    cycle_bytes = ARCH_SPECS[eff_arch]["cycle_bytes"]
+    lds_cache: Dict[Tuple[str, bool, int, Tuple[int, ...]], Tuple[int, int, Optional[Tuple[int, int, int, int]]]] = {}
+    pending_lean: List[Tuple[AmdLdsSiteReport, Tuple[str, str, Tuple[int, ...]]]] = []
 
     def record_lds_site(pc: int, opcode: str, width: str, is_store: bool, addrs: List[int], offset: int) -> None:
         nonlocal lds_sites_total, lds_sites_sliced, lds_sites_verified_bcf
@@ -631,21 +663,29 @@ def audit_amdgpu_kernel(
         lds_sites_total += 1
         lds_sites_sliced += 1
         wspec = WIDTH_SPECS[width]
-        eff_addrs = [(a + offset) & MASK32 for a in addrs]
+        eff_addrs = [(a + offset) & MASK32 for a in addrs] if offset else addrs
         align = wspec["align"]
-        active_lanes = [i for i in range(64) if (exec_mask >> i) & 1]
-        aligned = all((eff_addrs[i] % align) == 0 for i in active_lanes)
+        if exec_mask == full_exec:
+            aligned = all((a & (align - 1)) == 0 for a in eff_addrs) if align > 1 else True
+            active_lanes = range(64)
+        else:
+            active_lanes = [i for i in range(64) if (exec_mask >> i) & 1]
+            aligned = all((eff_addrs[i] & (align - 1)) == 0 for i in active_lanes) if align > 1 else True
 
-        max_way, excess, witness = check_amd_lds_bank_conflicts(
-            eff_arch, width, eff_addrs, is_store=is_store, exec_mask=exec_mask
-        )
+        # Exact shift-invariant cache key (shifting all lanes by k * cycle_bytes preserves both
+        # word equality and bank index modulo num_banks).
+        base_shift = (min(eff_addrs) // cycle_bytes) * cycle_bytes
+        norm_addrs = tuple(a - base_shift for a in eff_addrs)
+        ckey = (width, is_store, exec_mask, norm_addrs)
+        cached = lds_cache.get(ckey)
+        if cached is not None:
+            max_way, excess, witness = cached
+        else:
+            max_way, excess, witness = check_amd_lds_bank_conflicts(
+                eff_arch, width, norm_addrs, is_store=is_store, exec_mask=exec_mask
+            )
+            lds_cache[ckey] = (max_way, excess, witness)
         bcf = (max_way == 1) and (witness is None)
-
-        lean_ok = False
-        if use_lean and lean_oracle_path and exec_mask == ((1 << 64) - 1):
-            res = _verify_lds_via_lean(lean_oracle_path, eff_arch, width, eff_addrs, is_store)
-            if res is not None:
-                lean_ok = (res == bcf)
 
         wit_str: Optional[str] = None
         if witness is not None:
@@ -654,7 +694,7 @@ def audit_amdgpu_kernel(
 
         if not aligned:
             lds_sites_misaligned += 1
-            bad_lane = next(i for i in active_lanes if eff_addrs[i] % align != 0)
+            bad_lane = next(i for i in active_lanes if (eff_addrs[i] & (align - 1)) != 0)
             errors.append(
                 f"LDS natural alignment violation at pc={pc} `{opcode}` ({width}, requires {align}B): "
                 f"lane {bad_lane} addr={eff_addrs[bad_lane]} (mod {align} = {eff_addrs[bad_lane] % align})"
@@ -669,23 +709,24 @@ def audit_amdgpu_kernel(
                 f"LDS {max_way}-way {kind_lbl} bank conflict on {eff_arch} at pc={pc} `{opcode}` ({width}): {wit_str}"
             )
 
-        lds_reports.append(
-            AmdLdsSiteReport(
-                pc=pc,
-                opcode=opcode,
-                width=width,
-                is_store=is_store,
-                access_bytes=wspec["bytes"],
-                offset=offset,
-                max_way=max_way,
-                excess_wavefronts=excess,
-                bank_conflict_free=bcf,
-                aligned=aligned,
-                lean_verified=lean_ok,
-                witness=wit_str,
-                sample_addrs=eff_addrs[:8],
-            )
+        rep_obj = AmdLdsSiteReport(
+            pc=pc,
+            opcode=opcode,
+            width=width,
+            is_store=is_store,
+            access_bytes=wspec["bytes"],
+            offset=offset,
+            max_way=max_way,
+            excess_wavefronts=excess,
+            bank_conflict_free=bcf,
+            aligned=aligned,
+            lean_verified=False,
+            witness=wit_str,
+            sample_addrs=eff_addrs[:8],
         )
+        lds_reports.append(rep_obj)
+        if use_lean and lean_oracle_path and not is_store and exec_mask == full_exec:
+            pending_lean.append((rep_obj, (eff_arch, width, norm_addrs)))
 
     for pc, raw in enumerate(lines):
         clean = _strip_comments_and_objdump_prefix(raw)
@@ -695,7 +736,7 @@ def audit_amdgpu_kernel(
         opcode_raw = parts[0].lower()
         ops_tail = parts[1] if len(parts) > 1 else ""
         # Strip encoding suffixes (_e32, _e64, _sdwa, _dpp)
-        opcode = re.sub(r"_(e32|e64|sdwa|dpp)$", "", opcode_raw)
+        opcode = _ENC_SUFFIX_RE.sub("", opcode_raw)
 
         # ---- Instruction inventory ----
         if opcode.startswith("v_mfma_"):
@@ -709,7 +750,7 @@ def audit_amdgpu_kernel(
                     _invalidate_reg_range(ops_tmp[0], regs)
             continue
         if opcode.startswith("buffer_load_"):
-            if re.search(r"\blds\b", ops_tail):
+            if "lds" in ops_tail and _LDS_WORD_RE.search(ops_tail):
                 buffer_lds_ops += 1
             else:
                 ops_tmp = _split_operands(ops_tail)
@@ -733,7 +774,7 @@ def audit_amdgpu_kernel(
 
             # Strip trailing modifiers (offset:N, offset0:N, offset1:M, gds) to isolate register operands
             off, off0, off1 = _extract_ds_offsets(ops_tail)
-            reg_part = re.sub(r"\b(offset0?|offset1):[0-9xXa-fA-F]+|\bgds\b", "", ops_tail).strip()
+            reg_part = _DS_MOD_RE.sub("", ops_tail).strip() if ("offset" in ops_tail or "gds" in ops_tail) else ops_tail
             ops = _split_operands(reg_part)
 
             # For ds_read*: `ds_read_b128 v[dst], v_addr [offset:N]` -> addr is ops[1]
@@ -765,7 +806,7 @@ def audit_amdgpu_kernel(
             global_mem_ops += 1
             eb = _global_access_bytes(opcode)
             off, _, _ = _extract_ds_offsets(ops_tail)
-            reg_part = re.sub(r"\b(offset:[0-9xXa-fA-F]+|glc|slc|dlc|nt|sc0|sc1)\b", "", ops_tail).strip()
+            reg_part = _GLOBAL_MOD_RE.sub("", ops_tail).strip()
             ops = _split_operands(reg_part)
             is_gstore = opcode.startswith("global_store_")
             # global_load_dwordx4 v[dst], v_addr, s[base]  (or v[addr_lo:addr_hi], off)
@@ -879,7 +920,7 @@ def audit_amdgpu_kernel(
 
         # Invalidate destination register ranges written by loads (`ds_read*`, `s_load_*`, `global_load_*`)
         if opcode.startswith(("s_load_", "s_buffer_load_")) and ops:
-            m_rng = re.fullmatch(r"s\[(\d+):(\d+)\]", ops[0].strip())
+            m_rng = _S_RANGE_RE.fullmatch(ops[0].strip())
             if m_rng:
                 for idx_r in range(int(m_rng.group(1)), int(m_rng.group(2)) + 1):
                     regs.pop(f"s{idx_r}", None)
@@ -1053,6 +1094,15 @@ def audit_amdgpu_kernel(
 
     if scratch_ops > 0 and private_scratch == 0:
         warnings.append(f"Kernel executes {scratch_ops} scratch load/store instructions (register spilling)")
+
+    # Single batched, deduplicated Lean 4 oracle cross-verification for all load sites in the kernel
+    if pending_lean and lean_oracle_path:
+        unique_q = list(dict.fromkeys(q for _, q in pending_lean))
+        lean_res = _verify_lds_batch_via_lean(lean_oracle_path, unique_q)
+        for rep_obj, q in pending_lean:
+            v = lean_res.get(q)
+            if v is not None:
+                rep_obj.lean_verified = (v == rep_obj.bank_conflict_free)
 
     return AmdKernelAudit(
         name=name,

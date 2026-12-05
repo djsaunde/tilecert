@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
 Unified `tilecert` CLI wrapping:
-  - Native Lean 4 layout verifier (`tilecert-lean`: parse, check, scan, export, check-2d, check-tma, check-ptx-expr)
-  - TileCert NVPTX CTA & memory-hierarchy verifiers (`check-ptx`, `audit-ptx`, `audit-binary`, `wrap-nvcc`)
-  - Certificate emission & sweeps (`emit-certs`, `sweep`)
+  - Native Lean 4 layout verifier & optimizer (`tilecert-lean`)
+  - NVPTX CTA & memory-hierarchy verifier (`tilecert.ptx`)
+  - AMDGPU CDNA3/CDNA4 ISA, LLVM-IR & code-object verifier (`tilecert.amdgpu`)
 """
 
 from __future__ import annotations
@@ -23,9 +23,6 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 LEAN_CLI = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
 LEAN_ORACLE = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-oracle")
-
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
 
 
 def _delegate_lean(subcmd: str, rest: list[str]) -> int:
@@ -214,7 +211,7 @@ def _audit_ptx_text(
     verify_smem_sites: bool = True,
     use_lean: bool = False,
 ) -> List[Dict[str, Any]]:
-    from tilecert_ptx import audit_ptx_module
+    from tilecert.ptx import audit_ptx_module
 
     eff_arch = arch or _detect_ptx_arch(ptx_text)
     audits = audit_ptx_module(
@@ -261,7 +258,7 @@ def _audit_artifact_file(
         return _audit_ptx_text(txt, source=path, arch=arch, verify_smem_sites=verify_smem_sites, use_lean=use_lean), None
 
     if path.endswith((".s", ".amdgpu.s", ".ll")):
-        from tilecert_amdgpu import amd_audit_to_dict, audit_amdgpu_module
+        from tilecert.amdgpu import amd_audit_to_dict, audit_amdgpu_module
 
         with open(path, "r", errors="replace") as f:
             txt = f.read()
@@ -274,7 +271,7 @@ def _audit_artifact_file(
         return [amd_audit_to_dict(a, source=path) for a in audits], None
 
     if path.endswith((".hsaco", ".co")) or _is_amd_arch(arch):
-        from tilecert_amdgpu import amd_audit_to_dict, audit_amdgpu_module, disassemble_hsaco
+        from tilecert.amdgpu import amd_audit_to_dict, audit_amdgpu_module, disassemble_hsaco
 
         disasm, err = disassemble_hsaco(path)
         if err:
@@ -541,8 +538,8 @@ def _cmd_wrap_nvcc(argv: list[str]) -> int:
 
 
 def _cmd_check_ptx(argv: list[str]) -> int:
-    from tilecert_driver import compile_real_cuda_to_ptx
-    from tilecert_ptx import PtxCtaExecutor
+    from tilecert.driver import compile_real_cuda_to_ptx
+    from tilecert.ptx import PtxCtaExecutor
 
     p = argparse.ArgumentParser(prog="tilecert check-ptx")
     p.add_argument("file", help="CUDA (.cu/.cuh) source file to compile to -O2 NVPTX and verify")
@@ -732,7 +729,7 @@ def _cmd_optimize(argv: List[str]) -> int:
 
     with open(target, "r", errors="replace") as f:
         ptx_txt = f.read()
-    from tilecert_ptx import _width_name_from_bytes, audit_ptx_module
+    from tilecert.ptx import _width_name_from_bytes, audit_ptx_module
 
     eff_arch = _detect_ptx_arch(ptx_txt)
     audits = audit_ptx_module(ptx_txt, arch=eff_arch, verify_smem_sites=True)
@@ -788,10 +785,6 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_audit_ptx_or_binary(rest, prog=f"tilecert {cmd}")
     if cmd == "check-ptx":
         return _cmd_check_ptx(rest)
-    if cmd == "emit-certs":
-        return subprocess.run([sys.executable, os.path.join(SCRIPTS_DIR, "emit_ptx_certs.py")] + rest).returncode
-    if cmd == "sweep":
-        return subprocess.run([sys.executable, os.path.join(SCRIPTS_DIR, "sweep_ptx_v2.py")] + rest).returncode
 
     print(f"ERROR: unknown command '{cmd}' (run `tilecert --help`)", file=sys.stderr)
     return 2

@@ -16,14 +16,13 @@ import subprocess
 import sys
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 LEAN_ORACLE = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-oracle")
-TILECERT_BIN = os.path.join(REPO_ROOT, ".venv", "bin", "tilecert")
+TILECERT_CMD = [sys.executable, "-m", "tilecert.cli"]
 
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 
-from tilecert_amdgpu import (  # noqa: E402
+from tilecert.amdgpu import (  # noqa: E402
     amd_distinct_cache_lines_64,
     audit_amdgpu_module,
     check_amd_lds_bank_conflicts,
@@ -218,8 +217,7 @@ DISASM
     env = dict(os.environ)
     env["TILECERT_LLVM_OBJDUMP"] = str(fake_objdump)
     r = subprocess.run(
-        [
-            TILECERT_BIN,
+        TILECERT_CMD + [
             "check",
             str(dummy_hsaco),
             "--arch", "gfx950",
@@ -329,7 +327,7 @@ extern "C" __global__ void cdna3_conflicting_b128(float4* out, const float4* in)
 
     json_out = tmp_path / "clang_hip.json"
     r = subprocess.run(
-        [TILECERT_BIN, "check", str(asm_out), "--lean", "--json", str(json_out)],
+        TILECERT_CMD + ["check", str(asm_out), "--lean", "--json", str(json_out)],
         text=True, capture_output=True,
     )
     # 1 clean swizzled kernel + 1 8-way conflicting kernel -> exit code 1

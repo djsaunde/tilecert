@@ -381,4 +381,37 @@ theorem amd_coalesce64_benchmarks :
     amdDistinctCacheLines64 4 (fun l => l.val * 8) = 8 := by
   decide
 
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` runtime evaluator for AMD CDNA3/CDNA4 LDS
+    bank conflicts, returning `(isConflictFree, maxWay, excessWavefronts)` with exact parity
+    against `checkAmdLdsConflictFree`, `amdLdsMaxWay`, and `amdLdsExcessWavefronts`. -/
+def fastAmdLdsStats (arch : AmdGpuArch) (w : AmdLdsWidth) (addr : Fin 64 → Nat) :
+    Bool × Nat × Nat := Id.run do
+  let nBanks := arch.numBanks
+  let nPhases := w.numPhases arch
+  let lpp := w.lanesPerPhase arch
+  let wpl := w.wordsPerLane
+  let mut maxWay : Nat := 1
+  let mut excess : Nat := 0
+  for p in [0:nPhases] do
+    let mut buckets : Array (List Nat) := Array.replicate nBanks []
+    let mut phaseMax : Nat := 1
+    let laneBase := p * lpp
+    for k in [0:lpp] do
+      let lane := laneBase + k
+      if h : lane < 64 then
+        let a := addr ⟨lane, h⟩
+        for j in [0:wpl] do
+          let wa := (a + 4 * j) / 4
+          let bk := wa % nBanks
+          let cur := buckets[bk]!
+          let cur' := insertUniqueAmd wa cur
+          buckets := buckets.set! bk cur'
+          let len := cur'.length
+          if len > phaseMax then
+            phaseMax := len
+    if phaseMax > maxWay then
+      maxWay := phaseMax
+    excess := excess + (phaseMax - 1)
+  return (maxWay == 1, maxWay, excess)
+
 end TileCert.Hardware

@@ -36,18 +36,30 @@ inductive TmemPacking where
 
 /-- Base `tcgen05.ld` / `tcgen05.st` datapath × bitwidth instruction shape. -/
 inductive TmemShape where
+  | dp16x64b   -- 16 datapaths × 64b  (2 TMEM 32-bit cols per .x1 in packed mode, 4 in sparse16b)
+  | dp16x32bx2 -- 16 datapaths × 32b×2 (2 TMEM 32-bit cols per .x1 in packed mode, 4 in sparse16b)
   | dp16x128b  -- 16 datapaths × 128b (4 TMEM 32-bit cols per .x1 in packed mode, 8 in sparse16b)
   | dp16x256b  -- 16 datapaths × 256b (8 TMEM 32-bit cols per .x1 in packed mode, 16 in sparse16b)
   | dp32x32b   -- 32 datapaths × 32b  (1 TMEM 32-bit col  per .x1 in packed mode, 2 in sparse16b)
   deriving Repr, BEq, DecidableEq
 
+/-- Number of TMEM datapath rows spanned by a single warp-level `tcgen05.{ld,st}` shape. -/
+def TmemShape.datapathRows : TmemShape → Nat
+  | .dp16x64b   => 16
+  | .dp16x32bx2 => 16
+  | .dp16x128b  => 16
+  | .dp16x256b  => 16
+  | .dp32x32b   => 32
+
 /-- Exact number of 32-bit TMEM columns spanned by a single `tcgen05.{ld,st}.<shape>.x<mult>`
     instruction, matching CUTLASS `Copy_Traits<SM100_TMEM_LOAD_*>` (`copy_traits_sm100.hpp`). -/
 def tmemColsPerInstr (shape : TmemShape) (mult : Nat) (packing : TmemPacking) : Nat :=
   let baseCols := match shape with
-    | .dp16x128b => 4
-    | .dp16x256b => 8
-    | .dp32x32b  => 1
+    | .dp16x64b   => 2
+    | .dp16x32bx2 => 2
+    | .dp16x128b  => 4
+    | .dp16x256b  => 8
+    | .dp32x32b   => 1
   let packFactor := match packing with
     | .packed    => 1
     | .sparse16b => 2
@@ -235,5 +247,128 @@ theorem tk_tmem_fp8_sound : tmemRoundtripConsistent tkTmemFp8Spec :=
 /-- Kernel-checked soundness certificate for `float`/`int` 128×32 TMEM roundtrip. -/
 theorem tk_tmem_fp32_sound : tmemRoundtripConsistent tkTmemFp32Spec :=
   checkTmemRoundtrip_sound tkTmemFp32Spec (by decide)
+
+/-! ### Blackwell SM100 `tcgen05.cp` (SMEM → TMEM Scale-Factor Copies) & 128-Row / `cta_group::2` Ownership -/
+
+/-- Cooperative CTA group mode for Blackwell SM100 `tcgen05.{alloc,cp,mma}`. -/
+inductive TmemCtaGroup where
+  | ctaGroup1  -- 1-CTA TMEM allocation (128 datapath rows × allocCols)
+  | ctaGroup2  -- 2-CTA cluster TMEM allocation (2 × 128 = 256 logical rows across pair)
+  deriving Repr, BEq, DecidableEq
+
+/-- `tcgen05.cp` SMEM → TMEM copy shapes (`cute/arch/copy_sm100.hpp`). -/
+inductive TmemCpShape where
+  | cp128x256b       -- 128 datapaths × 256b (8 TMEM cols, 4096B SMEM)
+  | cp128x128b       -- 128 datapaths × 128b (4 TMEM cols, 2048B SMEM)
+  | cp4x256b         -- 4 datapaths × 256b   (8 TMEM cols, 128B SMEM)
+  | cp32x128bWarpx4  -- 32 datapaths × 128b broadcast ×4 warps (4 TMEM cols, 512B SMEM; MXFP4/NVFP4 SF)
+  | cp64x128bWarpx2  -- 64 datapaths × 128b broadcast ×2 warps (4 TMEM cols, 1024B SMEM)
+  deriving Repr, BEq, DecidableEq
+
+/-- Number of 32-bit TMEM columns written by a `tcgen05.cp.<shape>` instruction. -/
+def TmemCpShape.tmemCols : TmemCpShape → Nat
+  | .cp128x256b      => 8
+  | .cp128x128b      => 4
+  | .cp4x256b        => 8
+  | .cp32x128bWarpx4 => 4
+  | .cp64x128bWarpx2 => 4
+
+/-- Shared-memory byte footprint read by a single `tcgen05.cp.<shape>` instruction. -/
+def TmemCpShape.smemBytes : TmemCpShape → Nat
+  | .cp128x256b      => 4096
+  | .cp128x128b      => 2048
+  | .cp4x256b        => 128
+  | .cp32x128bWarpx4 => 512
+  | .cp64x128bWarpx2 => 1024
+
+/-- Valid Blackwell `tcgen05.alloc` column count: power of 2 in `[32, 512]`. -/
+def validTmemAllocCols (allocCols : Nat) : Bool :=
+  allocCols == 32 || allocCols == 64 || allocCols == 128 || allocCols == 256 || allocCols == 512
+
+/-- Decode TMEM datapath row (bits `[31:16]`) and column (bits `[15:0]`) from a 32-bit TMEM address. -/
+def tmemAddrRow (taddr : Nat) : Nat := (taddr >>> 16) % 65536
+def tmemAddrCol (taddr : Nat) : Nat := taddr % 65536
+
+/-- SM100 4-warp × 32-row TMEM ownership invariant:
+    in a 128-row CTA warpgroup, warp `w = warpId % 4` owns strictly rows `[32*w, 32*w + 32)`. -/
+def tmemWarpOwnsRowRange (warpId baseRow rowSpan : Nat) : Prop :=
+  let w := warpId % 4
+  rowSpan ≥ 1 ∧
+  32 * w ≤ baseRow ∧
+  baseRow + rowSpan ≤ 32 * w + 32
+
+def checkTmemWarpOwnsRowRange (warpId baseRow rowSpan : Nat) : Bool :=
+  let w := warpId % 4
+  decide (rowSpan ≥ 1) &&
+  decide (32 * w ≤ baseRow) &&
+  decide (baseRow + rowSpan ≤ 32 * w + 32)
+
+theorem checkTmemWarpOwnsRowRange_sound (warpId baseRow rowSpan : Nat)
+    (h : checkTmemWarpOwnsRowRange warpId baseRow rowSpan = true) :
+    tmemWarpOwnsRowRange warpId baseRow rowSpan := by
+  unfold checkTmemWarpOwnsRowRange at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1, h.1.2, h.2⟩
+
+/-- Universal disjointness theorem: any two warps with distinct indices `w1 ≠ w2` own
+    strictly disjoint 32-row datapath partitions `[32*w, 32*w + 32)`. -/
+theorem tmem_warp_row_partitions_disjoint (w1 w2 r : Nat)
+    (hne : w1 ≠ w2)
+    (h1 : 32 * w1 ≤ r ∧ r < 32 * w1 + 32)
+    (h2 : 32 * w2 ≤ r ∧ r < 32 * w2 + 32) : False := by
+  omega
+
+/-- Specification of a `tcgen05.cp` SMEM → TMEM transfer (e.g. NVFP4/MXFP8 scale factors). -/
+structure TmemCpSpec where
+  ctaGroup      : TmemCtaGroup
+  shape         : TmemCpShape
+  allocCols     : Nat   -- per-CTA allocated TMEM columns (power of 2 in [32, 512])
+  dstCol        : Nat   -- destination TMEM column offset
+  smemBaseBytes : Nat   -- source SMEM byte offset (must be 16B aligned)
+  smemLimitBytes : Nat  -- allocated SMEM buffer size in bytes
+  deriving Repr, BEq, DecidableEq
+
+/-- Complete soundness invariant for `tcgen05.cp`:
+    1. Valid power-of-2 per-CTA TMEM allocation in `[32, 512]`.
+    2. Destination TMEM columns `[dstCol, dstCol + shape.tmemCols)` fit within `allocCols`.
+    3. Source SMEM base is 16-byte aligned and `[smemBaseBytes, smemBaseBytes + shape.smemBytes)`
+       fits within `smemLimitBytes`. -/
+def tmemCpValid (spec : TmemCpSpec) : Prop :=
+  validTmemAllocCols spec.allocCols = true ∧
+  spec.dstCol + spec.shape.tmemCols ≤ spec.allocCols ∧
+  spec.smemBaseBytes % 16 = 0 ∧
+  spec.smemBaseBytes + spec.shape.smemBytes ≤ spec.smemLimitBytes
+
+def checkTmemCpValid (spec : TmemCpSpec) : Bool :=
+  validTmemAllocCols spec.allocCols &&
+  decide (spec.dstCol + spec.shape.tmemCols ≤ spec.allocCols) &&
+  decide (spec.smemBaseBytes % 16 = 0) &&
+  decide (spec.smemBaseBytes + spec.shape.smemBytes ≤ spec.smemLimitBytes)
+
+theorem checkTmemCpValid_sound (spec : TmemCpSpec)
+    (h : checkTmemCpValid spec = true) :
+    tmemCpValid spec := by
+  unfold checkTmemCpValid at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1.1, h.1.1.2, h.1.2, h.2⟩
+
+/-- Kernel-checked `tcgen05.cp.cta_group::2.32x128b.warpx4` (block-scaled FP4/FP8 SF copy)
+    and `dp16x64b` / `dp16x32bx2` column-span verification theorems. -/
+theorem sm100_tmem_cp_and_shapes_verified :
+    tmemColsPerInstr .dp16x64b 4 .packed = 8 ∧
+    tmemColsPerInstr .dp16x64b 4 .sparse16b = 16 ∧
+    tmemColsPerInstr .dp16x32bx2 4 .packed = 8 ∧
+    tmemColsPerInstr .dp16x32bx2 4 .sparse16b = 16 ∧
+    checkTmemCpValid {
+      ctaGroup := .ctaGroup2, shape := .cp32x128bWarpx4,
+      allocCols := 256, dstCol := 252, smemBaseBytes := 1024, smemLimitBytes := 2048
+    } = true ∧
+    checkTmemCpValid {
+      ctaGroup := .ctaGroup2, shape := .cp32x128bWarpx4,
+      allocCols := 256, dstCol := 254, smemBaseBytes := 1024, smemLimitBytes := 2048
+    } = false ∧
+    checkTmemWarpOwnsRowRange 1 32 16 = true ∧
+    checkTmemWarpOwnsRowRange 1 64 16 = false := by
+  decide
 
 end TileCert.Hardware

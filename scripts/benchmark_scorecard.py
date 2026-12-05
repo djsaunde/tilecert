@@ -24,6 +24,11 @@ BENCH_MODULES = [
     ("WildKernelAudit", "TileCert/Examples/WildKernelAudit.lean"),
     ("ConsistencyModel", "TileCert/Hardware/ConsistencyModel.lean"),
     ("PtxCertificates", "TileCert/Examples/PtxCertificates.lean"),
+    ("TmemModel", "TileCert/Hardware/TmemModel.lean"),
+    ("BlockScaledModel", "TileCert/Hardware/BlockScaledModel.lean"),
+    ("OptimizerModel", "TileCert/Hardware/OptimizerModel.lean"),
+    ("AmdLdsModel", "TileCert/Hardware/AmdLdsModel.lean"),
+    ("LinearLayout", "TileCert/Hardware/LinearLayout.lean"),
 ]
 
 

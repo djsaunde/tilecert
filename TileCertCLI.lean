@@ -785,17 +785,42 @@ private def cmdOptimize (args : List String) : IO UInt32 := do
           IO.eprintln "ERROR: optimize requires --layout, --ptx-expr, or --rows R --cols C"
           return 2
 
+private def cmdCheckPtxExprBatch : IO UInt32 := do
+  let stdin ← IO.getStdin
+  let content ← stdin.readToEnd
+  for rawLine in content.splitOn "\n" do
+    let line := rawLine.trimAscii.toString
+    if line.isEmpty then continue
+    match line.splitOn "\t" with
+    | [wStr, ivStr, exprStr] =>
+        match parseWidthOpt wStr, ivStr.toNat?, parsePtxSexpr exprStr with
+        | some w, some ivBound, .ok e =>
+            let bound := max 1 ivBound
+            let mut worstWay : Nat := 1
+            for k in [0:bound] do
+              let addr : Fin 32 → Nat := fun l =>
+                e.eval (fun v => if v == "l" || v == "tid" then l.val else if v == "k" then k else 0)
+              let (_, mw, _) := fastBankStats w addr
+              if mw > worstWay then worstWay := mw
+            IO.println s!"{if worstWay == 1 then "PASS" else "FAIL"}\t{worstWay}"
+        | _, _, _ =>
+            IO.println "ERROR\t0"
+    | _ =>
+        IO.println "ERROR\t0"
+  return 0
+
 def main (args : List String) : IO UInt32 := do
   match args with
-  | "parse" :: rest          => cmdParse rest
-  | "check" :: rest          => cmdCheck rest
-  | "scan" :: rest           => cmdScan rest
-  | "export" :: rest         => cmdExport rest
-  | "optimize" :: rest       => cmdOptimize rest
-  | "check-2d" :: rest       => cmdCheck2D rest
-  | "check-tma" :: rest      => cmdCheckTma rest
-  | "check-ptx-expr" :: rest => cmdCheckPtxExpr rest
-  | "check-sf" :: rest       => cmdCheckSf rest
+  | "parse" :: rest                 => cmdParse rest
+  | "check" :: rest                 => cmdCheck rest
+  | "scan" :: rest                  => cmdScan rest
+  | "export" :: rest                => cmdExport rest
+  | "optimize" :: rest              => cmdOptimize rest
+  | "check-2d" :: rest              => cmdCheck2D rest
+  | "check-tma" :: rest             => cmdCheckTma rest
+  | "check-ptx-expr" :: rest        => cmdCheckPtxExpr rest
+  | "check-ptx-expr-batch" :: _     => cmdCheckPtxExprBatch
+  | "check-sf" :: rest              => cmdCheckSf rest
   | ["--help"] | ["-h"] | [] => printUsage; return 0
   | cmd :: _ =>
       IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"

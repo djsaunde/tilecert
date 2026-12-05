@@ -7,9 +7,9 @@ TileCert mechanizes CuTe layout algebra, GF(2) linear layouts, and NVIDIA/AMD me
 - **Hardware memory models & tactics** ([TileCert/Hardware/](TileCert/Hardware/BankModel.lean)):
   - `BankModel` & `AmdLdsModel`: NVIDIA 32-bank SMEM (`b8`–`b256`, `ldmatrix.x1/x2/x4`), AMD CDNA3 `gfx942` (64-lane wavefront, 32 banks, 64 KiB LDS) and CDNA4 `gfx950` (64 banks, 160 KiB LDS), load vs. store broadcast rules, exact $k$-way conflict and replay wavefront counts, and 64B AMD global cache-line coalescing.
   - `CoalesceModel` & `BoundsModel`: 32-byte NVIDIA global sectors, swizzle bounds preservation, 32-bit overflow freedom, and natural vector alignment traps (8B/16B/32B).
-  - `DescriptorModel`, `TmemModel` & `BlockScaledModel`: SM80–SM120 architecture/SMEM limits, Hopper SM90 `wgmma`/TMA descriptors, Blackwell SM100 `tcgen05` TMEM packing (`.packed` vs. `.sparse16b`) and column bounds (`≤ 512`), and CUTLASS `Sm1xxBlockScaledConfig` (NVFP4/MXFP4/MXFP8 `32×4×4` 512B SF layouts).
+  - `DescriptorModel`, `TmemModel` & `BlockScaledModel`: SM80–SM120 architecture/SMEM limits, Hopper SM90 `wgmma`/TMA descriptors, Blackwell SM100 `tcgen05` TMEM packing (`.packed` vs. `.sparse16b`), `dp16x64b`/`dp16x32bx2`/`dp16x128b`/`dp16x256b`/`dp32x32b`, `tcgen05.cp` scale-factor copies, 128-row 4-warp ownership, `cta_group::2`, and CUTLASS `Sm1xxBlockScaledConfig` (NVFP4/MXFP4/MXFP8 `32×4×4` 512B SF layouts).
   - `ConsistencyModel` & `OptimizerModel`: 2D injectivity, producer-consumer address equality, step-update soundness, and verified layout auto-rewriting (`Swizzle<B,M,S>` and row-stride padding synthesis with kernel-checked Lean 4 equivalence proofs).
-- **NVPTX & AMDGPU frontends** ([tilecert/cli.py](tilecert/cli.py), [scripts/tilecert_ptx.py](scripts/tilecert_ptx.py), [scripts/tilecert_amdgpu.py](scripts/tilecert_amdgpu.py)): CFG-aware symbolic PTX slicing across loops (`--iv-bound`) and branches, concrete multi-thread CTA execution, `cuobjdump` CUDA binary auditing, `llvm-objdump`/`llvm-readelf` AMDGPU `.s`/`.ll`/`.hsaco`/`.co` auditing with 64-bit `EXEC`-mask tracking, and a drop-in `nvcc` wrapper emitting JSON/SARIF 2.1.0 reports.
+- **NVPTX & AMDGPU frontends** ([tilecert/cli.py](tilecert/cli.py), [tilecert/ptx.py](tilecert/ptx.py), [tilecert/amdgpu.py](tilecert/amdgpu.py)): CFG-aware symbolic PTX slicing across loops (`--iv-bound`) and branches, concrete multi-thread CTA execution, `cuobjdump` CUDA binary auditing, `llvm-objdump`/`llvm-readelf` AMDGPU `.s`/`.ll`/`.hsaco`/`.co` auditing with 64-bit `EXEC`-mask tracking, and a drop-in `nvcc` wrapper emitting JSON/SARIF 2.1.0 reports.
 
 ## Quickstart
 
@@ -38,7 +38,8 @@ CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build
 ## Validation
 
 - **H100 `ncu` concordance:** 19/19 exact match (0 FP, 0 FN) against NVIDIA Nsight Compute `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` and global 32B `t_sectors` ([h100_ncu_concordance.json](tests/gpu_validation/h100_ncu_concordance.json)).
-- **Differential oracles:** 25,000+ randomized/structured checks matching `NVlabs/CuTe` (`pycute`), C++20 CUTLASS `Sm1xxBlockScaledConfig`, and independent Python NVIDIA/AMD hardware models.
+- **Differential oracles:** 27,600+ randomized/structured checks matching `NVlabs/CuTe` (`pycute`), C++20 CUTLASS `Sm1xxBlockScaledConfig`, and independent Python NVIDIA/AMD hardware models.
+- **Zero-trust-gap proofs:** 300+ Lean 4 theorems verified with `#print axioms` strictly within `{propext, Classical.choice, Quot.sound}` (zero `sorry`, `admit`, custom `axiom`, or `native_decide`).
 - **Upstream bug reports:** see [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Tests

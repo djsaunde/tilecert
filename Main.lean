@@ -245,14 +245,8 @@ private def evalCommand (parts : List String) : Except String String :=
       | some w, some arr =>
           if hsz : arr.size = 32 then
             let addr : Fin 32 → Nat := fun l => arr[l.val]'(by omega)
-            let bcf := checkBankConflictFree w addr
-            let maxWay := warpMaxWay w addr
-            let excess := totalExcessWavefronts w addr
-            let witNone := (findFirstConflict w addr).isNone
-            if bcf != witNone then
-              .error s!"internal mismatch: checkBankConflictFree={bcf} vs findFirstConflict.isNone={witNone}"
-            else
-              .ok s!"{if bcf then 1 else 0},{maxWay},{excess}"
+            let (bcf, maxWay, excess) := fastBankStats w addr
+            .ok s!"{if bcf then 1 else 0},{maxWay},{excess}"
           else
             .error "internal size error"
       | _, _ => .error s!"parse error: bankcheck {widthStr}"
@@ -322,14 +316,8 @@ private def evalCommand (parts : List String) : Except String String :=
       | some arch, some w, some arr =>
           if hsz : arr.size = 64 then
             let addr : Fin 64 → Nat := fun l => arr[l.val]'(by omega)
-            let bcf := checkAmdLdsConflictFree arch w addr
-            let mw := amdLdsMaxWay arch w addr
-            let ex := amdLdsExcessWavefronts arch w addr
-            let witNone := (findFirstAmdLdsConflict arch w addr).isNone
-            if bcf != witNone then
-              .error s!"internal mismatch: amd_lds bcf={bcf} vs witNone={witNone}"
-            else
-              .ok s!"{if bcf then 1 else 0},{mw},{ex}"
+            let (bcf, mw, ex) := fastAmdLdsStats arch w addr
+            .ok s!"{if bcf then 1 else 0},{mw},{ex}"
           else .error "internal size error"
       | _, _, _ => .error s!"parse error: amd_lds {archStr} {widthStr}"
   | ["amd_coalesce", bplStr, addrsStr] =>

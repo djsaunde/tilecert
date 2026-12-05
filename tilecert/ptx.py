@@ -1390,9 +1390,19 @@ class PtxCtaExecutor:
                 mult = int(mult_s)
                 packing = "sparse16b" if pack_mod in ("pack::16b", "unpack::16b") else "packed"
                 cols = _TMEM_SHAPE_BASE_COLS[shape] * mult * (2 if packing == "sparse16b" else 1)
+                shape_rows = _TMEM_SHAPE_ROWS[shape]
                 addr_tok = inst.srcs[0] if inst.srcs else "0"
                 taddr = self._eval_tok(th, addr_tok)
+                row_off = (taddr >> 16) & 0xFFFF
                 col_off = taddr & 0xFFFF
+                warp_in_wg = (th.flat_tid // 32) % 4
+                row_lo = 32 * warp_in_wg
+                row_hi = row_lo + 32
+                if row_off < row_lo or row_off + shape_rows > row_hi:
+                    self.tmem_oobs.append(
+                        f"tid={th.flat_tid} (warp {warp_in_wg}) pc={pc} ({op}): TMEM rows "
+                        f"[{row_off}..{row_off+shape_rows}) outside warp-owned partition [{row_lo}..{row_hi})"
+                    )
                 lim = self.tmem_alloc_cols if self.tmem_alloc_cols is not None else 512
                 if col_off + cols > lim or col_off + cols > 512:
                     self.tmem_oobs.append(
@@ -1414,6 +1424,28 @@ class PtxCtaExecutor:
                         for r in _parse_vec_regs(inst.dst):
                             if r != "_":
                                 th.regs[r] = 0
+            th.pc += 1
+            return None
+
+        if op.startswith("tcgen05.cp"):
+            cm = _TMEM_CP_RE.search(inst.raw)
+            if cm and inst.srcs:
+                cp_shape = cm.group(2)
+                cp_cols = _TMEM_CP_COLS[cp_shape]
+                taddr = self._eval_tok(th, inst.srcs[0])
+                col_off = taddr & 0xFFFF
+                lim = self.tmem_alloc_cols if self.tmem_alloc_cols is not None else 512
+                if col_off + cp_cols > lim or col_off + cp_cols > 512:
+                    self.tmem_oobs.append(
+                        f"tid={th.flat_tid} pc={pc} ({op}): tcgen05.cp TMEM [{col_off}..{col_off+cp_cols}) exceeds alloc={lim} (hw=512)"
+                    )
+                if len(inst.srcs) >= 2:
+                    sdesc = self._eval_tok(th, inst.srcs[1])
+                    # SMEM descriptor low 14 bits encode (base_addr >> 4); verify non-zero/aligned if raw byte ptr passed
+                    if sdesc != 0 and (sdesc & 0xF) != 0 and sdesc < 0x100000:
+                        self.tmem_oobs.append(
+                            f"tid={th.flat_tid} pc={pc} ({op}): tcgen05.cp SMEM base {sdesc} not 16B aligned"
+                        )
             th.pc += 1
             return None
 
@@ -3026,16 +3058,41 @@ extern "C" __global__ void ldmatrix_x4_sw343(const u4* g_in, unsigned* g_out) {
 # =============================================================================
 
 _TMEM_SHAPE_BASE_COLS = {
+    "16x64b": 2,
+    "16x32bx2": 2,
     "16x128b": 4,
     "16x256b": 8,
     "32x32b": 1,
-    "16x64b": 2,
+}
+
+_TMEM_SHAPE_ROWS = {
+    "16x64b": 16,
+    "16x32bx2": 16,
+    "16x128b": 16,
+    "16x256b": 16,
+    "32x32b": 32,
 }
 
 _TMEM_INST_RE = re.compile(
     r"tcgen05\.(ld|st)\.(?:[A-Za-z0-9_:]+\.)*?"
-    r"(16x128b|16x256b|32x32b|16x64b)\.x(\d+)"
+    r"(16x128b|16x256b|32x32b|16x64b|16x32bx2)\.x(\d+)"
     r"(?:\.(pack::16b|unpack::16b))?\.b32"
+)
+
+_TMEM_CP_COLS = {
+    "128x256b": 8,
+    "128x128b": 4,
+    "4x256b": 8,
+    "32x128b": 4,
+    "64x128b": 4,
+}
+
+_TMEM_CP_RE = re.compile(
+    r"tcgen05\.cp\.(cta_group::[12])\.(128x256b|128x128b|4x256b|32x128b|64x128b)"
+)
+
+_ADD_CONST_COL_RE = re.compile(
+    r"^add\.[su]32\s+(%[A-Za-z0-9_]+)\s*,\s*(%[A-Za-z0-9_]+)\s*,\s*(0x[0-9a-fA-F]+|\d+)\s*;"
 )
 
 
@@ -3098,13 +3155,27 @@ def audit_ptx_tmem(
     reg_const_col_off: Dict[str, int] = {}
     stores: List[TmemInstr] = []
     loads: List[TmemInstr] = []
+    copies: List[TmemInstr] = []
     for ln in lines:
         s = ln.strip()
-        addm = re.match(r"^add\.[su]32\s+(%[A-Za-z0-9_]+)\s*,\s*(%[A-Za-z0-9_]+)\s*,\s*(0x[0-9a-fA-F]+|\d+)\s*;", s)
+        addm = _ADD_CONST_COL_RE.match(s)
         if addm:
             dst_r, src_r, imm_s = addm.group(1), addm.group(2), addm.group(3)
             imm_v = int(imm_s, 0) & 0xFFFF
             reg_const_col_off[dst_r] = reg_const_col_off.get(src_r, 0) + imm_v
+        cm = _TMEM_CP_RE.search(s)
+        if cm:
+            cp_shape = cm.group(2)
+            cp_cols = _TMEM_CP_COLS[cp_shape]
+            col_off = 0
+            bm = _TMEM_ADDR_BRACKET_RE.search(s)
+            if bm:
+                col_off = reg_const_col_off.get(bm.group(1), 0)
+                if bm.group(2) and bm.group(3):
+                    sign = 1 if bm.group(2) == "+" else -1
+                    col_off = max(0, col_off + sign * (int(bm.group(3), 0) & 0xFFFF))
+            copies.append(TmemInstr(op="cp", shape=cp_shape, mult=1, packing="packed", cols_per_instr=cp_cols, raw=s, col_offset=col_off))
+            continue
         m = _TMEM_INST_RE.search(s)
         if not m:
             continue
@@ -3133,7 +3204,7 @@ def audit_ptx_tmem(
 
     store_cols = sum(i.cols_per_instr for i in stores)
     load_cols = sum(i.cols_per_instr for i in loads)
-    all_tmem = stores + loads
+    all_tmem = stores + loads + copies
     max_end_col = max((i.col_offset + i.cols_per_instr for i in all_tmem), default=0)
     errors: List[str] = []
 
@@ -3418,17 +3489,7 @@ def audit_ptx_module(
                                 if wit is not None and wit_str is None:
                                     wit_str = f"k={kv} phase={wit[0]} lanes=({wit[1]},{wit[2]}) bank={wit[3]}"
                         bcf = worst_way <= 1
-                        lean_ok = False
                         sx = pr.expr.to_sexpr()
-                        if lean_available:
-                            try:
-                                lr = subprocess.run(
-                                    [cli_bin, "check-ptx-expr", "--expr", sx, "--width", _width_name_from_bytes(ab), "--iv-bound", str(iv_iters)],
-                                    text=True, capture_output=True, timeout=5,
-                                )
-                                lean_ok = (lr.returncode == 0) == bcf
-                            except Exception:
-                                lean_ok = False
                         if bcf:
                             sites_bcf += 1
                         else:
@@ -3442,7 +3503,7 @@ def audit_ptx_module(
                                 iv_strides=dict(pr.iv_strides),
                                 max_way=worst_way,
                                 bank_conflict_free=bcf,
-                                lean_verified=lean_ok,
+                                lean_verified=False,
                                 witness=wit_str,
                             )
                         )
@@ -3470,6 +3531,41 @@ def audit_ptx_module(
                 smem_site_reports=site_reports,
             )
         )
+
+    # Single batched Lean cross-verification across all unique SMEM sites in the module
+    if lean_available:
+        unique_keys: List[Tuple[str, int, str]] = []
+        key_to_idx: Dict[Tuple[str, int, str], int] = {}
+        site_keys: List[Tuple[SmemSiteReport, Tuple[str, int, str]]] = []
+        for a in audits:
+            for sr in a.smem_site_reports:
+                iv_b = 32 if sr.iv_strides else 1
+                key = (_width_name_from_bytes(sr.access_bytes), iv_b, sr.sexpr)
+                if key not in key_to_idx:
+                    key_to_idx[key] = len(unique_keys)
+                    unique_keys.append(key)
+                site_keys.append((sr, key))
+        if unique_keys:
+            batch_in = "\n".join(f"{w}\t{iv}\t{sx}" for w, iv, sx in unique_keys) + "\n"
+            try:
+                lr = subprocess.run(
+                    [cli_bin, "check-ptx-expr-batch"],
+                    input=batch_in,
+                    text=True,
+                    capture_output=True,
+                    timeout=30,
+                )
+                if lr.returncode == 0:
+                    out_lines = lr.stdout.strip().splitlines()
+                    if len(out_lines) == len(unique_keys):
+                        res_map = {
+                            k: (ln.startswith("PASS"))
+                            for k, ln in zip(unique_keys, out_lines)
+                        }
+                        for sr, key in site_keys:
+                            sr.lean_verified = (res_map[key] == sr.bank_conflict_free)
+            except Exception:
+                pass
     return audits
 
 

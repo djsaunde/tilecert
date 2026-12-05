@@ -5,10 +5,29 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "tilecert"
 version = "0.1.0"
-description = "Formal GPU tile-layout, swizzle, bank-conflict, and NVPTX verifier backed by Lean 4"
+description = "Lean 4 verifier and layout auto-rewriter for GPU memory layouts, swizzles, bank conflicts, NVPTX, and AMDGPU kernels"
 readme = "README.md"
+license = { file = "LICENSE" }
 requires-python = ">=3.11"
 dependencies = []
+keywords = ["lean4", "gpu", "cuda", "rocm", "cute", "ptx", "amdgpu", "formal-verification"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Compilers",
+    "Topic :: Scientific/Engineering",
+]
+
+[project.urls]
+Homepage = "https://github.com/djsaunde/tilecert"
+Repository = "https://github.com/djsaunde/tilecert"
+Issues = "https://github.com/djsaunde/tilecert/issues"
 
 [project.scripts]
 tilecert = "tilecert.cli:main"

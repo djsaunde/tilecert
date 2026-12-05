@@ -658,4 +658,36 @@ theorem b256_contiguous_load_and_store_bcf :
     BankConflictFreeKind .store .b256 (fun l => l.val * 32) := by
   decide
 
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` runtime evaluator for NVIDIA 32-bank shared
+    memory, returning `(isConflictFree, maxWay, totalExcessWavefronts)` matching
+    `checkBankConflictFree`, `warpMaxWay`, and `totalExcessWavefronts`. -/
+def fastBankStats (w : AccessWidth) (addr : Fin 32 → Nat) : Bool × Nat × Nat := Id.run do
+  let nPhases := w.numPhases
+  let lpp := w.lanesPerPhase
+  let wpl := w.wordsPerLane
+  let mut maxWay : Nat := 1
+  let mut excess : Nat := 0
+  for p in [0:nPhases] do
+    if hp : p < nPhases then
+      let mut buckets : Array (List Nat) := Array.replicate 32 []
+      let mut phaseMax : Nat := 1
+      for k in [0:lpp] do
+        if hk : k < lpp then
+          let l := w.phaseLane ⟨p, hp⟩ ⟨k, hk⟩
+          let a := addr l
+          for j in [0:wpl] do
+            let wa := wordAddr a j
+            let bk := wa % 32
+            let cur := buckets[bk]!
+            if !cur.contains wa then
+              let cur' := wa :: cur
+              buckets := buckets.set! bk cur'
+              let len := cur'.length
+              if len > phaseMax then
+                phaseMax := len
+      if phaseMax > maxWay then
+        maxWay := phaseMax
+      excess := excess + (phaseMax - 1)
+  return (maxWay == 1, maxWay, excess)
+
 end TileCert.Hardware

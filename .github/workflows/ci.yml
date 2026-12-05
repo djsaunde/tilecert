@@ -6,37 +6,75 @@ on:
   pull_request:
 
 jobs:
-  lean-and-cli:
+  verify:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install clang & Python test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang llvm
+          python3 -m pip install --break-system-packages pytest
 
       - name: Install elan & Lean toolchain
         run: |
           curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> $GITHUB_PATH
 
-      - name: Build Lean 4 library & tilecert-lean CLI
+      - name: Build Lean 4 library & native CLIs
         run: LEAN_NUM_THREADS=2 lake build
 
-      - name: Audit zero sorry / admit / axiom / native_decide
+      - name: Audit zero sorry / admit / axiom / native_decide & standard axioms
         run: |
           python3 - << 'EOF'
-          import glob, re
+          import glob, re, subprocess
           bad = []
-          for p in sorted(glob.glob("TileCert/**/*.lean", recursive=True) + ["TileCertCLI.lean"]):
+          decls = []
+          for p in sorted(glob.glob("TileCert/**/*.lean", recursive=True) + ["TileCertCLI.lean", "Main.lean"]):
               txt = open(p).read()
-              txt = re.sub(r"/-.*?-/", "", txt, flags=re.S)
-              txt = "\n".join(ln.split("--")[0] for ln in txt.splitlines())
-              for idx, ln in enumerate(txt.splitlines(), 1):
+              stripped = re.sub(r"/-.*?-/", "", txt, flags=re.S)
+              stripped = "\n".join(ln.split("--")[0] for ln in stripped.splitlines())
+              for idx, ln in enumerate(stripped.splitlines(), 1):
                   if re.search(r"\b(sorry|admit|native_decide)\b", ln) or re.match(r"^\s*axiom\b", ln):
                       bad.append(f"{p}:{idx}: {ln.strip()}")
+              if p.startswith("TileCert/"):
+                  ns = []
+                  for ln in txt.splitlines():
+                      m_ns = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)", ln)
+                      if m_ns:
+                          ns.append(m_ns.group(1))
+                      m_end = re.match(r"^\s*end\s+([A-Za-z0-9_.]+)", ln)
+                      if m_end and ns:
+                          ns.pop()
+                      m_th = re.match(r"^\s*(?:@\[[^\]]+\]\s*)?(?:theorem|lemma)\s+([A-Za-z0-9_']+)", ln)
+                      if m_th:
+                          decls.append(".".join(ns + [m_th.group(1)]) if ns else m_th.group(1))
           assert not bad, "\n".join(bad)
-          print("CLEAN: 0 forbidden constructs")
+          lean_src = "import TileCert\n" + "\n".join(f"#print axioms {d}" for d in decls) + "\n"
+          res = subprocess.run(["lake", "env", "lean", "--stdin"], input=lean_src, text=True, capture_output=True, check=True)
+          for tok in ("sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler"):
+              assert tok not in res.stdout, f"Forbidden axiom {tok} found!"
+          print(f"PASS: 0 forbidden constructs, {len(decls)} theorems use standard Lean axioms only")
           EOF
 
-      - name: Run native CLI v2 smoke tests
+      - name: Install Python package & run pytest suite
         run: |
-          .lake/build/bin/tilecert-lean check-2d --kind fi128 --rows 64 --cols 16
-          .lake/build/bin/tilecert-lean check-tma --arch sm90 --mode SW128 --base 1024
-          .lake/build/bin/tilecert-lean check-ptx-expr --expr "(bor (band (shl l 4) 112) (shl (band l 31) 7))" --width b128
+          python3 -m pip install --break-system-packages --no-deps -e .
+          pytest -v tests/test_bridge.py tests/test_ptx_v2.py tests/test_amd_cdna.py
+
+      - name: Run self-contained differential oracles
+        run: |
+          python3 scripts/oracle_bank_model.py
+          python3 scripts/oracle_hardware_models.py
+          python3 scripts/oracle_f2_algebra.py
+          python3 scripts/oracle_amd_lds.py
+          python3 scripts/oracle_linear_layout.py
+
+      - name: Run CLI smoke checks
+        run: |
+          tilecert check --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" --arch sm90 --width b128
+          tilecert check --tma SW128_32B --base 1024 --arch sm100
+          tilecert check --2d fi128 --rows 64 --cols 16
+          tilecert check --sf nvfp4 --mn 128 --k 256
+          tilecert optimize --layout "Layout<(8,128),(128,1)>" --arch sm90 --width b128

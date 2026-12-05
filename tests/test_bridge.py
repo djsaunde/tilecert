@@ -159,6 +159,7 @@ class TestCheckCommand:
 
 
 class TestRealCutlassHeaderScan:
+    @pytest.mark.skipif(not SM90_HEADER.exists(), reason="third_party/cutlass not cloned")
     def test_scan_real_sm90_gmma_header(self):
         assert SM90_HEADER.exists()
         res = run_cli("scan", str(SM90_HEADER), "--arch", "sm90")
@@ -169,6 +170,7 @@ class TestRealCutlassHeaderScan:
         assert "Layout_K_SW32_Atom_Bits" in res.stdout
         assert "failed=0" in res.stdout
 
+    @pytest.mark.skipif(not SM100_HEADER.exists(), reason="third_party/cutlass not cloned")
     def test_scan_real_sm100_header_sm100_pass_sm90_fail(self):
         assert SM100_HEADER.exists()
         res_ok = run_cli("scan", str(SM100_HEADER), "--arch", "sm100")
@@ -212,6 +214,7 @@ class TestCpp20ExportAndHostCompilation:
         assert not out_hpp.exists()
         assert "REFUSED EXPORT" in res.stderr
 
+    @pytest.mark.skipif(not CUTLASS_INC.exists(), reason="third_party/cutlass not cloned")
     def test_export_compile_and_execute_against_cutlass(self, tmp_path: Path):
         specs = [
             (
