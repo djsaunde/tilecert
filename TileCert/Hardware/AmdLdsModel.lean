@@ -596,54 +596,281 @@ theorem maskedAmdLdsConflictFree_single_lane (arch : AmdGpuArch) (kind : AccessK
   · rfl
   · exact ⟨rfl, rfl⟩
 
-/-- Single-pass `O(lanesPerPhase * wordsPerLane)` masked & direction-aware runtime evaluator
-    for AMD CDNA3/CDNA4 LDS bank conflicts. -/
+/-! ### Shift-Invariance & Universal Loop-IV Periodicity Theorems (AMD CDNA3/CDNA4) -/
+
+/-- Shifting every lane's byte address by any multiple of `arch.bankCycleBytes` (128B on CDNA3,
+    256B on CDNA4) preserves LDS bank-conflict-freedom identically for both loads and stores. -/
+theorem maskedAmdLdsConflictFree_add_const_mul_cycle (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat) (c : Nat) :
+    MaskedAmdLdsConflictFree arch kind w mask (fun l => addr l + arch.bankCycleBytes * c) ↔
+      MaskedAmdLdsConflictFree arch kind w mask addr := by
+  have hbankEq : ∀ a j, amdBankOf arch (a + arch.bankCycleBytes * c) j = amdBankOf arch a j := by
+    intro a j
+    unfold amdBankOf amdWordAddr
+    cases arch <;> dsimp [AmdGpuArch.bankCycleBytes, AmdGpuArch.numBanks] <;> omega
+  have hwordEq : ∀ a1 a2 j1 j2,
+      amdWordAddr (a1 + arch.bankCycleBytes * c) j1 = amdWordAddr (a2 + arch.bankCycleBytes * c) j2 ↔
+        amdWordAddr a1 j1 = amdWordAddr a2 j2 := by
+    intro a1 a2 j1 j2
+    unfold amdWordAddr
+    cases arch <;> dsimp [AmdGpuArch.bankCycleBytes, AmdGpuArch.numBanks] <;> omega
+  cases kind
+  · constructor
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      have hb' : amdBankOf arch (addr (w.phaseLane arch p k1) + arch.bankCycleBytes * c) j1.val =
+                 amdBankOf arch (addr (w.phaseLane arch p k2) + arch.bankCycleBytes * c) j2.val := by
+        rw [hbankEq, hbankEq]; exact hb
+      exact (hwordEq _ _ _ _).mp (h p k1 k2 j1 j2 ha1 ha2 hb')
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      rw [hbankEq, hbankEq] at hb
+      exact (hwordEq _ _ _ _).mpr (h p k1 k2 j1 j2 ha1 ha2 hb)
+  · constructor
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      have hb' : amdBankOf arch (addr (w.phaseLane arch p k1) + arch.bankCycleBytes * c) j1.val =
+                 amdBankOf arch (addr (w.phaseLane arch p k2) + arch.bankCycleBytes * c) j2.val := by
+        rw [hbankEq, hbankEq]; exact hb
+      exact h p k1 k2 j1 j2 ha1 ha2 hb'
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      rw [hbankEq, hbankEq] at hb
+      exact h p k1 k2 j1 j2 ha1 ha2 hb
+
+/-- **Universal Loop-IV Periodicity Theorem (AMD CDNA3/CDNA4, General Stride):**
+    Checking `k < arch.bankCycleBytes` (128 on CDNA3, 256 on CDNA4) proves `MaskedAmdLdsConflictFree`
+    for **ALL `k : Nat`**. -/
+theorem maskedAmdLdsConflictFree_affine_forall_k (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (base : Fin 64 → Nat) (stride : Nat)
+    (hcyc : ∀ k < arch.bankCycleBytes, MaskedAmdLdsConflictFree arch kind w mask (fun l => base l + k * stride)) :
+    ∀ k : Nat, MaskedAmdLdsConflictFree arch kind w mask (fun l => base l + k * stride) := by
+  intro k
+  have hpos : arch.bankCycleBytes > 0 := by cases arch <;> decide
+  have hk : k = k % arch.bankCycleBytes + arch.bankCycleBytes * (k / arch.bankCycleBytes) := by
+    have := Nat.div_add_mod k arch.bankCycleBytes
+    omega
+  have hfun : (fun l => base l + k * stride) =
+      (fun l => (base l + (k % arch.bankCycleBytes) * stride) + arch.bankCycleBytes * ((k / arch.bankCycleBytes) * stride)) := by
+    funext l
+    calc base l + k * stride
+        = base l + (k % arch.bankCycleBytes + arch.bankCycleBytes * (k / arch.bankCycleBytes)) * stride := by rw [← hk]
+      _ = base l + ((k % arch.bankCycleBytes) * stride + arch.bankCycleBytes * ((k / arch.bankCycleBytes) * stride)) := by
+            rw [Nat.add_mul, Nat.mul_assoc]
+      _ = (base l + (k % arch.bankCycleBytes) * stride) + arch.bankCycleBytes * ((k / arch.bankCycleBytes) * stride) := by
+            rw [Nat.add_assoc]
+  rw [hfun, maskedAmdLdsConflictFree_add_const_mul_cycle]
+  exact hcyc (k % arch.bankCycleBytes) (Nat.mod_lt k hpos)
+
+/-- **Universal Loop-IV Periodicity Theorem (AMD CDNA3/CDNA4, 4B-Aligned Stride):**
+    Whenever `stride % 4 = 0`, checking `k < arch.numBanks` (32 on CDNA3, 64 on CDNA4) proves
+    `MaskedAmdLdsConflictFree` for **ALL `k : Nat`**. -/
+theorem maskedAmdLdsConflictFree_affine_forall_k_aligned (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (base : Fin 64 → Nat) (stride : Nat)
+    (halign : stride % 4 = 0)
+    (hnb : ∀ k < arch.numBanks, MaskedAmdLdsConflictFree arch kind w mask (fun l => base l + k * stride)) :
+    ∀ k : Nat, MaskedAmdLdsConflictFree arch kind w mask (fun l => base l + k * stride) := by
+  intro k
+  have hpos : arch.numBanks > 0 := by cases arch <;> decide
+  have hst : stride = 4 * (stride / 4) := by omega
+  have hk : k = k % arch.numBanks + arch.numBanks * (k / arch.numBanks) := by
+    have := Nat.div_add_mod k arch.numBanks
+    omega
+  have hfun : (fun l => base l + k * stride) =
+      (fun l => (base l + (k % arch.numBanks) * stride) + arch.bankCycleBytes * ((k / arch.numBanks) * (stride / 4))) := by
+    funext l
+    have hmul : (arch.numBanks * (k / arch.numBanks)) * stride =
+                arch.bankCycleBytes * ((k / arch.numBanks) * (stride / 4)) := by
+      have h1 : (arch.numBanks * (k / arch.numBanks)) * stride =
+                (arch.numBanks * (k / arch.numBanks)) * (4 * (stride / 4)) := by rw [← hst]
+      rw [h1]
+      have hcyc : arch.numBanks * 4 = arch.bankCycleBytes := by cases arch <;> rfl
+      calc (arch.numBanks * (k / arch.numBanks)) * (4 * (stride / 4))
+          = arch.numBanks * ((k / arch.numBanks) * (4 * (stride / 4))) := by rw [Nat.mul_assoc]
+        _ = arch.numBanks * (4 * ((k / arch.numBanks) * (stride / 4))) := by rw [Nat.mul_left_comm (k / arch.numBanks) 4 (stride / 4)]
+        _ = (arch.numBanks * 4) * ((k / arch.numBanks) * (stride / 4)) := by rw [← Nat.mul_assoc]
+        _ = arch.bankCycleBytes * ((k / arch.numBanks) * (stride / 4)) := by rw [hcyc]
+    calc base l + k * stride
+        = base l + (k % arch.numBanks + arch.numBanks * (k / arch.numBanks)) * stride := by rw [← hk]
+      _ = base l + ((k % arch.numBanks) * stride + (arch.numBanks * (k / arch.numBanks)) * stride) := by rw [Nat.add_mul]
+      _ = (base l + (k % arch.numBanks) * stride) + (arch.numBanks * (k / arch.numBanks)) * stride := by rw [Nat.add_assoc]
+      _ = (base l + (k % arch.numBanks) * stride) + arch.bankCycleBytes * ((k / arch.numBanks) * (stride / 4)) := by rw [hmul]
+  rw [hfun, maskedAmdLdsConflictFree_add_const_mul_cycle]
+  exact hnb (k % arch.numBanks) (Nat.mod_lt k hpos)
+
+/-! ### Verified Single-Pass `O(lanes × words)` AMD Runtime Evaluator & Soundness Equivalence -/
+
+private theorem amdNumBanks_pos (arch : AmdGpuArch) : arch.numBanks > 0 := by
+  cases arch <;> decide
+
+/-- Active `(bank, wordAddr)` pairs for phase `p` of an AMD 64-lane wavefront LDS access. -/
+def amdPhaseEntries (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat)
+    (p : Fin (w.numPhases arch)) : List (Fin arch.numBanks × Nat) :=
+  (List.finRange (w.lanesPerPhase arch)).flatMap fun k =>
+    let l := w.phaseLane arch p k
+    if laneActive64 mask l then
+      (List.finRange w.wordsPerLane).map fun j =>
+        let wa := amdWordAddr (addr l) j.val
+        (⟨wa % arch.numBanks, Nat.mod_lt _ (amdNumBanks_pos arch)⟩, wa)
+    else []
+
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` verified masked & direction-aware runtime
+    evaluator for AMD CDNA3/CDNA4 LDS bank conflicts. -/
 def fastMaskedAmdLdsStats (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
-    (mask : Nat) (addr : Fin 64 → Nat) : Bool × Nat × Nat := Id.run do
-  let nBanks := arch.numBanks
-  let nPhases := w.numPhases arch
-  let lpp := w.lanesPerPhase arch
-  let wpl := w.wordsPerLane
-  let mut maxWay : Nat := 1
-  let mut excess : Nat := 0
-  for p in [0:nPhases] do
-    let mut phaseMax : Nat := 1
-    let laneBase := p * lpp
+    (mask : Nat) (addr : Fin 64 → Nat) : Bool × Nat × Nat :=
+  let (mw, ex) :=
+    (List.finRange (w.numPhases arch)).foldl (fun (accMw, accEx) p =>
+      let entries := amdPhaseEntries arch w mask addr p
+      let pm :=
+        match kind with
+        | .load  => phaseLoadMaxWay arch.numBanks entries
+        | .store => phaseStoreMaxWay arch.numBanks (entries.map Prod.fst)
+      (max accMw pm, accEx + (pm - 1))) (1, 0)
+  (mw == 1, mw, ex)
+
+private theorem amdPhaseEntries_mem (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) (e : Fin arch.numBanks × Nat) :
+    e ∈ amdPhaseEntries arch w mask addr p ↔
+      ∃ (k : Fin (w.lanesPerPhase arch)) (j : Fin w.wordsPerLane),
+        laneActive64 mask (w.phaseLane arch p k) = true ∧
+        e.1.val = amdBankOf arch (addr (w.phaseLane arch p k)) j.val ∧
+        e.2 = amdWordAddr (addr (w.phaseLane arch p k)) j.val := by
+  unfold amdPhaseEntries
+  simp only [List.mem_flatMap, List.mem_finRange, true_and]
+  constructor
+  · rintro ⟨k, hk⟩
+    by_cases ha : laneActive64 mask (w.phaseLane arch p k) = true
+    · simp only [ha, ite_true, List.mem_map, List.mem_finRange, true_and] at hk
+      rcases hk with ⟨j, rfl⟩
+      exact ⟨k, j, ha, rfl, rfl⟩
+    · simp [ha] at hk
+  · rintro ⟨k, j, ha, hb, hw⟩
+    refine ⟨k, ?_⟩
+    simp only [ha, ite_true, List.mem_map, List.mem_finRange, true_and]
+    refine ⟨j, ?_⟩
+    apply Prod.ext
+    · apply Fin.ext; exact hb.symm
+    · exact hw.symm
+
+private def amdActivePairs (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (p : Fin (w.numPhases arch)) : List (Fin (w.lanesPerPhase arch) × Fin w.wordsPerLane) :=
+  ((List.finRange (w.lanesPerPhase arch)).filter (fun k => laneActive64 mask (w.phaseLane arch p k))).flatMap
+    fun k => (List.finRange w.wordsPerLane).map (fun j => (k, j))
+
+private theorem amdActivePairs_nodup (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (p : Fin (w.numPhases arch)) : (amdActivePairs arch w mask p).Nodup :=
+  nodup_flatMap_pairs _ _ ((List.nodup_finRange _).filter _) (List.nodup_finRange _)
+
+private theorem amdActivePairs_mem (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (p : Fin (w.numPhases arch)) (kj : Fin (w.lanesPerPhase arch) × Fin w.wordsPerLane) :
+    kj ∈ amdActivePairs arch w mask p ↔ laneActive64 mask (w.phaseLane arch p kj.1) = true := by
+  unfold amdActivePairs
+  simp only [List.mem_flatMap, List.mem_filter, List.mem_finRange, true_and, List.mem_map]
+  constructor
+  · rintro ⟨k, ha, j, heq⟩
+    cases heq; exact ha
+  · intro ha
+    exact ⟨kj.1, ha, kj.2, rfl⟩
+
+private theorem amdPhaseBanks_eq_map (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) :
+    (amdPhaseEntries arch w mask addr p).map Prod.fst =
+      (amdActivePairs arch w mask p).map (fun kj =>
+        (⟨amdBankOf arch (addr (w.phaseLane arch p kj.1)) kj.2.val,
+          Nat.mod_lt _ (amdNumBanks_pos arch)⟩ : Fin arch.numBanks)) := by
+  unfold amdPhaseEntries amdActivePairs
+  rw [List.map_flatMap, List.map_flatMap]
+  have haux : ∀ (xs : List (Fin (w.lanesPerPhase arch))),
+      (xs.flatMap fun k =>
+        (if laneActive64 mask (w.phaseLane arch p k) = true then
+          (List.finRange w.wordsPerLane).map fun j =>
+            ((⟨amdWordAddr (addr (w.phaseLane arch p k)) j.val % arch.numBanks,
+              Nat.mod_lt _ (amdNumBanks_pos arch)⟩ : Fin arch.numBanks),
+             amdWordAddr (addr (w.phaseLane arch p k)) j.val)
+        else []).map Prod.fst) =
+      ((xs.filter fun k => laneActive64 mask (w.phaseLane arch p k)).flatMap fun k =>
+        ((List.finRange w.wordsPerLane).map fun j => (k, j)).map fun kj =>
+          (⟨amdBankOf arch (addr (w.phaseLane arch p kj.1)) kj.2.val,
+           Nat.mod_lt _ (amdNumBanks_pos arch)⟩ : Fin arch.numBanks)) := by
+    intro xs
+    induction xs with
+    | nil => rfl
+    | cons k tl ih =>
+        rw [List.flatMap_cons, List.filter_cons]
+        by_cases ha : laneActive64 mask (w.phaseLane arch p k) = true
+        · simp only [ha, ite_true, List.flatMap_cons]
+          rw [ih]
+          congr 1
+          rw [List.map_map, List.map_map]
+          rfl
+        · simp only [ha, Bool.false_eq_true, ite_false, List.map_nil, List.nil_append]
+          exact ih
+  exact haux (List.finRange (w.lanesPerPhase arch))
+
+/-- **End-to-End Fast-Checker Refinement Theorem (AMD CDNA3/CDNA4 LDS):**
+    The `O(lanes × words)` runtime evaluator `fastMaskedAmdLdsStats` returns `isConflictFree = true`
+    if and only if the formal specification `MaskedAmdLdsConflictFree` holds. -/
+theorem fastMaskedAmdLdsStats_bcf_iff (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) :
+    (fastMaskedAmdLdsStats arch kind w mask addr).1 = true ↔
+      MaskedAmdLdsConflictFree arch kind w mask addr := by
+  unfold fastMaskedAmdLdsStats
+  dsimp only
+  rw [beq_iff_eq]
+  let f : Fin (w.numPhases arch) → Nat := fun p =>
+    let entries := amdPhaseEntries arch w mask addr p
     match kind with
-    | .load =>
-        let mut buckets : Array (List Nat) := Array.replicate nBanks []
-        for k in [0:lpp] do
-          let lane := laneBase + k
-          if h : lane < 64 then
-            let l : Fin 64 := ⟨lane, h⟩
-            if laneActive64 mask l then
-              let a := addr l
-              for j in [0:wpl] do
-                let wa := (a + 4 * j) / 4
-                let bk := wa % nBanks
-                let cur := buckets[bk]!
-                let cur' := insertUniqueAmd wa cur
-                buckets := buckets.set! bk cur'
-                let len := cur'.length
-                if len > phaseMax then
-                  phaseMax := len
-    | .store =>
-        let mut counts : Array Nat := Array.replicate nBanks 0
-        for k in [0:lpp] do
-          let lane := laneBase + k
-          if h : lane < 64 then
-            let l : Fin 64 := ⟨lane, h⟩
-            if laneActive64 mask l then
-              let a := addr l
-              for j in [0:wpl] do
-                let bk := ((a + 4 * j) / 4) % nBanks
-                let c := counts[bk]! + 1
-                counts := counts.set! bk c
-                if c > phaseMax then
-                  phaseMax := c
-    if phaseMax > maxWay then
-      maxWay := phaseMax
-    excess := excess + (phaseMax - 1)
-  return (maxWay == 1, maxWay, excess)
+    | .load  => phaseLoadMaxWay arch.numBanks entries
+    | .store => phaseStoreMaxWay arch.numBanks (entries.map Prod.fst)
+  have hfge : ∀ p ∈ List.finRange (w.numPhases arch), f p ≥ 1 := by
+    intro p _
+    cases kind
+    · exact phaseLoadMaxWay_ge_one arch.numBanks _
+    · exact phaseStoreMaxWay_ge_one arch.numBanks _
+  have hfold := foldl_max_ge_one f (List.finRange (w.numPhases arch)) 1 0 (Nat.le_refl 1) hfge
+  change ((List.finRange (w.numPhases arch)).foldl (fun (m, e) p => (max m (f p), e + (f p - 1))) (1, 0)).1 = 1 ↔ _
+  rw [hfold.2]
+  simp only [true_and, List.mem_finRange, forall_const]
+  unfold MaskedAmdLdsConflictFree MaskedAmdPhaseConflictFree
+  constructor
+  · intro h p k1 k2 j1 j2 ha1 ha2 hbank
+    have hp1 := h p
+    cases kind
+    · dsimp only [f] at hp1
+      rw [phaseLoadMaxWay_eq_one_iff] at hp1
+      have he1 : (⟨amdBankOf arch (addr (w.phaseLane arch p k1)) j1.val,
+                   Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
+                  amdWordAddr (addr (w.phaseLane arch p k1)) j1.val) ∈
+                  amdPhaseEntries arch w mask addr p :=
+        (amdPhaseEntries_mem arch w mask addr p _).mpr ⟨k1, j1, ha1, rfl, rfl⟩
+      have he2 : (⟨amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val,
+                   Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
+                  amdWordAddr (addr (w.phaseLane arch p k2)) j2.val) ∈
+                  amdPhaseEntries arch w mask addr p :=
+        (amdPhaseEntries_mem arch w mask addr p _).mpr ⟨k2, j2, ha2, rfl, rfl⟩
+      exact hp1 _ he1 _ he2 (Fin.ext hbank)
+    · dsimp only [f] at hp1
+      rw [phaseStoreMaxWay_eq_one_iff, amdPhaseBanks_eq_map,
+          nodup_map_of_inj (amdActivePairs_nodup arch w mask p)] at hp1
+      have h1 : (k1, j1) ∈ amdActivePairs arch w mask p := (amdActivePairs_mem arch w mask p _).mpr ha1
+      have h2 : (k2, j2) ∈ amdActivePairs arch w mask p := (amdActivePairs_mem arch w mask p _).mpr ha2
+      have heq := hp1 (k1, j1) h1 (k2, j2) h2 (Fin.ext hbank)
+      cases heq
+      exact ⟨rfl, rfl⟩
+  · intro h p
+    cases kind
+    · dsimp only [f]
+      rw [phaseLoadMaxWay_eq_one_iff]
+      intro e1 he1 e2 he2 hbk
+      rcases (amdPhaseEntries_mem arch w mask addr p e1).mp he1 with ⟨k1, j1, ha1, hb1, hw1⟩
+      rcases (amdPhaseEntries_mem arch w mask addr p e2).mp he2 with ⟨k2, j2, ha2, hb2, hw2⟩
+      rw [hw1, hw2]
+      exact h p k1 k2 j1 j2 ha1 ha2 (by rw [← hb1, ← hb2, hbk])
+    · dsimp only [f]
+      rw [phaseStoreMaxWay_eq_one_iff, amdPhaseBanks_eq_map,
+          nodup_map_of_inj (amdActivePairs_nodup arch w mask p)]
+      intro kj1 h1 kj2 h2 hbk
+      have ha1 := (amdActivePairs_mem arch w mask p kj1).mp h1
+      have ha2 := (amdActivePairs_mem arch w mask p kj2).mp h2
+      have hbVal : amdBankOf arch (addr (w.phaseLane arch p kj1.1)) kj1.2.val =
+                   amdBankOf arch (addr (w.phaseLane arch p kj2.1)) kj2.2.val := congrArg Fin.val hbk
+      rcases h p kj1.1 kj2.1 kj1.2 kj2.2 ha1 ha2 hbVal with ⟨hk, hj⟩
+      exact Prod.ext hk hj
 
 end TileCert.Hardware

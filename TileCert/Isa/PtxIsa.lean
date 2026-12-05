@@ -221,6 +221,16 @@ theorem checkPtxSiteBcf_eq_true_iff (kind : AccessKind) (w : AccessWidth) (mask 
       MaskedBankConflictFree kind w mask (ptxSiteAddrFn va off) :=
   checkMaskedBankConflictFree_eq_true_iff kind w mask (ptxSiteAddrFn va off)
 
+/-- **Fast-Checker Equivalence for PTX Sites:**
+    The `O(lanes × words)` runtime `fastMaskedBankStats` used by `auditPtxKernel` agrees
+    bit-for-bit with `checkPtxSiteBcf` (and thus with `MaskedBankConflictFree`). -/
+theorem checkPtxSiteBcf_eq_fastStats (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (va : LaneVec32) (off : Int) :
+    checkPtxSiteBcf kind w mask va off =
+      (fastMaskedBankStats kind w mask (ptxSiteAddrFn va off)).1 := by
+  apply Bool.eq_iff_iff.mpr
+  rw [checkPtxSiteBcf_eq_true_iff, fastMaskedBankStats_bcf_iff]
+
 /-- **Single-Lane Election Theorem (`elect.sync`):**
     Any shared-memory load or store predicated on a register produced by `elect.sync`
     executes on at most one elected lane (`lane 0`, mask `1 = 1 <<< 0`) and is therefore
@@ -843,13 +853,13 @@ inductive SymPtxExpr where
   | bfi (f a pos len : SymPtxExpr)
   deriving Repr, BEq, Inhabited
 
-private def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) : Nat :=
+def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) : Nat :=
   let m32 := 0x100000000
   match e with
   | .const v => v % m32
   | .var nm =>
-      if nm == "l" then lane
-      else if nm == "k" then kVal
+      if nm == "l" then lane % m32
+      else if nm == "k" then kVal % m32
       else 0
   | .bin op a b =>
       let av := UInt32.ofNat (a.eval lane kVal)
@@ -863,7 +873,7 @@ private def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) : Nat :=
       let p := pos.eval lane kVal &&& 31
       let l := len.eval lane kVal &&& 31
       let mask := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
-      (av >>> p) &&& mask
+      ((av >>> p) &&& mask) % m32
   | .bfi f a pos len =>
       let fv := f.eval lane kVal
       let av := a.eval lane kVal
@@ -871,9 +881,26 @@ private def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) : Nat :=
       let l := len.eval lane kVal &&& 31
       let m := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
       let insMask := (m <<< p) &&& 0xFFFFFFFF
-      ((av &&& (0xFFFFFFFF ^^^ insMask)) ||| (((fv &&& m) <<< p) &&& insMask)) &&& 0xFFFFFFFF
+      (((av &&& (0xFFFFFFFF ^^^ insMask)) ||| (((fv &&& m) <<< p) &&& insMask)) &&& 0xFFFFFFFF) % m32
 
-private def SymPtxExpr.onlyLK : SymPtxExpr → Bool
+theorem SymPtxExpr.eval_lt (e : SymPtxExpr) (lane kVal : Nat) :
+    e.eval lane kVal < 2 ^ 32 := by
+  cases e with
+  | const v => exact Nat.mod_lt _ (by decide)
+  | var nm =>
+      unfold SymPtxExpr.eval
+      by_cases h1 : nm == "l"
+      · simp only [h1, ite_true]; exact Nat.mod_lt _ (by decide)
+      · simp only [h1, Bool.false_eq_true, ite_false]
+        by_cases h2 : nm == "k"
+        · simp only [h2, ite_true]; exact Nat.mod_lt _ (by decide)
+        · simp only [h2, Bool.false_eq_true, ite_false]; decide
+  | bin op a b => exact UInt32.toNat_lt _
+  | lop3 a b c imm => exact UInt32.toNat_lt _
+  | bfe a pos len => exact Nat.mod_lt _ (by decide)
+  | bfi f a pos len => exact Nat.mod_lt _ (by decide)
+
+def SymPtxExpr.onlyLK : SymPtxExpr → Bool
   | .const _ => true
   | .var nm => nm == "l" || nm == "k"
   | .bin _ a b => a.onlyLK && b.onlyLK
@@ -881,7 +908,7 @@ private def SymPtxExpr.onlyLK : SymPtxExpr → Bool
   | .bfe a p l => a.onlyLK && p.onlyLK && l.onlyLK
   | .bfi f a p l => f.onlyLK && a.onlyLK && p.onlyLK && l.onlyLK
 
-private def SymPtxExpr.hasK : SymPtxExpr → Bool
+def SymPtxExpr.hasK : SymPtxExpr → Bool
   | .const _ => false
   | .var nm => nm == "k"
   | .bin _ a b => a.hasK || b.hasK
@@ -889,7 +916,51 @@ private def SymPtxExpr.hasK : SymPtxExpr → Bool
   | .bfe a p l => a.hasK || p.hasK || l.hasK
   | .bfi f a p l => f.hasK || a.hasK || p.hasK || l.hasK
 
-private def simplifyBin (op : PtxBinOp) (a b : SymPtxExpr) : SymPtxExpr :=
+def SymPtxExpr.hasL : SymPtxExpr → Bool
+  | .const _ => false
+  | .var nm => nm == "l"
+  | .bin _ a b => a.hasL || b.hasL
+  | .lop3 a b c _ => a.hasL || b.hasL || c.hasL
+  | .bfe a p l => a.hasL || p.hasL || l.hasL
+  | .bfi f a p l => f.hasL || a.hasL || p.hasL || l.hasL
+
+/-- Detect a lane-uniform expression whose value is guaranteed to be a multiple of 128 bytes
+    (e.g., `stage_idx << 14`, `tile_id * 1024`, `128`-aligned runtime base pointers).
+    By `maskedBankConflictFree_add_const_mul_128`, adding such a term never affects bank conflicts. -/
+def SymPtxExpr.isUniformAligned128 : SymPtxExpr → Bool
+  | .const c => c % 128 == 0
+  | .var _ => false
+  | .bin .shl x (.const s) => (!x.hasL) && (!x.hasK) && (s &&& 31) ≥ 7
+  | .bin .mul x (.const c) => (!x.hasL) && (!x.hasK) && c % 128 == 0
+  | .bin .mul (.const c) x => (!x.hasL) && (!x.hasK) && c % 128 == 0
+  | .bin .add x y => x.isUniformAligned128 && y.isUniformAligned128
+  | .bin .sub x y => x.isUniformAligned128 && y.isUniformAligned128
+  | _ => false
+
+/-- Strip lane-uniform 128B-aligned additive base terms (sound by `maskedBankConflictFree_add_const_mul_128`). -/
+def SymPtxExpr.stripAligned128 : SymPtxExpr → SymPtxExpr
+  | .bin .add a b =>
+      let a' := a.stripAligned128
+      let b' := b.stripAligned128
+      if a'.isUniformAligned128 && !a'.onlyLK then b'
+      else if b'.isUniformAligned128 && !b'.onlyLK then a'
+      else .bin .add a' b'
+  | e => e
+
+/-- Detect pure affine dependence on loop IV `k` (`base(l) + k * stride`, returning `some stride`). -/
+def SymPtxExpr.affineKStride? : SymPtxExpr → Option Nat
+  | .var nm => if nm == "k" then some 1 else none
+  | .bin .mul (.var nm) (.const s) => if nm == "k" then some (s % 0x100000000) else none
+  | .bin .mul (.const s) (.var nm) => if nm == "k" then some (s % 0x100000000) else none
+  | .bin .add a b =>
+      if !a.hasK then b.affineKStride?
+      else if !b.hasK then a.affineKStride?
+      else match a.affineKStride?, b.affineKStride? with
+           | some sa, some sb => some ((sa + sb) % 0x100000000)
+           | _, _ => none
+  | _ => none
+
+def simplifyBin (op : PtxBinOp) (a b : SymPtxExpr) : SymPtxExpr :=
   match a, b with
   | .const va, .const vb => .const (evalPtxBinOp op (UInt32.ofNat va) (UInt32.ofNat vb)).toNat
   | _, _ =>
@@ -910,6 +981,33 @@ private def simplifyBin (op : PtxBinOp) (a b : SymPtxExpr) : SymPtxExpr :=
       | .band, _, .const 0 => .const 0
       | .band, .const 0, _ => .const 0
       | _, _, _ => .bin op a b
+
+private theorem u32_ofNat_toNat_eq (n : Nat) (h : n < 2 ^ 32) :
+    (UInt32.ofNat n).toNat = n := by
+  rw [UInt32.toNat_ofNat']
+  exact Nat.mod_eq_of_lt h
+
+private theorem u32_ofNat_mod (n : Nat) :
+    UInt32.ofNat (n % 0x100000000) = UInt32.ofNat n := by
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  simp [UInt32.toNat_ofNat']
+
+/-- **Soundness of the PTX Algebraic Simplifier (`simplifyBin_sound`):**
+    Every constant-folding and identity rewrite in `simplifyBin` preserves exact 32-bit
+    `UInt32` evaluation semantics for all lanes `lane` and loop iterations `kVal`. -/
+theorem simplifyBin_sound (op : PtxBinOp) (a b : SymPtxExpr) (lane kVal : Nat) :
+    (simplifyBin op a b).eval lane kVal = (SymPtxExpr.bin op a b).eval lane kVal := by
+  have ha : (UInt32.ofNat (a.eval lane kVal)).toNat = a.eval lane kVal :=
+    u32_ofNat_toNat_eq _ (a.eval_lt lane kVal)
+  have hb : (UInt32.ofNat (b.eval lane kVal)).toNat = b.eval lane kVal :=
+    u32_ofNat_toNat_eq _ (b.eval_lt lane kVal)
+  unfold simplifyBin
+  split
+  · simp only [SymPtxExpr.eval, u32_ofNat_mod]
+    exact Nat.mod_eq_of_lt (UInt32.toNat_lt _)
+  · split
+    all_goals simp [SymPtxExpr.eval, evalPtxBinOp, ha, hb]
 
 private def ptxBinOpOf? (bop : String) : Option PtxBinOp :=
   match bop with
@@ -1264,6 +1362,9 @@ structure PtxSiteResult where
   activeLanes      : Nat
   inLoop           : Bool
   hasLoopIv        : Bool
+  universalLoopIv  : Bool := false
+  affineKStride?   : Option Nat := none
+  sampleAddrs      : Array Nat := #[]
   deriving Repr
 
 structure PtxKernelResult where
@@ -1451,18 +1552,26 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     let activeMask := computePtxActiveMask k pcI
     let activeLanes := popcount32 activeMask
     let inLp := if pcI < cfg.loopPcs.size then cfg.loopPcs[pcI]! else false
-    for expr in paths do
+    for expr0 in paths do
+      let expr := expr0.stripAligned128
       if !expr.onlyLK then continue
       sitesSliced := sitesSliced + 1
       if activeLanes < 32 then maskedSites := maskedSites + 1
       let hasK := expr.hasK
-      let ivIters := if hasK then 32 else 1
+      let affStride? := if hasK then expr.affineKStride? else none
+      let ivIters :=
+        if !hasK then 1
+        else match affStride? with
+          | some st => if st % 4 == 0 then 32 else 128
+          | none    => 128
+      let univK := (!hasK) || affStride?.isSome
       let mut worstWay := 1
       for kv in [0:ivIters] do
         let addrFn : Fin 32 → Nat := fun l => expr.eval l.val kv
         let (_, mw, _) := fastMaskedBankStats kind w activeMask addrFn
         if mw > worstWay then worstWay := mw
       let bcf := worstWay ≤ 1
+      let addrs0 : Array Nat := (Array.range 32).map (fun l => expr.eval l 0)
       if bcf then sitesBcf := sitesBcf + 1
       else
         sitesConf := sitesConf + 1
@@ -1471,7 +1580,9 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
         pc := pcI, opcode := op, accessBytes := ab, isStore := isSt,
         maxWay := worstWay, bankConflictFree := bcf,
         activeMask := activeMask, activeLanes := activeLanes,
-        inLoop := inLp, hasLoopIv := hasK
+        inLoop := inLp, hasLoopIv := hasK,
+        universalLoopIv := univK, affineKStride? := affStride?,
+        sampleAddrs := addrs0
       }
       break
 
@@ -1552,5 +1663,73 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
 def auditPtxResultsToJson (ks : Array PtxKernelResult) : String :=
   "{\"verifier\":\"tilecert-lean\",\"isa\":\"ptx\",\"kernels\":[" ++
     String.intercalate "," (ks.toList.map ptxKernelResultToJson) ++ "]}"
+
+/-! ### 8. Proof-Carrying Standalone Lean 4 Certificate Emitter (`--emit-cert`) -/
+
+private def sanitizeIdent (s : String) : String :=
+  let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
+  let base := String.ofList (cs.take 48)
+  if base.isEmpty then "kernel" else base
+
+private def accessWidthLeanCtor : AccessWidth → String
+  | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32" | .b64 => ".b64"
+  | .b128 => ".b128" | .b256 => ".b256"
+  | .ldmatrix_x1 => ".ldmatrix_x1" | .ldmatrix_x2 => ".ldmatrix_x2" | .ldmatrix_x4 => ".ldmatrix_x4"
+
+/-- Emit a standalone, independently kernel-checkable Lean 4 certificate file proving
+    `MaskedBankConflictFree` (and `∀ k : Nat` via periodicity for affine loop-IV sites)
+    for every bank-conflict-free SMEM site across the audited PTX kernels. -/
+def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : String := Id.run do
+  let mut lines : Array String := #[
+    "import TileCert.Hardware.BankModel",
+    "",
+    "/-!",
+    "  Auto-generated TileCert Proof-Carrying NVPTX Audit Certificate",
+    "  Independently kernel-checkable via `lake env lean <this_file.lean>`.",
+    "  Zero `sorry`, zero `native_decide`, standard Lean axioms only.",
+    "-/",
+    "",
+    "open TileCert.Hardware",
+    "set_option maxRecDepth 8192",
+    "",
+    "namespace TileCert.Cert.Ptx",
+    ""
+  ]
+  let mut emitted := 0
+  let mut kIdx := 0
+  for k in ks do
+    let kTag := sanitizeIdent k.name
+    for s in k.sites do
+      if emitted ≥ maxCertSites then break
+      if !s.bankConflictFree || s.sampleAddrs.size != 32 then continue
+      let kindCtor := if s.isStore then ".store" else ".load"
+      let wCtor := accessWidthLeanCtor (accessWidthFromBytes s.accessBytes)
+      let arrStr := String.intercalate ", " (s.sampleAddrs.toList.map toString)
+      let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_bcf"
+      if !s.hasLoopIv then
+        lines := lines.push s!"/-- Verified NVPTX `{s.opcode}` at pc={s.pc} (active_lanes={s.activeLanes}). -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]!) :="
+        lines := lines.push s!"  (fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
+        lines := lines.push ""
+        emitted := emitted + 1
+      else if let some st := s.affineKStride? then
+        if st % 4 == 0 then
+          lines := lines.push s!"/-- Universally verified (`∀ k : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (affine stride={st}B). -/"
+          lines := lines.push s!"theorem {thmName}_forall_k :"
+          lines := lines.push s!"    ∀ k : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]! + k * {st}) :="
+          lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check32 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide) (by decide)"
+          lines := lines.push ""
+          emitted := emitted + 1
+        else
+          lines := lines.push s!"/-- Universally verified (`∀ k : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (affine stride={st}B). -/"
+          lines := lines.push s!"theorem {thmName}_forall_k :"
+          lines := lines.push s!"    ∀ k : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]! + k * {st}) :="
+          lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check128 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide)"
+          lines := lines.push ""
+          emitted := emitted + 1
+    kIdx := kIdx + 1
+  lines := lines.push "end TileCert.Cert.Ptx"
+  return String.intercalate "\n" lines.toList ++ "\n"
 
 end TileCert.Isa

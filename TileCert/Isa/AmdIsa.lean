@@ -355,6 +355,16 @@ theorem checkAmdSiteBcf_eq_true_iff (arch : AmdGpuArch) (kind : AccessKind) (w :
       MaskedAmdLdsConflictFree arch kind w st.execMask (amdSiteAddrFn va off) :=
   checkMaskedAmdLdsConflictFree_eq_true_iff arch kind w st.execMask (amdSiteAddrFn va off)
 
+/-- **Fast-Checker Equivalence for AMDGPU Sites:**
+    The `O(lanes × words)` runtime `fastMaskedAmdLdsStats` used by `auditAmdKernelLines` agrees
+    bit-for-bit with `checkAmdSiteBcf` (and thus with `MaskedAmdLdsConflictFree`). -/
+theorem checkAmdSiteBcf_eq_fastStats (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (st : AmdWaveState) (va : LaneVec64) (off : Nat) :
+    checkAmdSiteBcf arch kind w st va off =
+      (fastMaskedAmdLdsStats arch kind w st.execMask (amdSiteAddrFn va off)).1 := by
+  apply Bool.eq_iff_iff.mpr
+  rw [checkAmdSiteBcf_eq_true_iff, fastMaskedAmdLdsStats_bcf_iff]
+
 /-- **Monotonicity of `s_and_saveexec_b64`:**
     Executing `s_and_saveexec_b64` never activates a previously inactive lane. -/
 theorem saveExecAnd_exec_subset (st : AmdWaveState) (saveDst predSrc : String) (l : Fin 64) :
@@ -779,6 +789,7 @@ structure AmdSiteResult where
   activeMask       : Nat
   activeLanes      : Nat
   inLoop           : Bool
+  sampleAddrs      : Array Nat := #[]
   deriving Repr
 
 structure AmdGlobalSiteResult where
@@ -1089,12 +1100,15 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
                 if inLp then sitesHotConf := sitesHotConf + 1
                 let kindLbl := if kind == .store then "store" else "load"
                 errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w})"
+              let sampleArr : Array Nat :=
+                if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000) else #[]
               sites := sites.push {
                 pc := pc, opcode := opcode, width := w, isStore := (kind == .store),
                 accessBytes := w.bytesPerAccess, offset := off,
                 maxWay := mw, excessWavefronts := ex,
                 bankConflictFree := bcf, aligned := alOk,
-                activeMask := execMask, activeLanes := activeLanes, inLoop := inLp
+                activeMask := execMask, activeLanes := activeLanes, inLoop := inLp,
+                sampleAddrs := sampleArr
               }
         if kind == .load then
           if let some rng := dstInv? then
@@ -1432,5 +1446,59 @@ def amdKernelResultToJson (k : AmdKernelResult) : String :=
 def auditAmdResultsToJson (ks : Array AmdKernelResult) : String :=
   "{\"verifier\":\"tilecert-lean\",\"isa\":\"amdgpu\",\"kernels\":[" ++
     String.intercalate "," (ks.toList.map amdKernelResultToJson) ++ "]}"
+
+/-! ### 7. Proof-Carrying Standalone Lean 4 Certificate Emitter (`--emit-cert`) -/
+
+private def sanitizeAmdIdent (s : String) : String :=
+  let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
+  let base := String.ofList (cs.take 48)
+  if base.isEmpty then "kernel" else base
+
+private def amdArchLeanCtor : AmdGpuArch → String
+  | .cdna3 => ".cdna3" | .cdna4 => ".cdna4"
+
+private def amdWidthLeanCtor : AmdLdsWidth → String
+  | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32"
+  | .b64 => ".b64" | .b96 => ".b96" | .b128 => ".b128"
+
+/-- Emit a standalone, independently kernel-checkable Lean 4 certificate file proving
+    `MaskedAmdLdsConflictFree` for every bank-conflict-free LDS site across the audited kernels. -/
+def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : String := Id.run do
+  let mut lines : Array String := #[
+    "import TileCert.Hardware.AmdLdsModel",
+    "",
+    "/-!",
+    "  Auto-generated TileCert Proof-Carrying AMDGPU Audit Certificate",
+    "  Independently kernel-checkable via `lake env lean <this_file.lean>`.",
+    "  Zero `sorry`, zero `native_decide`, standard Lean axioms only.",
+    "-/",
+    "",
+    "open TileCert.Hardware",
+    "set_option maxRecDepth 8192",
+    "",
+    "namespace TileCert.Cert.AmdGpu",
+    ""
+  ]
+  let mut emitted := 0
+  let mut kIdx := 0
+  for k in ks do
+    let kTag := sanitizeAmdIdent k.name
+    let archCtor := amdArchLeanCtor k.arch
+    for s in k.sites do
+      if emitted ≥ maxCertSites then break
+      if !s.bankConflictFree || s.sampleAddrs.size != 64 then continue
+      let kindCtor := if s.isStore then ".store" else ".load"
+      let wCtor := amdWidthLeanCtor s.width
+      let arrStr := String.intercalate ", " (s.sampleAddrs.toList.map toString)
+      let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_off{s.offset}_bcf"
+      lines := lines.push s!"/-- Verified AMDGPU `{s.opcode}` at pc={s.pc} (offset={s.offset}, active_lanes={s.activeLanes}). -/"
+      lines := lines.push s!"theorem {thmName} :"
+      lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]!) :="
+      lines := lines.push s!"  (fastMaskedAmdLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
+      lines := lines.push ""
+      emitted := emitted + 1
+    kIdx := kIdx + 1
+  lines := lines.push "end TileCert.Cert.AmdGpu"
+  return String.intercalate "\n" lines.toList ++ "\n"
 
 end TileCert.Isa

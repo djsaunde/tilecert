@@ -9,8 +9,9 @@ TileCert mechanizes CuTe layout algebra, GF(2) linear layouts, and NVIDIA/AMD me
   - `CoalesceModel` & `BoundsModel`: 32-byte NVIDIA global sectors, swizzle bounds preservation, 32-bit overflow freedom, and natural vector alignment traps (8B/16B/32B).
   - `DescriptorModel`, `TmemModel` & `BlockScaledModel`: SM80–SM120 architecture/SMEM limits, Hopper SM90 `wgmma`/TMA descriptors, Blackwell SM100 `tcgen05` TMEM packing (`.packed` vs. `.sparse16b`), `dp16x64b`/`dp16x32bx2`/`dp16x128b`/`dp16x256b`/`dp32x32b`, `tcgen05.cp` scale-factor copies, 128-row 4-warp ownership, `cta_group::2`, and CUTLASS `Sm1xxBlockScaledConfig` (NVFP4/MXFP4/MXFP8 `32×4×4` 512B SF layouts).
   - `ConsistencyModel` & `OptimizerModel`: 2D injectivity, producer-consumer address equality, step-update soundness, and verified layout auto-rewriting (`Swizzle<B,M,S>` and row-stride padding synthesis with kernel-checked Lean 4 equivalence proofs).
-- **Verified Lean 4 ISA auditors (zero Python in the TCB)** ([TileCert/Isa/PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [TileCert/Isa/AmdIsa.lean](TileCert/Isa/AmdIsa.lean)):
-  - Native compiled `tilecert-lean audit-ptx` and `tilecert-lean audit-amdgpu` implement the typed NVPTX & AMDGPU ASTs, exact 32/64-lane `UInt32` + predicate/`EXEC` operational semantics, CFG loop detectors, symbolic PTX address slicer, `tcgen05` TMEM verifier, and bank-conflict checkers directly in Lean 4, backed by mechanized whole-program soundness theorems (`checkAllPtxSitesBcf_eq_true_iff`, `checkAllSlicedSitesBcf_eq_true_iff`, `electSync_site_bcf`, `singleLane_exec_site_bcf`, `checkTmemInstrBounds_iff`).
+- **Verified Lean 4 ISA auditors & proof-carrying certificates (zero Python in the TCB)** ([TileCert/Isa/PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [TileCert/Isa/AmdIsa.lean](TileCert/Isa/AmdIsa.lean)):
+  - Native compiled `tilecert-lean audit-ptx` and `tilecert-lean audit-amdgpu` implement the typed NVPTX & AMDGPU ASTs, exact 32/64-lane `UInt32` + predicate/`EXEC` operational semantics, CFG loop detectors, verified algebraic simplifier (`simplifyBin_sound`), 128B-aligned base lifting (`maskedBankConflictFree_add_const_mul_128`), universal `∀ k : Nat` loop-IV periodicity (`maskedBankConflictFree_affine_forall_k_32` / `_128`), `tcgen05` TMEM verifier, and `Vector`-backed runtime bank checkers proved equivalent to the formal specs (`fastMaskedBankStats_bcf_iff`, `fastMaskedAmdLdsStats_bcf_iff`).
+  - Passing `--emit-cert Out.lean` emits standalone, independently kernel-checkable Lean 4 certificates (`lake env lean Out.lean`) proving `MaskedBankConflictFree` / `MaskedAmdLdsConflictFree` for every clean site with zero `sorry` and zero `native_decide`.
   - Python ([tilecert/cli.py](tilecert/cli.py)) is strictly an optional thin wrapper for external tool invocation (`cuobjdump`, `llvm-objdump`, `nvcc`), SARIF formatting, and dynamic CTA simulation (`PtxCtaExecutor`); it is **not** load-bearing for verification.
 
 ## Quickstart
@@ -19,9 +20,10 @@ TileCert mechanizes CuTe layout algebra, GF(2) linear layouts, and NVIDIA/AMD me
 LEAN_NUM_THREADS=2 lake build
 uv pip install --python .venv/bin/python --no-deps -e .
 
-# Run native compiled Lean 4 ISA auditors directly (zero Python)
-.lake/build/bin/tilecert-lean audit-ptx kernel.ptx --arch sm_100a --json
-.lake/build/bin/tilecert-lean audit-amdgpu kernel.s --arch gfx950 --json
+# Run native compiled Lean 4 ISA auditors directly (zero Python) + emit kernel-checkable certificates
+.lake/build/bin/tilecert-lean audit-ptx kernel.ptx --arch sm_100a --emit-cert PtxCert.lean --json
+.lake/build/bin/tilecert-lean audit-amdgpu kernel.s --arch gfx950 --emit-cert AmdCert.lean --json
+lake env lean PtxCert.lean && lake env lean AmdCert.lean
 
 # Or via the unified CLI wrapper (supports .ptx/.so/.cubin/.s/.hsaco + SARIF 2.1.0)
 .venv/bin/tilecert check kernel.ptx --sarif report.sarif
@@ -44,11 +46,12 @@ CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build
 ## Validation
 
 - **H100 `ncu` concordance:** 19/19 exact match (0 FP, 0 FN) against NVIDIA Nsight Compute `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` and global 32B `t_sectors` ([h100_ncu_concordance.json](tests/gpu_validation/h100_ncu_concordance.json)).
+- **AMD CDNA3/CDNA4 `rocprofv3` concordance harness:** 19-kernel MI300X (`gfx942`) / MI350X (`gfx950`) silicon concordance suite ready to run ([amd_rocprof_concordance.py](tests/gpu_validation/amd_rocprof_concordance.py)).
 - **Real-world corpus verification (zero-Python Lean 4 binaries):**
   - **AMDGPU (`tilecert-lean audit-amdgpu`):** 56 real ROCm 7.2.4 `.s` files (`HipKittens` + `ROCm/aiter`, 2,652 kernels, 34,228 LDS sites) audited natively in **16.1s** (0/56 mismatches vs. independent reference; 11× faster than cross-verified Python).
-  - **NVPTX (`tilecert-lean audit-ptx`):** 54 real CUDA 12.9 `.ptx` files (`CUTLASS 70–94`, `FlashMLA`, `DeepGEMM`, `ThunderKittens`, 237 kernels, 13,542 SMEM sites) audited natively in **8.8s** (19.4× faster than Python).
+  - **NVPTX (`tilecert-lean audit-ptx`):** 54 real CUDA 12.9 `.ptx` files (`CUTLASS 70–94`, `FlashMLA`, `DeepGEMM`, `ThunderKittens`, 237 kernels, 13,682 SMEM sites) audited natively in **12.0s** (14.2× faster than Python, with 128B-aligned base lifting and universal `∀ k : Nat` periodicity).
 - **Differential oracles:** 27,600+ randomized/structured checks matching `NVlabs/CuTe` (`pycute`), C++20 CUTLASS `Sm1xxBlockScaledConfig`, and independent Python NVIDIA/AMD hardware models.
-- **Zero-trust-gap proofs:** 315+ Lean 4 theorems verified with `#print axioms` strictly within `{propext, Classical.choice, Quot.sound}` (zero `sorry`, `admit`, custom `axiom`, or `native_decide`).
+- **Zero-trust-gap proofs:** 330+ Lean 4 theorems verified with `#print axioms` strictly within `{propext, Classical.choice, Quot.sound}` (zero `sorry`, `admit`, custom `axiom`, or `native_decide`).
 - **Upstream bug reports:** see [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Tests

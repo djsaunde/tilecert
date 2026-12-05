@@ -858,52 +858,591 @@ theorem maskedBankConflictFree_single_lane (kind : AccessKind) (w : AccessWidth)
   · rfl
   · exact ⟨rfl, rfl⟩
 
-/-- Single-pass `O(lanesPerPhase * wordsPerLane)` masked & direction-aware runtime evaluator
-    for NVIDIA 32-bank shared memory, returning `(isConflictFree, maxWay, totalExcessWavefronts)`. -/
+/-! ### Shift-Invariance & Universal Loop-IV Periodicity Theorems -/
+
+/-- Shifting every lane's byte address by any multiple of `128B` (`32 banks × 4B`) preserves
+    bank-conflict-freedom identically for both loads and stores under any active-lane mask. -/
+theorem maskedBankConflictFree_add_const_mul_128 (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) (c : Nat) :
+    MaskedBankConflictFree kind w mask (fun l => addr l + 128 * c) ↔
+      MaskedBankConflictFree kind w mask addr := by
+  have hbankEq : ∀ a j, bankOf (a + 128 * c) j = bankOf a j := by
+    intro a j
+    unfold bankOf wordAddr numBanks bankWidthBytes
+    omega
+  have hwordEq : ∀ a1 a2 j1 j2,
+      wordAddr (a1 + 128 * c) j1 = wordAddr (a2 + 128 * c) j2 ↔
+        wordAddr a1 j1 = wordAddr a2 j2 := by
+    intro a1 a2 j1 j2
+    unfold wordAddr bankWidthBytes
+    omega
+  cases kind
+  · constructor
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      have hb' : bankOf (addr (w.phaseLane p k1) + 128 * c) j1.val =
+                 bankOf (addr (w.phaseLane p k2) + 128 * c) j2.val := by
+        rw [hbankEq, hbankEq]; exact hb
+      exact (hwordEq _ _ _ _).mp (h p k1 k2 j1 j2 ha1 ha2 hb')
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      rw [hbankEq, hbankEq] at hb
+      exact (hwordEq _ _ _ _).mpr (h p k1 k2 j1 j2 ha1 ha2 hb)
+  · constructor
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      have hb' : bankOf (addr (w.phaseLane p k1) + 128 * c) j1.val =
+                 bankOf (addr (w.phaseLane p k2) + 128 * c) j2.val := by
+        rw [hbankEq, hbankEq]; exact hb
+      exact h p k1 k2 j1 j2 ha1 ha2 hb'
+    · intro h p k1 k2 j1 j2 ha1 ha2 hb
+      rw [hbankEq, hbankEq] at hb
+      exact h p k1 k2 j1 j2 ha1 ha2 hb
+
+/-- **Universal Loop-IV Periodicity Theorem (General Stride):**
+    Checking an affine loop address `base(l) + k * stride` for `k < 128` proves
+    `MaskedBankConflictFree` for **ALL `k : Nat`** (unbounded loop iterations). -/
+theorem maskedBankConflictFree_affine_forall_k_128 (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (base : Fin 32 → Nat) (stride : Nat)
+    (h128 : ∀ k < 128, MaskedBankConflictFree kind w mask (fun l => base l + k * stride)) :
+    ∀ k : Nat, MaskedBankConflictFree kind w mask (fun l => base l + k * stride) := by
+  intro k
+  have hk : k = k % 128 + 128 * (k / 128) := by omega
+  have hfun : (fun l => base l + k * stride) =
+      (fun l => (base l + (k % 128) * stride) + 128 * ((k / 128) * stride)) := by
+    funext l
+    calc base l + k * stride
+        = base l + (k % 128 + 128 * (k / 128)) * stride := by rw [← hk]
+      _ = base l + ((k % 128) * stride + 128 * ((k / 128) * stride)) := by
+            rw [Nat.add_mul, Nat.mul_assoc]
+      _ = (base l + (k % 128) * stride) + 128 * ((k / 128) * stride) := by
+            rw [Nat.add_assoc]
+  rw [hfun, maskedBankConflictFree_add_const_mul_128]
+  exact h128 (k % 128) (Nat.mod_lt k (by decide))
+
+/-- **Universal Loop-IV Periodicity Theorem (4B-Aligned Stride):**
+    Whenever `stride % 4 = 0`, checking `k < 32` proves `MaskedBankConflictFree` for **ALL `k : Nat`**. -/
+theorem maskedBankConflictFree_affine_forall_k_32 (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (base : Fin 32 → Nat) (stride : Nat)
+    (halign : stride % 4 = 0)
+    (h32 : ∀ k < 32, MaskedBankConflictFree kind w mask (fun l => base l + k * stride)) :
+    ∀ k : Nat, MaskedBankConflictFree kind w mask (fun l => base l + k * stride) := by
+  intro k
+  have hst : stride = 4 * (stride / 4) := by omega
+  have hk : k = k % 32 + 32 * (k / 32) := by omega
+  have hfun : (fun l => base l + k * stride) =
+      (fun l => (base l + (k % 32) * stride) + 128 * ((k / 32) * (stride / 4))) := by
+    funext l
+    have hmul : (32 * (k / 32)) * stride = 128 * ((k / 32) * (stride / 4)) := by
+      have h1 : (32 * (k / 32)) * stride = (32 * (k / 32)) * (4 * (stride / 4)) := by rw [← hst]
+      rw [h1]
+      calc (32 * (k / 32)) * (4 * (stride / 4))
+          = 32 * ((k / 32) * (4 * (stride / 4))) := by rw [Nat.mul_assoc]
+        _ = 32 * (4 * ((k / 32) * (stride / 4))) := by rw [Nat.mul_left_comm (k / 32) 4 (stride / 4)]
+        _ = (32 * 4) * ((k / 32) * (stride / 4)) := by rw [← Nat.mul_assoc]
+        _ = 128 * ((k / 32) * (stride / 4)) := rfl
+    calc base l + k * stride
+        = base l + (k % 32 + 32 * (k / 32)) * stride := by rw [← hk]
+      _ = base l + ((k % 32) * stride + (32 * (k / 32)) * stride) := by rw [Nat.add_mul]
+      _ = (base l + (k % 32) * stride) + (32 * (k / 32)) * stride := by rw [Nat.add_assoc]
+      _ = (base l + (k % 32) * stride) + 128 * ((k / 32) * (stride / 4)) := by rw [hmul]
+  rw [hfun, maskedBankConflictFree_add_const_mul_128]
+  exact h32 (k % 32) (Nat.mod_lt k (by decide))
+
+/-! ### Verified Single-Pass `O(lanes × words)` Runtime Evaluator & Soundness Equivalence -/
+
+/-- Single-pass load step: inserts `(bk, wa)` into `buckets[bk]` if absent and updates `phaseMax`. -/
+@[inline] def phaseLoadStep {nBanks : Nat} (st : Vector (List Nat) nBanks × Nat)
+    (e : Fin nBanks × Nat) : Vector (List Nat) nBanks × Nat :=
+  let (buckets, pm) := st
+  let cur := buckets[e.1.val]
+  if cur.contains e.2 then (buckets, pm)
+  else
+    let cur' := e.2 :: cur
+    (buckets.set e.1.val cur' e.1.isLt, max pm cur'.length)
+
+/-- Single-pass load phase max-way via `Vector` fold (`O(entries.length)`). -/
+def phaseLoadMaxWay (nBanks : Nat) (entries : List (Fin nBanks × Nat)) : Nat :=
+  (entries.foldl phaseLoadStep (Vector.replicate nBanks [], 1)).2
+
+/-- Single-pass store step: increments hit counter `counts[bk]` and updates `phaseMax`. -/
+@[inline] def phaseStoreStep {nBanks : Nat} (st : Vector Nat nBanks × Nat)
+    (bk : Fin nBanks) : Vector Nat nBanks × Nat :=
+  let (counts, pm) := st
+  let c := counts[bk.val] + 1
+  (counts.set bk.val c bk.isLt, max pm c)
+
+/-- Single-pass store phase max-way via `Vector` fold (`O(banks.length)`). -/
+def phaseStoreMaxWay (nBanks : Nat) (banks : List (Fin nBanks)) : Nat :=
+  (banks.foldl phaseStoreStep (Vector.replicate nBanks 0, 1)).2
+
+private theorem phaseLoadFold_inv {nBanks : Nat} :
+    ∀ (rest seen : List (Fin nBanks × Nat)) (buckets : Vector (List Nat) nBanks) (pm : Nat),
+      pm ≥ 1 →
+      (∀ bk : Fin nBanks, ∀ wa, wa ∈ buckets[bk.val] ↔ (bk, wa) ∈ seen) →
+      (pm = 1 ↔ ∀ e1 ∈ seen, ∀ e2 ∈ seen, e1.1 = e2.1 → e1.2 = e2.2) →
+      let res := rest.foldl phaseLoadStep (buckets, pm)
+      res.2 ≥ 1 ∧
+      (res.2 = 1 ↔ ∀ e1 ∈ (rest ++ seen), ∀ e2 ∈ (rest ++ seen), e1.1 = e2.1 → e1.2 = e2.2) := by
+  intro rest
+  induction rest with
+  | nil =>
+      intro seen buckets pm hge _ hiff
+      exact ⟨hge, hiff⟩
+  | cons e tl ih =>
+      intro seen buckets pm hge hmem hiff
+      dsimp only [List.foldl, phaseLoadStep]
+      by_cases hc : (buckets[e.1.val]).contains e.2 = true
+      · simp only [hc, ite_true]
+        have heIn : e ∈ seen := by
+          have hm : e.2 ∈ buckets[e.1.val] := List.contains_iff_mem.mp hc
+          exact (hmem e.1 e.2).mp hm
+        have hrec := ih seen buckets pm hge hmem hiff
+        refine ⟨hrec.1, ?_⟩
+        rw [hrec.2]
+        constructor
+        · intro hall e1 he1 e2 he2 hbk
+          have he1' : e1 ∈ tl ++ seen := by
+            rcases List.mem_cons.mp he1 with rfl | h1
+            · exact List.mem_append_right _ heIn
+            · exact h1
+          have he2' : e2 ∈ tl ++ seen := by
+            rcases List.mem_cons.mp he2 with rfl | h2
+            · exact List.mem_append_right _ heIn
+            · exact h2
+          exact hall e1 he1' e2 he2' hbk
+        · intro hall e1 he1 e2 he2 hbk
+          exact hall e1 (List.mem_cons_of_mem _ he1) e2 (List.mem_cons_of_mem _ he2) hbk
+      · simp only [hc, Bool.false_eq_true, ite_false]
+        have heNotIn : e ∉ seen := by
+          intro hin
+          have hm : e.2 ∈ buckets[e.1.val] := (hmem e.1 e.2).mpr hin
+          exact hc (List.contains_iff_mem.mpr hm)
+        let cur := buckets[e.1.val]
+        let buckets' := buckets.set e.1.val (e.2 :: cur) e.1.isLt
+        let pm' := max pm (e.2 :: cur).length
+        have hge' : pm' ≥ 1 := Nat.le_trans hge (Nat.le_max_left _ _)
+        have hmem' : ∀ bk : Fin nBanks, ∀ wa, wa ∈ buckets'[bk.val] ↔ (bk, wa) ∈ e :: seen := by
+          intro bk wa
+          by_cases hbk : bk = e.1
+          · rw [hbk]
+            change wa ∈ (buckets.set e.1.val (e.2 :: cur) e.1.isLt)[e.1.val] ↔ (e.1, wa) ∈ e :: seen
+            rw [Vector.getElem_set_self]
+            constructor
+            · intro hwa
+              rcases List.mem_cons.mp hwa with rfl | hcur
+              · exact List.mem_cons_self
+              · exact List.mem_cons_of_mem _ ((hmem e.1 wa).mp hcur)
+            · intro hwa
+              rcases List.mem_cons.mp hwa with heq | hs
+              · have hweq : wa = e.2 := congrArg Prod.snd heq
+                rw [hweq]; exact List.mem_cons_self
+              · exact List.mem_cons_of_mem _ ((hmem e.1 wa).mpr hs)
+          · have hne : e.1.val ≠ bk.val := fun hv => hbk (Fin.ext hv.symm)
+            change wa ∈ (buckets.set e.1.val (e.2 :: cur) e.1.isLt)[bk.val] ↔ (bk, wa) ∈ e :: seen
+            rw [Vector.getElem_set_ne e.1.isLt bk.isLt hne]
+            rw [hmem bk wa]
+            constructor
+            · exact List.mem_cons_of_mem _
+            · intro hwa
+              rcases List.mem_cons.mp hwa with heq | hs
+              · exfalso; exact hbk (congrArg Prod.fst heq)
+              · exact hs
+        have hiff' : pm' = 1 ↔ ∀ e1 ∈ e :: seen, ∀ e2 ∈ e :: seen, e1.1 = e2.1 → e1.2 = e2.2 := by
+          constructor
+          · intro hpm1
+            have hpm : pm = 1 := by omega
+            have hlen : (e.2 :: cur).length ≤ 1 := by omega
+            have hcurNil : cur = [] := by
+              cases hcur : cur with
+              | nil => rfl
+              | cons _ _ => simp [hcur] at hlen
+            have hnoBk : ∀ x ∈ seen, x.1 ≠ e.1 := by
+              intro x hx hxe
+              have hm : x.2 ∈ buckets[e.1.val] := by
+                have := (hmem x.1 x.2).mpr hx
+                rw [hxe] at this; exact this
+              change x.2 ∈ cur at hm
+              rw [hcurNil] at hm; simp at hm
+            have hallOld := hiff.mp hpm
+            intro e1 he1 e2 he2 hbk
+            rcases List.mem_cons.mp he1 with rfl | h1 <;>
+            rcases List.mem_cons.mp he2 with rfl | h2
+            · rfl
+            · exfalso; exact hnoBk e2 h2 hbk.symm
+            · exfalso; exact hnoBk e1 h1 hbk
+            · exact hallOld e1 h1 e2 h2 hbk
+          · intro hall
+            have hallOld : ∀ e1 ∈ seen, ∀ e2 ∈ seen, e1.1 = e2.1 → e1.2 = e2.2 := fun e1 h1 e2 h2 =>
+              hall e1 (List.mem_cons_of_mem _ h1) e2 (List.mem_cons_of_mem _ h2)
+            have hpm : pm = 1 := hiff.mpr hallOld
+            have hcurNil : cur = [] := by
+              cases hcur : cur with
+              | nil => rfl
+              | cons w0 ws =>
+                  exfalso
+                  have hw0Mem : w0 ∈ buckets[e.1.val] := by
+                    change w0 ∈ cur; rw [hcur]; exact List.mem_cons_self
+                  have hw0Seen : (e.1, w0) ∈ seen := (hmem e.1 w0).mp hw0Mem
+                  have hweq : e.2 = w0 :=
+                    hall e List.mem_cons_self (e.1, w0) (List.mem_cons_of_mem _ hw0Seen) rfl
+                  have : e = (e.1, w0) := Prod.ext rfl hweq
+                  rw [← this] at hw0Seen
+                  exact heNotIn hw0Seen
+            show max pm (e.2 :: cur).length = 1
+            rw [hpm, hcurNil]
+            rfl
+        have hrec := ih (e :: seen) buckets' pm' hge' hmem' hiff'
+        refine ⟨hrec.1, ?_⟩
+        rw [hrec.2]
+        constructor
+        · intro hall e1 he1 e2 he2 hbk
+          have lift : ∀ x, x ∈ (e :: tl) ++ seen → x ∈ tl ++ e :: seen := by
+            intro x hx
+            rcases List.mem_cons.mp hx with rfl | hx'
+            · exact List.mem_append_right _ List.mem_cons_self
+            · rcases List.mem_append.mp hx' with htl | hs
+              · exact List.mem_append_left _ htl
+              · exact List.mem_append_right _ (List.mem_cons_of_mem _ hs)
+          exact hall e1 (lift e1 he1) e2 (lift e2 he2) hbk
+        · intro hall e1 he1 e2 he2 hbk
+          have drop : ∀ x, x ∈ tl ++ e :: seen → x ∈ (e :: tl) ++ seen := by
+            intro x hx
+            rcases List.mem_append.mp hx with htl | hcs
+            · exact List.mem_cons_of_mem _ (List.mem_append_left _ htl)
+            · rcases List.mem_cons.mp hcs with rfl | hs
+              · exact List.mem_cons_self
+              · exact List.mem_cons_of_mem _ (List.mem_append_right _ hs)
+          exact hall e1 (drop e1 he1) e2 (drop e2 he2) hbk
+
+/-- Exact soundness & completeness of `phaseLoadMaxWay`: `maxWay = 1` iff every two active
+    accesses hitting the same bank address the exact same 32-bit word (broadcast). -/
+theorem phaseLoadMaxWay_eq_one_iff (nBanks : Nat) (entries : List (Fin nBanks × Nat)) :
+    phaseLoadMaxWay nBanks entries = 1 ↔
+      ∀ e1 ∈ entries, ∀ e2 ∈ entries, e1.1 = e2.1 → e1.2 = e2.2 := by
+  have h := phaseLoadFold_inv entries [] (Vector.replicate nBanks []) 1 (Nat.le_refl 1)
+    (fun bk wa => by rw [Vector.getElem_replicate]; simp)
+    (by simp)
+  simpa [phaseLoadMaxWay] using h.2
+
+theorem phaseLoadMaxWay_ge_one (nBanks : Nat) (entries : List (Fin nBanks × Nat)) :
+    phaseLoadMaxWay nBanks entries ≥ 1 :=
+  (phaseLoadFold_inv entries [] (Vector.replicate nBanks []) 1 (Nat.le_refl 1)
+    (fun bk wa => by rw [Vector.getElem_replicate]; simp)
+    (by simp)).1
+
+private theorem phaseStoreFold_inv {nBanks : Nat} :
+    ∀ (rest seen : List (Fin nBanks)) (counts : Vector Nat nBanks) (pm : Nat),
+      pm ≥ 1 →
+      (∀ bk : Fin nBanks, counts[bk.val] = 0 ↔ bk ∉ seen) →
+      (pm = 1 ↔ seen.Nodup) →
+      let res := rest.foldl phaseStoreStep (counts, pm)
+      res.2 ≥ 1 ∧ (res.2 = 1 ↔ (rest.reverse ++ seen).Nodup) := by
+  intro rest
+  induction rest with
+  | nil =>
+      intro seen counts pm hge _ hiff
+      exact ⟨hge, by simpa using hiff⟩
+  | cons bk tl ih =>
+      intro seen counts pm hge hzero hiff
+      dsimp only [List.foldl, phaseStoreStep]
+      let c := counts[bk.val] + 1
+      let counts' := counts.set bk.val c bk.isLt
+      let pm' := max pm c
+      have hge' : pm' ≥ 1 := Nat.le_trans hge (Nat.le_max_left _ _)
+      have hzero' : ∀ b : Fin nBanks, counts'[b.val] = 0 ↔ b ∉ bk :: seen := by
+        intro b
+        by_cases hb : b = bk
+        · subst hb
+          change (counts.set b.val (counts[b.val] + 1) b.isLt)[b.val] = 0 ↔ b ∉ b :: seen
+          rw [Vector.getElem_set_self]
+          simp
+        · have hne : bk.val ≠ b.val := fun hv => hb (Fin.ext hv.symm)
+          change (counts.set bk.val c bk.isLt)[b.val] = 0 ↔ b ∉ bk :: seen
+          rw [Vector.getElem_set_ne bk.isLt b.isLt hne, hzero b]
+          simp [hb]
+      have hiff' : pm' = 1 ↔ (bk :: seen).Nodup := by
+        rw [List.nodup_cons]
+        constructor
+        · intro hpm1
+          have hpm : pm = 1 := by omega
+          have hc1 : counts[bk.val] = 0 := by omega
+          exact ⟨(hzero bk).mp hc1, hiff.mp hpm⟩
+        · rintro ⟨hnot, hnd⟩
+          have hpm : pm = 1 := hiff.mpr hnd
+          have hc0 : counts[bk.val] = 0 := (hzero bk).mpr hnot
+          show max pm (counts[bk.val] + 1) = 1
+          rw [hpm, hc0]
+          rfl
+      have hrec := ih (bk :: seen) counts' pm' hge' hzero' hiff'
+      refine ⟨hrec.1, ?_⟩
+      simpa [List.reverse_cons, List.append_assoc] using hrec.2
+
+/-- Exact soundness & completeness of `phaseStoreMaxWay`: `maxWay = 1` iff all active
+    `(lane, word)` store accesses target pairwise distinct banks (no write broadcast). -/
+theorem phaseStoreMaxWay_eq_one_iff (nBanks : Nat) (banks : List (Fin nBanks)) :
+    phaseStoreMaxWay nBanks banks = 1 ↔ banks.Nodup := by
+  have h := phaseStoreFold_inv banks [] (Vector.replicate nBanks 0) 1 (Nat.le_refl 1)
+    (fun bk => by rw [Vector.getElem_replicate]; simp)
+    (by simp)
+  have hrev : banks.reverse.Nodup ↔ banks.Nodup := List.Perm.nodup_iff (List.reverse_perm banks)
+  simpa [phaseStoreMaxWay, hrev] using h.2
+
+theorem phaseStoreMaxWay_ge_one (nBanks : Nat) (banks : List (Fin nBanks)) :
+    phaseStoreMaxWay nBanks banks ≥ 1 :=
+  (phaseStoreFold_inv banks [] (Vector.replicate nBanks 0) 1 (Nat.le_refl 1)
+    (fun bk => by rw [Vector.getElem_replicate]; simp)
+    (by simp)).1
+
+/-- Active `(bank, wordAddr)` pairs for phase `p` of an NVIDIA warp access. -/
+def warpPhaseEntries (w : AccessWidth) (mask : Nat) (addr : Fin 32 → Nat)
+    (p : Fin w.numPhases) : List (Fin 32 × Nat) :=
+  (List.finRange w.lanesPerPhase).flatMap fun k =>
+    let l := w.phaseLane p k
+    if laneActive32 mask l then
+      (List.finRange w.wordsPerLane).map fun j =>
+        let wa := wordAddr (addr l) j.val
+        (⟨wa % 32, Nat.mod_lt _ (by decide)⟩, wa)
+    else []
+
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` verified masked & direction-aware runtime
+    evaluator for NVIDIA 32-bank shared memory, returning `(isConflictFree, maxWay, totalExcess)`. -/
 def fastMaskedBankStats (kind : AccessKind) (w : AccessWidth) (mask : Nat)
-    (addr : Fin 32 → Nat) : Bool × Nat × Nat := Id.run do
-  let nPhases := w.numPhases
-  let lpp := w.lanesPerPhase
-  let wpl := w.wordsPerLane
-  let mut maxWay : Nat := 1
-  let mut excess : Nat := 0
-  for p in [0:nPhases] do
-    if hp : p < nPhases then
-      let mut phaseMax : Nat := 1
-      match kind with
-      | .load =>
-          let mut buckets : Array (List Nat) := Array.replicate 32 []
-          for k in [0:lpp] do
-            if hk : k < lpp then
-              let l := w.phaseLane ⟨p, hp⟩ ⟨k, hk⟩
-              if laneActive32 mask l then
-                let a := addr l
-                for j in [0:wpl] do
-                  let wa := wordAddr a j
-                  let bk := wa % 32
-                  let cur := buckets[bk]!
-                  if !cur.contains wa then
-                    let cur' := wa :: cur
-                    buckets := buckets.set! bk cur'
-                    let len := cur'.length
-                    if len > phaseMax then
-                      phaseMax := len
-      | .store =>
-          let mut counts : Array Nat := Array.replicate 32 0
-          for k in [0:lpp] do
-            if hk : k < lpp then
-              let l := w.phaseLane ⟨p, hp⟩ ⟨k, hk⟩
-              if laneActive32 mask l then
-                let a := addr l
-                for j in [0:wpl] do
-                  let bk := bankOf a j
-                  let c := counts[bk]! + 1
-                  counts := counts.set! bk c
-                  if c > phaseMax then
-                    phaseMax := c
-      if phaseMax > maxWay then
-        maxWay := phaseMax
-      excess := excess + (phaseMax - 1)
-  return (maxWay == 1, maxWay, excess)
+    (addr : Fin 32 → Nat) : Bool × Nat × Nat :=
+  let (mw, ex) :=
+    (List.finRange w.numPhases).foldl (fun (accMw, accEx) p =>
+      let entries := warpPhaseEntries w mask addr p
+      let pm :=
+        match kind with
+        | .load  => phaseLoadMaxWay 32 entries
+        | .store => phaseStoreMaxWay 32 (entries.map Prod.fst)
+      (max accMw pm, accEx + (pm - 1))) (1, 0)
+  (mw == 1, mw, ex)
+
+theorem nodup_map_of_inj {α β : Type} {f : α → β} {xs : List α}
+    (hnd : xs.Nodup) :
+    (xs.map f).Nodup ↔ ∀ a1 ∈ xs, ∀ a2 ∈ xs, f a1 = f a2 → a1 = a2 := by
+  induction xs with
+  | nil => simp
+  | cons x tl ih =>
+      rw [List.nodup_cons] at hnd
+      simp only [List.map_cons, List.nodup_cons, List.mem_map, ih hnd.2]
+      constructor
+      · rintro ⟨hnot, hall⟩ a1 ha1 a2 ha2 hfeq
+        rcases List.mem_cons.mp ha1 with rfl | h1 <;>
+        rcases List.mem_cons.mp ha2 with rfl | h2
+        · rfl
+        · exfalso; exact hnot ⟨a2, h2, hfeq.symm⟩
+        · exfalso; exact hnot ⟨a1, h1, hfeq⟩
+        · exact hall a1 h1 a2 h2 hfeq
+      · intro hall
+        refine ⟨?_, fun a1 h1 a2 h2 hfeq => hall a1 (List.mem_cons_of_mem _ h1) a2 (List.mem_cons_of_mem _ h2) hfeq⟩
+        rintro ⟨a, ha, hfa⟩
+        have hax : a = x := hall a (List.mem_cons_of_mem _ ha) x List.mem_cons_self hfa
+        subst hax
+        exact hnd.1 ha
+
+theorem foldl_max_ge_one {α : Type} (f : α → Nat) (xs : List α)
+    (initMw initEx : Nat) (hinit : initMw ≥ 1) (hf : ∀ x ∈ xs, f x ≥ 1) :
+    let res := xs.foldl (fun (m, e) x => (max m (f x), e + (f x - 1))) (initMw, initEx)
+    res.1 ≥ 1 ∧ (res.1 = 1 ↔ initMw = 1 ∧ ∀ x ∈ xs, f x = 1) := by
+  induction xs generalizing initMw initEx with
+  | nil => exact ⟨hinit, by simp⟩
+  | cons x tl ih =>
+      dsimp only [List.foldl]
+      have hfx : f x ≥ 1 := hf x List.mem_cons_self
+      have hge' : max initMw (f x) ≥ 1 := Nat.le_trans hinit (Nat.le_max_left _ _)
+      have hrec := ih (max initMw (f x)) (initEx + (f x - 1)) hge'
+        (fun y hy => hf y (List.mem_cons_of_mem _ hy))
+      refine ⟨hrec.1, ?_⟩
+      rw [hrec.2]
+      constructor
+      · rintro ⟨hmax1, hall⟩
+        refine ⟨by omega, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with rfl | htl
+        · omega
+        · exact hall y htl
+      · rintro ⟨hi1, hall⟩
+        have hfx1 : f x = 1 := hall x List.mem_cons_self
+        exact ⟨by omega, fun y hy => hall y (List.mem_cons_of_mem _ hy)⟩
+
+private theorem warpPhaseEntries_mem (w : AccessWidth) (mask : Nat) (addr : Fin 32 → Nat)
+    (p : Fin w.numPhases) (e : Fin 32 × Nat) :
+    e ∈ warpPhaseEntries w mask addr p ↔
+      ∃ (k : Fin w.lanesPerPhase) (j : Fin w.wordsPerLane),
+        laneActive32 mask (w.phaseLane p k) = true ∧
+        e.1.val = bankOf (addr (w.phaseLane p k)) j.val ∧
+        e.2 = wordAddr (addr (w.phaseLane p k)) j.val := by
+  unfold warpPhaseEntries
+  simp only [List.mem_flatMap, List.mem_finRange, true_and]
+  constructor
+  · rintro ⟨k, hk⟩
+    by_cases ha : laneActive32 mask (w.phaseLane p k) = true
+    · simp only [ha, ite_true, List.mem_map, List.mem_finRange, true_and] at hk
+      rcases hk with ⟨j, rfl⟩
+      exact ⟨k, j, ha, rfl, rfl⟩
+    · simp [ha] at hk
+  · rintro ⟨k, j, ha, hb, hw⟩
+    refine ⟨k, ?_⟩
+    simp only [ha, ite_true, List.mem_map, List.mem_finRange, true_and]
+    refine ⟨j, ?_⟩
+    apply Prod.ext
+    · apply Fin.ext; exact hb.symm
+    · exact hw.symm
+
+private def warpActivePairs (w : AccessWidth) (mask : Nat) (p : Fin w.numPhases) :
+    List (Fin w.lanesPerPhase × Fin w.wordsPerLane) :=
+  ((List.finRange w.lanesPerPhase).filter (fun k => laneActive32 mask (w.phaseLane p k))).flatMap
+    fun k => (List.finRange w.wordsPerLane).map (fun j => (k, j))
+
+theorem nodup_flatMap_pairs {α β : Type} (xs : List α) (ys : List β)
+    (hx : xs.Nodup) (hy : ys.Nodup) :
+    (xs.flatMap fun a => ys.map fun b => (a, b)).Nodup := by
+  induction xs with
+  | nil => simp
+  | cons a tl ih =>
+      rw [List.nodup_cons] at hx
+      rw [List.flatMap_cons, List.nodup_append]
+      refine ⟨(nodup_map_of_inj hy).mpr (fun b1 _ b2 _ h => by cases h; rfl), ih hx.2, ?_⟩
+      intro p hp1 q hq2 hpq
+      subst hpq
+      simp only [List.mem_map] at hp1
+      simp only [List.mem_flatMap, List.mem_map] at hq2
+      rcases hp1 with ⟨_, _, rfl⟩
+      rcases hq2 with ⟨a', ha', _, _, heq⟩
+      cases heq
+      exact hx.1 ha'
+
+private theorem warpActivePairs_nodup (w : AccessWidth) (mask : Nat) (p : Fin w.numPhases) :
+    (warpActivePairs w mask p).Nodup :=
+  nodup_flatMap_pairs _ _ ((List.nodup_finRange _).filter _) (List.nodup_finRange _)
+
+private theorem warpActivePairs_mem (w : AccessWidth) (mask : Nat) (p : Fin w.numPhases)
+    (kj : Fin w.lanesPerPhase × Fin w.wordsPerLane) :
+    kj ∈ warpActivePairs w mask p ↔ laneActive32 mask (w.phaseLane p kj.1) = true := by
+  unfold warpActivePairs
+  simp only [List.mem_flatMap, List.mem_filter, List.mem_finRange, true_and, List.mem_map]
+  constructor
+  · rintro ⟨k, ha, j, heq⟩
+    cases heq; exact ha
+  · intro ha
+    exact ⟨kj.1, ha, kj.2, rfl⟩
+
+private theorem warpPhaseBanks_eq_map (w : AccessWidth) (mask : Nat) (addr : Fin 32 → Nat)
+    (p : Fin w.numPhases) :
+    (warpPhaseEntries w mask addr p).map Prod.fst =
+      (warpActivePairs w mask p).map (fun kj =>
+        (⟨bankOf (addr (w.phaseLane p kj.1)) kj.2.val, Nat.mod_lt _ (by decide)⟩ : Fin 32)) := by
+  unfold warpPhaseEntries warpActivePairs
+  rw [List.map_flatMap, List.map_flatMap]
+  have haux : ∀ (xs : List (Fin w.lanesPerPhase)),
+      (xs.flatMap fun k =>
+        (if laneActive32 mask (w.phaseLane p k) = true then
+          (List.finRange w.wordsPerLane).map fun j =>
+            ((⟨wordAddr (addr (w.phaseLane p k)) j.val % 32, Nat.mod_lt _ (by decide)⟩ : Fin 32),
+             wordAddr (addr (w.phaseLane p k)) j.val)
+        else []).map Prod.fst) =
+      ((xs.filter fun k => laneActive32 mask (w.phaseLane p k)).flatMap fun k =>
+        ((List.finRange w.wordsPerLane).map fun j => (k, j)).map fun kj =>
+          (⟨bankOf (addr (w.phaseLane p kj.1)) kj.2.val, Nat.mod_lt _ (by decide)⟩ : Fin 32)) := by
+    intro xs
+    induction xs with
+    | nil => rfl
+    | cons k tl ih =>
+        rw [List.flatMap_cons, List.filter_cons]
+        by_cases ha : laneActive32 mask (w.phaseLane p k) = true
+        · simp only [ha, ite_true, List.flatMap_cons]
+          rw [ih]
+          congr 1
+          rw [List.map_map, List.map_map]
+          rfl
+        · simp only [ha, Bool.false_eq_true, ite_false, List.map_nil, List.nil_append]
+          exact ih
+  exact haux (List.finRange w.lanesPerPhase)
+
+/-- **End-to-End Fast-Checker Refinement Theorem (NVIDIA SMEM):**
+    The `O(lanes × words)` runtime evaluator `fastMaskedBankStats` returns `isConflictFree = true`
+    if and only if the formal specification `MaskedBankConflictFree` holds.
+    Eliminates any trust gap between the fast executable checker and the formal specification. -/
+theorem fastMaskedBankStats_bcf_iff (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) :
+    (fastMaskedBankStats kind w mask addr).1 = true ↔
+      MaskedBankConflictFree kind w mask addr := by
+  unfold fastMaskedBankStats
+  dsimp only
+  rw [beq_iff_eq]
+  let f : Fin w.numPhases → Nat := fun p =>
+    let entries := warpPhaseEntries w mask addr p
+    match kind with
+    | .load  => phaseLoadMaxWay 32 entries
+    | .store => phaseStoreMaxWay 32 (entries.map Prod.fst)
+  have hfge : ∀ p ∈ List.finRange w.numPhases, f p ≥ 1 := by
+    intro p _
+    cases kind
+    · exact phaseLoadMaxWay_ge_one 32 _
+    · exact phaseStoreMaxWay_ge_one 32 _
+  have hfold := foldl_max_ge_one f (List.finRange w.numPhases) 1 0 (Nat.le_refl 1) hfge
+  change ((List.finRange w.numPhases).foldl (fun (m, e) p => (max m (f p), e + (f p - 1))) (1, 0)).1 = 1 ↔ _
+  rw [hfold.2]
+  simp only [true_and, List.mem_finRange, forall_const]
+  unfold MaskedBankConflictFree MaskedPhaseConflictFree
+  constructor
+  · intro h p k1 k2 j1 j2 ha1 ha2 hbank
+    have hp1 := h p
+    cases kind
+    · dsimp only [f] at hp1
+      rw [phaseLoadMaxWay_eq_one_iff] at hp1
+      have he1 : (⟨bankOf (addr (w.phaseLane p k1)) j1.val, Nat.mod_lt _ (by decide)⟩,
+                  wordAddr (addr (w.phaseLane p k1)) j1.val) ∈ warpPhaseEntries w mask addr p :=
+        (warpPhaseEntries_mem w mask addr p _).mpr ⟨k1, j1, ha1, rfl, rfl⟩
+      have he2 : (⟨bankOf (addr (w.phaseLane p k2)) j2.val, Nat.mod_lt _ (by decide)⟩,
+                  wordAddr (addr (w.phaseLane p k2)) j2.val) ∈ warpPhaseEntries w mask addr p :=
+        (warpPhaseEntries_mem w mask addr p _).mpr ⟨k2, j2, ha2, rfl, rfl⟩
+      exact hp1 _ he1 _ he2 (Fin.ext hbank)
+    · dsimp only [f] at hp1
+      rw [phaseStoreMaxWay_eq_one_iff, warpPhaseBanks_eq_map,
+          nodup_map_of_inj (warpActivePairs_nodup w mask p)] at hp1
+      have h1 : (k1, j1) ∈ warpActivePairs w mask p := (warpActivePairs_mem w mask p _).mpr ha1
+      have h2 : (k2, j2) ∈ warpActivePairs w mask p := (warpActivePairs_mem w mask p _).mpr ha2
+      have heq := hp1 (k1, j1) h1 (k2, j2) h2 (Fin.ext hbank)
+      cases heq
+      exact ⟨rfl, rfl⟩
+  · intro h p
+    cases kind
+    · dsimp only [f]
+      rw [phaseLoadMaxWay_eq_one_iff]
+      intro e1 he1 e2 he2 hbk
+      rcases (warpPhaseEntries_mem w mask addr p e1).mp he1 with ⟨k1, j1, ha1, hb1, hw1⟩
+      rcases (warpPhaseEntries_mem w mask addr p e2).mp he2 with ⟨k2, j2, ha2, hb2, hw2⟩
+      rw [hw1, hw2]
+      exact h p k1 k2 j1 j2 ha1 ha2 (by rw [← hb1, ← hb2, hbk])
+    · dsimp only [f]
+      rw [phaseStoreMaxWay_eq_one_iff, warpPhaseBanks_eq_map,
+          nodup_map_of_inj (warpActivePairs_nodup w mask p)]
+      intro kj1 h1 kj2 h2 hbk
+      have ha1 := (warpActivePairs_mem w mask p kj1).mp h1
+      have ha2 := (warpActivePairs_mem w mask p kj2).mp h2
+      have hbVal : bankOf (addr (w.phaseLane p kj1.1)) kj1.2.val =
+                   bankOf (addr (w.phaseLane p kj2.1)) kj2.2.val := congrArg Fin.val hbk
+      rcases h p kj1.1 kj2.1 kj1.2 kj2.2 ha1 ha2 hbVal with ⟨hk, hj⟩
+      exact Prod.ext hk hj
+
+/-- Executable universal `∀ k : Nat` certificate helper (4B-aligned stride, checks `k ∈ 0..31`). -/
+theorem maskedBankConflictFree_affine_forall_k_of_check32 (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (base : Fin 32 → Nat) (stride : Nat)
+    (halign : stride % 4 = 0)
+    (hchk : (List.range 32).all (fun k => (fastMaskedBankStats kind w mask (fun l => base l + k * stride)).1) = true) :
+    ∀ k : Nat, MaskedBankConflictFree kind w mask (fun l => base l + k * stride) := by
+  apply maskedBankConflictFree_affine_forall_k_32 kind w mask base stride halign
+  intro k hk
+  rw [List.all_eq_true] at hchk
+  exact (fastMaskedBankStats_bcf_iff kind w mask _).mp (hchk k (List.mem_range.mpr hk))
+
+/-- Executable universal `∀ k : Nat` certificate helper (general stride, checks `k ∈ 0..127`). -/
+theorem maskedBankConflictFree_affine_forall_k_of_check128 (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (base : Fin 32 → Nat) (stride : Nat)
+    (hchk : (List.range 128).all (fun k => (fastMaskedBankStats kind w mask (fun l => base l + k * stride)).1) = true) :
+    ∀ k : Nat, MaskedBankConflictFree kind w mask (fun l => base l + k * stride) := by
+  apply maskedBankConflictFree_affine_forall_k_128 kind w mask base stride
+  intro k hk
+  rw [List.all_eq_true] at hchk
+  exact (fastMaskedBankStats_bcf_iff kind w mask _).mp (hchk k (List.mem_range.mpr hk))
 
 end TileCert.Hardware

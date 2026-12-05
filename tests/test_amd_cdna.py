@@ -423,6 +423,18 @@ bad_hot_loop:
     assert by_name["bad_hot_loop"]["lds_site_reports"][0]["in_loop"] is True
     assert by_name["bad_hot_loop"]["lds_site_reports"][0]["max_way"] == 16
 
+    # Proof-carrying audit: emit standalone Lean 4 certificate and kernel-check with `lake env lean`!
+    cert_path = tmp_path / "AmdAuditCert.lean"
+    r_cert = subprocess.run(
+        [lean_cli, "audit-amdgpu", str(isa_file), "--emit-cert", str(cert_path)],
+        capture_output=True, text=True,
+    )
+    assert r_cert.returncode == 1 and cert_path.exists()
+    cert_txt = cert_path.read_text()
+    assert "MaskedAmdLdsConflictFree" in cert_txt and "sorry" not in cert_txt.replace("Zero `sorry`", "")
+    r_lean = subprocess.run(["lake", "env", "lean", str(cert_path)], cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r_lean.returncode == 0, f"Emitted AMD cert failed Lean kernel check:\n{r_lean.stdout}\n{r_lean.stderr}"
+
 
 
 

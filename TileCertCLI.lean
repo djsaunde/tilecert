@@ -203,8 +203,8 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
-  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--hot-only]"
-  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--hot-only]"
+  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--hot-only] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--hot-only] [--emit-cert Out.lean]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -830,6 +830,8 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let mut archOpt : Option AmdGpuArch := none
   let mut jsonMode := false
   let mut hotOnly := false
+  let mut certOut : Option String := none
+  let mut maxCertSites : Nat := 32
   let mut rest := args
   while !rest.isEmpty do
     match rest with
@@ -839,6 +841,11 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
+    | "--max-cert-sites" :: v :: tl =>
+        match v.toNat? with
+        | some n => maxCertSites := n; rest := tl
+        | none => IO.eprintln s!"ERROR: invalid --max-cert-sites '{v}'"; return 2
     | tok :: tl =>
         if tok.startsWith "-" then
           IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
@@ -850,6 +857,8 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
   let kernels := auditAmdAsmText text archOpt
+  if let some cp := certOut then
+    IO.FS.writeFile cp (emitAmdLeanCert kernels maxCertSites)
   if jsonMode then
     IO.println (auditAmdResultsToJson kernels)
   else
@@ -868,6 +877,8 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
+    if let some cp := certOut then
+      IO.println s!"EMITTED_CERT={cp}"
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
   return (if anyErr then 1 else 0)
 
@@ -877,6 +888,8 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let mut maxSites : Nat := 64
   let mut jsonMode := false
   let mut hotOnly := false
+  let mut certOut : Option String := none
+  let mut maxCertSites : Nat := 32
   let mut rest := args
   while !rest.isEmpty do
     match rest with
@@ -887,6 +900,11 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         | none => IO.eprintln s!"ERROR: invalid --max-sites '{v}'"; return 2
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
+    | "--max-cert-sites" :: v :: tl =>
+        match v.toNat? with
+        | some n => maxCertSites := n; rest := tl
+        | none => IO.eprintln s!"ERROR: invalid --max-cert-sites '{v}'"; return 2
     | tok :: tl =>
         if tok.startsWith "-" then
           IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
@@ -898,6 +916,8 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
   let kernels := auditPtxText text arch maxSites
+  if let some cp := certOut then
+    IO.FS.writeFile cp (emitPtxLeanCert kernels maxCertSites)
   if jsonMode then
     IO.println (auditPtxResultsToJson kernels)
   else
@@ -916,6 +936,8 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
+    if let some cp := certOut then
+      IO.println s!"EMITTED_CERT={cp}"
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
   return (if anyErr then 1 else 0)
 
