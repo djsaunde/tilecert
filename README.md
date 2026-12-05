@@ -17,12 +17,15 @@ TileCert mechanizes CuTe layout algebra and NVIDIA memory-hierarchy models direc
 LEAN_NUM_THREADS=2 lake build
 uv pip install --python .venv/bin/python --no-deps -e .
 
-# Verify CuTe layouts, 2D swizzles, TMA descriptors, or compiled PTX/binaries
-.venv/bin/tilecert check --arch sm90 --width b128 --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)"
-.venv/bin/tilecert check-2d --kind fi128 --rows 64 --cols 12
-.venv/bin/tilecert check-tma --arch sm100 --mode SW128_32B --base 1024
-.venv/bin/tilecert audit-ptx kernel.ptx --lean --sarif report.sarif
-.venv/bin/tilecert audit-binary build/libkernels.so --sarif report.sarif
+# Verify PTX/binaries, CUDA/headers, CuTe layouts, TMA descriptors, or 2D swizzles
+.venv/bin/tilecert check kernel.ptx --lean --sarif report.sarif
+.venv/bin/tilecert check build/libkernels.so --sarif report.sarif
+.venv/bin/tilecert check --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" --arch sm90 --width b128
+.venv/bin/tilecert check --tma SW128_32B --base 1024 --arch sm100
+.venv/bin/tilecert check --2d fi128 --rows 64 --cols 12
+
+# Export a verified C++20 CuTe header
+.venv/bin/tilecert export --name Sm90Sw128 --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" -o layout.hpp
 
 # Zero-config NVCC build interception
 CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build

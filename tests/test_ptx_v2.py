@@ -686,3 +686,21 @@ def test_issues_1_5_6_7_arch_store_b256_and_alignment_traps():
     rep_ma = PtxCtaExecutor(k_ma, block_dim=(1, 1, 1), smem_bytes=1024).run()
     assert rep_ma.has_alignment_trap
     assert any("16B-aligned" in t for t in rep_ma.alignment_traps)
+
+
+def test_unified_tilecert_check_cli(tmp_path):
+    """Unified `tilecert check` dispatches cleanly across --layout, --tma, --2d, --ptx-expr, and .ptx files."""
+    ptx_f = tmp_path / "k.ptx"
+    ptx_f.write_text(".version 8.7\n.target sm_100a\n.address_size 64\n.visible .entry ok_k(.param .u32 p0) { ret; }\n")
+
+    cmds = [
+        (["check", "--layout", "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)", "--arch", "sm90", "--width", "b128"], 0),
+        (["check", "--tma", "SW128_32B", "--base", "1024", "--arch", "sm100"], 0),
+        (["check", "--tma", "SW128_32B", "--base", "1024", "--arch", "sm120"], 1),
+        (["check", "--2d", "fi128", "--rows", "64", "--cols", "12"], 1),
+        (["check", "--ptx-expr", "(mul l 32)", "--width", "b256"], 0),
+        (["check", str(ptx_f)], 0),
+    ]
+    for args, exp_rc in cmds:
+        r = subprocess.run([sys.executable, "-m", "tilecert.cli"] + args, cwd=REPO_ROOT, text=True, capture_output=True)
+        assert r.returncode == exp_rc, f"args={args} rc={r.returncode} stdout={r.stdout} stderr={r.stderr}"

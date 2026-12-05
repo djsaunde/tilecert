@@ -575,31 +575,101 @@ def _cmd_check_ptx(argv: list[str]) -> int:
     return 1 if any_fail else 0
 
 
+def _first_positional(argv: List[str]) -> Optional[str]:
+    value_flags = {
+        "--arch", "--width", "--elem-bytes", "--access-mode", "--tma", "--eval-idx",
+        "--2d", "--kind", "--rows", "--cols", "--limit", "--vec", "--per-phase",
+        "--max-phase", "--swizzle", "--mode", "--base", "--ptx-expr", "--expr",
+        "--read-expr", "--iv-bound", "--layout", "--kernel", "--compiler", "--std",
+        "--block", "--smem", "-I", "--include", "-D", "--define", "--json", "--sarif",
+    }
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--":
+            return argv[i + 1] if i + 1 < len(argv) else None
+        if a in value_flags:
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        return a
+    return None
+
+
+def _replace_flag(argv: List[str], old: str, new: str) -> List[str]:
+    return [new if a == old else a for a in argv]
+
+
+def _cmd_unified_check(argv: List[str]) -> int:
+    """
+    Unified `tilecert check` entry point — dispatches automatically on flag or target type:
+      - `--layout "..."`         -> CuTe layout / swizzle / bank-conflict verification (Lean 4)
+      - `--tma <MODE>`           -> TMA swizzle & base alignment conformance (Lean 4)
+      - `--2d <KIND>`            -> 2D swizzle injectivity, bounds, and step soundness (Lean 4)
+      - `--ptx-expr "<SEXPR>"`   -> Symbolic PTX S-expression verification (Lean 4)
+      - `<file.ptx|.so|.cubin|.o|dir>` -> NVPTX / binary memory-hierarchy audit (`cuobjdump`)
+      - `<file.cu>`              -> Compile CUDA source to -O2 NVPTX and simulate CTA
+      - `<file.cuh|.hpp|.h|.py>` -> Scan header/Python CuTe DSL layout declarations (Lean 4)
+    """
+    if not argv or argv[0] in ("-h", "--help"):
+        print("Usage: tilecert check <target|flags>")
+        print("  tilecert check <file.ptx|.so|.cubin|.o|dir> [--arch sm_100a] [--lean] [--json F] [--sarif F] [--strict]")
+        print("  tilecert check <file.cu> [--kernel K] [--arch sm_80] [--block 32,1,1] [-I dir] [-D def]")
+        print("  tilecert check <file.cuh|.hpp|.py> [--arch sm90|sm100]")
+        print("  tilecert check --layout \"<expr>\" [--arch sm90|sm100] [--width b32|b64|b128|b256|ldmatrix_x4]")
+        print("  tilecert check --tma <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes> [--arch sm90|sm100|sm120]")
+        print("  tilecert check --2d <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L]")
+        print("  tilecert check --ptx-expr \"<sexpr>\" [--width <w>] [--iv-bound N]")
+        return 0
+
+    if "--layout" in argv:
+        return _delegate_lean("check", argv)
+    if "--tma" in argv:
+        return _delegate_lean("check-tma", _replace_flag(argv, "--tma", "--mode"))
+    if "--2d" in argv:
+        return _delegate_lean("check-2d", _replace_flag(argv, "--2d", "--kind"))
+    if "--ptx-expr" in argv:
+        return _delegate_lean("check-ptx-expr", _replace_flag(argv, "--ptx-expr", "--expr"))
+
+    target = _first_positional(argv)
+    if target is None:
+        print("ERROR: `tilecert check` requires a file/directory target or --layout / --tma / --2d / --ptx-expr", file=sys.stderr)
+        return 2
+
+    if os.path.isdir(target) or target.endswith((".ptx", ".cubin", ".fatbin", ".o", ".so", ".a")) or ".so." in target:
+        return _cmd_audit_ptx_or_binary(argv, prog="tilecert check")
+    if target.endswith(".cu"):
+        return _cmd_check_ptx(argv)
+    if target.endswith((".cuh", ".hpp", ".h", ".py")):
+        return _delegate_lean("scan", argv)
+    return _cmd_audit_ptx_or_binary(argv, prog="tilecert check")
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    lean_cmds = {"parse", "check", "scan", "export", "check-2d", "check-tma", "check-ptx-expr"}
+    lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr"}
 
     if not argv or argv[0] in ("-h", "--help"):
-        print("TileCert v0.1.0 — Formal GPU Layout & NVPTX Verifier (Lean 4)")
+        print("TileCert v0.1.0 — Lean 4 GPU Layout & NVPTX Verifier")
         print("\nCommands:")
-        print("  tilecert audit-ptx    <file.ptx|dir...> [--arch sm_100a] [--lean] [--json out.json] [--sarif out.sarif] [--strict]")
-        print("  tilecert audit-binary <file.so|.cubin|.o|.ptx|dir...> [--arch sm_100a] [--lean] [--json out.json] [--sarif out.sarif] [--strict]")
-        print("  tilecert wrap-nvcc    [--real-nvcc PATH] [--report-dir DIR] [--lean] [--strict] [--] <nvcc args...>")
-        print("  tilecert check-ptx    <file.cu> [--kernel K] [--arch sm_80] [--block 32,1,1] [-I dir] [-D def]")
-        print("  tilecert emit-certs   Generate Lean 4 certificates from real upstream headers")
-        print("  tilecert sweep        Run 106-case upstream PTX sweep (CUTLASS/FlashInfer/TK/vLLM)")
-        print("  tilecert parse|check|scan|export|check-2d|check-tma|check-ptx-expr ...")
+        print("  tilecert check     <target|flags>  Verify PTX/binaries, CUDA/headers, layouts, TMA, or 2D swizzles")
+        print("  tilecert export    --name N --layout \"...\" [-o out.hpp]  Export a verified C++20 CuTe header")
+        print("  tilecert wrap-nvcc [--report-dir DIR] [--strict] [--] <nvcc args...>  Drop-in NVCC build interceptor")
+        print("\nRun `tilecert check --help` for all target and flag options.")
         return 0
 
     cmd, rest = argv[0], argv[1:]
-    if cmd in lean_cmds:
-        return _delegate_lean(cmd, rest)
-    if cmd == "audit-ptx":
-        return _cmd_audit_ptx_or_binary(rest, prog="tilecert audit-ptx")
-    if cmd == "audit-binary":
-        return _cmd_audit_ptx_or_binary(rest, prog="tilecert audit-binary")
+    if cmd == "check":
+        return _cmd_unified_check(rest)
     if cmd == "wrap-nvcc":
         return _cmd_wrap_nvcc(rest)
+    if cmd in lean_legacy_cmds:
+        return _delegate_lean(cmd, rest)
+    # Backwards-compatible aliases
+    if cmd in ("audit-ptx", "audit-binary"):
+        return _cmd_audit_ptx_or_binary(rest, prog=f"tilecert {cmd}")
     if cmd == "check-ptx":
         return _cmd_check_ptx(rest)
     if cmd == "emit-certs":
