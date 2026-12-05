@@ -1,0 +1,14 @@
+name = "CuteLean"
+version = "0.1.0"
+defaultTargets = ["CuteLean", "cute-lean-oracle", "cute-verify"]
+
+[[lean_lib]]
+name = "CuteLean"
+
+[[lean_exe]]
+name = "cute-lean-oracle"
+root = "Main"
+
+[[lean_exe]]
+name = "cute-verify"
+root = "CuteVerifyCLI"

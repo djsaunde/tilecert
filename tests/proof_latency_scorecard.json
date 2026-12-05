@@ -1,0 +1,54 @@
+{
+  "total_theorems": 74,
+  "total_tactic_calls": 64,
+  "total_wall_sec": 55.355,
+  "mean_ms_per_theorem": 748.0,
+  "max_peak_rss_mb": 1956.3,
+  "modules": [
+    {
+      "module": "BankConflictExamples",
+      "file": "CuteLean/Examples/BankConflictExamples.lean",
+      "theorems": 15,
+      "tactic_calls": 17,
+      "wall_sec": 20.411,
+      "ms_per_theorem": 1360.7,
+      "peak_rss_mb": 1956.3
+    },
+    {
+      "module": "HardwareSuiteExamples",
+      "file": "CuteLean/Examples/HardwareSuiteExamples.lean",
+      "theorems": 12,
+      "tactic_calls": 25,
+      "wall_sec": 1.253,
+      "ms_per_theorem": 104.4,
+      "peak_rss_mb": 1541.9
+    },
+    {
+      "module": "WildKernelAudit",
+      "file": "CuteLean/Examples/WildKernelAudit.lean",
+      "theorems": 9,
+      "tactic_calls": 4,
+      "wall_sec": 23.886,
+      "ms_per_theorem": 2654.0,
+      "peak_rss_mb": 1943.8
+    },
+    {
+      "module": "ConsistencyModel",
+      "file": "CuteLean/Hardware/ConsistencyModel.lean",
+      "theorems": 23,
+      "tactic_calls": 0,
+      "wall_sec": 3.146,
+      "ms_per_theorem": 136.8,
+      "peak_rss_mb": 499.1
+    },
+    {
+      "module": "PtxCertificates",
+      "file": "CuteLean/Examples/PtxCertificates.lean",
+      "theorems": 15,
+      "tactic_calls": 18,
+      "wall_sec": 6.659,
+      "ms_per_theorem": 443.9,
+      "peak_rss_mb": 1594.9
+    }
+  ]
+}

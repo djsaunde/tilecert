@@ -1,0 +1,113 @@
+[
+  {
+    "kernel": "vllm_nvfp4_kv_swizzle_hs64",
+    "suite": "vllm/nvfp4_kv_cache",
+    "n_elems": 64,
+    "eb": 1,
+    "nt": 32,
+    "smem_limit": 64,
+    "mode": "roundtrip",
+    "status": "PASS",
+    "mismatches": 0,
+    "collisions": 0,
+    "smem_oobs": 0,
+    "max_way": 1
+  },
+  {
+    "kernel": "vllm_nvfp4_kv_swizzle_hs96",
+    "suite": "vllm/nvfp4_kv_cache",
+    "n_elems": 96,
+    "eb": 1,
+    "nt": 32,
+    "smem_limit": 96,
+    "mode": "roundtrip",
+    "status": "BUG_OOB",
+    "mismatches": 24,
+    "collisions": 24,
+    "smem_oobs": 16,
+    "max_way": 1
+  },
+  {
+    "kernel": "vllm_nvfp4_kv_swizzle_hs128",
+    "suite": "vllm/nvfp4_kv_cache",
+    "n_elems": 128,
+    "eb": 1,
+    "nt": 32,
+    "smem_limit": 128,
+    "mode": "roundtrip",
+    "status": "PASS",
+    "mismatches": 0,
+    "collisions": 0,
+    "smem_oobs": 0,
+    "max_way": 1
+  },
+  {
+    "kernel": "vllm_nvfp4_kv_swizzle_hs256",
+    "suite": "vllm/nvfp4_kv_cache",
+    "n_elems": 256,
+    "eb": 1,
+    "nt": 32,
+    "smem_limit": 256,
+    "mode": "roundtrip",
+    "status": "PASS",
+    "mismatches": 0,
+    "collisions": 0,
+    "smem_oobs": 0,
+    "max_way": 1
+  },
+  {
+    "kernel": "vllm_mxfp4_experts_k2880_bx45_bug",
+    "suite": "vllm/mxfp4_experts_quant",
+    "bx": 45,
+    "nt": 64,
+    "mode": "mxfp4_sf_collision",
+    "status": "BUG_RACE_PAR",
+    "sf22_src_col": 45,
+    "odd_col_sf_writes": 23
+  },
+  {
+    "kernel": "vllm_mxfp4_experts_k2880_bx64_clean",
+    "suite": "vllm/mxfp4_experts_quant",
+    "bx": 64,
+    "nt": 64,
+    "mode": "mxfp4_sf_collision",
+    "status": "PASS",
+    "sf22_src_col": 44,
+    "odd_col_sf_writes": 0
+  },
+  {
+    "kernel": "vllm_dsv3_swizzle343_ldm4",
+    "suite": "vllm/dsv3_fused_a_gemm",
+    "n_elems": 1024,
+    "eb": 2,
+    "nt": 32,
+    "mode": "dsv3_ldm",
+    "status": "BUG_CORRUPT",
+    "mismatches": 128,
+    "ldm_way": 1
+  },
+  {
+    "kernel": "vllm_lut_b_moe_swizzle_bf16",
+    "suite": "vllm/lut_b_moe_sm107",
+    "n_elems": 1024,
+    "eb": 2,
+    "nt": 32,
+    "mode": "roundtrip",
+    "status": "PASS",
+    "mismatches": 0,
+    "collisions": 0,
+    "smem_oobs": 0,
+    "max_way": 1
+  },
+  {
+    "kernel": "sglang_es_sm100_mxfp8_sf_r2s",
+    "suite": "sglang/es_sm100_mxfp8",
+    "n_elems": 512,
+    "eb": 1,
+    "nt": 128,
+    "mode": "sglang_sf_bank",
+    "status": "PASS",
+    "r2s_way": 1,
+    "smem_oobs": 0
+  }
+]

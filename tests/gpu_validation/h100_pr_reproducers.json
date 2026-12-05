@@ -1,0 +1,23 @@
+{
+  "tk_225_226_227": {
+    "ok": true,
+    "stage": "run",
+    "returncode": 0,
+    "stdout": "GPU: NVIDIA H100 80GB HBM3 (SM 9.0, 132 SMs)\nTK#225 float 16x16 swizzle=false    | BEFORE mismatches= 192/256\nTK#225 float 16x32 swizzle=32B      | BEFORE mismatches= 256/512\nTK#226a warpgroup::load st<fp8e4m3,16,64> | BEFORE canary_words_corrupted=256/256\nTK#226b st_subtile !swizzle (32x32)    | BEFORE mismatches= 992/1024\nTK#227 warp::zero(subtile(1,1))        | BEFORE clobbered_outside=256/768 unzeroed_q11=256/256\n",
+    "stderr": ""
+  },
+  "fi_10421": {
+    "ok": true,
+    "stage": "run",
+    "returncode": 0,
+    "stdout": "FlashInfer#10421 mla_hopper shfl(0x11111111 vs 0xffffffff) | err_bug=cudaSuccess err_fix=cudaSuccess | lane_mismatches=0/32 (lane0: bug=10.0 fix=10.0)\nFlashInfer#10421 SWA final V tile (V=[100,1,1], swa_begin=1) | BEFORE=50.50 (loaded V[0]!) | AFTER=1.00 (expected 1.00)\n",
+    "stderr": ""
+  },
+  "sglang_55542": {
+    "ok": true,
+    "stage": "run",
+    "returncode": 0,
+    "stdout": "SGLang#55542 merge_attn_states (-inf,-inf) BEFORE: out_nans=32/32 out_lse=nan\nSGLang#55542 merge_attn_states (-inf,-inf) AFTER : out_nans=0/32 out_lse=-inf out[0]=0.0\nSGLang#55542 UE8M0 pad (group_size=32, rem=1) BEFORE: [0x7F, 0x00, 0x00, 0xAB] (byte 3 unzeroed!)\nSGLang#55542 UE8M0 pad (group_size=32, rem=1) AFTER : [0x7F, 0x00, 0x00, 0x00]\n",
+    "stderr": ""
+  }
+}

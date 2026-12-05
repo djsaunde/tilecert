@@ -1,0 +1,185 @@
+{
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "rows": [
+    {
+      "kernel": "smem_b32_linear_clean",
+      "kind": "smem",
+      "lean_conf": 0,
+      "lean_wf": 1,
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b32_broadcast_clean",
+      "kind": "smem",
+      "lean_conf": 0,
+      "lean_wf": 1,
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b32_stride2_2way",
+      "kind": "smem",
+      "lean_conf": 1,
+      "lean_wf": 2,
+      "ncu_conf": 1,
+      "ncu_wf": 2,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b32_stride32_32way",
+      "kind": "smem",
+      "lean_conf": 31,
+      "lean_wf": 32,
+      "ncu_conf": 31,
+      "ncu_wf": 32,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b64_linear_clean",
+      "kind": "smem",
+      "lean_conf": 0,
+      "lean_wf": 2,
+      "ncu_conf": 0,
+      "ncu_wf": 2,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b64_stride2_2way",
+      "kind": "smem",
+      "lean_conf": 2,
+      "lean_wf": 4,
+      "ncu_conf": 2,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b128_sw343_clean",
+      "kind": "smem",
+      "lean_conf": 0,
+      "lean_wf": 4,
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b128_sw344_cutlass_bug",
+      "kind": "smem",
+      "lean_conf": 4,
+      "lean_wf": 8,
+      "ncu_conf": 4,
+      "ncu_wf": 8,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b128_sw243_mutated",
+      "kind": "smem",
+      "lean_conf": 4,
+      "lean_wf": 8,
+      "ncu_conf": 4,
+      "ncu_wf": 8,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b128_sw043_noswizzle",
+      "kind": "smem",
+      "lean_conf": 28,
+      "lean_wf": 32,
+      "ncu_conf": 28,
+      "ncu_wf": 32,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b128_sw222_fa3_fp32_bug",
+      "kind": "smem",
+      "lean_conf": 12,
+      "lean_wf": 16,
+      "ncu_conf": 12,
+      "ncu_wf": 16,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_b128_sw252_sm100_clean",
+      "kind": "smem",
+      "lean_conf": 0,
+      "lean_wf": 4,
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ldmatrix_x4_sw333_clean",
+      "kind": "smem",
+      "lean_conf": 0,
+      "lean_wf": 4,
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ldmatrix_x4_hstu_bug",
+      "kind": "smem",
+      "lean_conf": 4,
+      "lean_wf": 8,
+      "ncu_conf": 4,
+      "ncu_wf": 8,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_coalesced_u32_4sec",
+      "kind": "gmem",
+      "lean_sectors": 4,
+      "ncu_sectors": 4,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_coalesced_u128_16sec",
+      "kind": "gmem",
+      "lean_sectors": 16,
+      "ncu_sectors": 16,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_misaligned_plus4_5sec",
+      "kind": "gmem",
+      "lean_sectors": 5,
+      "ncu_sectors": 5,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_stride2_u32_8sec",
+      "kind": "gmem",
+      "lean_sectors": 8,
+      "ncu_sectors": 8,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_stride8_u32_32sec",
+      "kind": "gmem",
+      "lean_sectors": 32,
+      "ncu_sectors": 32,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    }
+  ]
+}

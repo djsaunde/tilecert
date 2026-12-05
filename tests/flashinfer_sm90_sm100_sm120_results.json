@@ -1,0 +1,52 @@
+[
+  {
+    "kernel": "fi_sm90_fp8_transpose_64x64",
+    "arch": "sm_90a",
+    "status": "BANK_CONFLICT",
+    "smem_oobs": 0,
+    "way": 2
+  },
+  {
+    "kernel": "fi_sm90_mla_hopper_kernel",
+    "arch": "sm_90a",
+    "status": "PASS",
+    "illegal_shfl_count": 0,
+    "sample": []
+  },
+  {
+    "kernel": "fi_sm100_host_scheduler_idle_cta",
+    "arch": "sm_100a",
+    "status": "BUG_SCHED",
+    "active_cta0": [
+      1,
+      7,
+      3,
+      2
+    ],
+    "idle_cta1": [
+      1,
+      0,
+      0,
+      0
+    ]
+  },
+  {
+    "kernel": "fi_sm120_p_t16_barrier",
+    "arch": "sm_120a",
+    "status": "PASS",
+    "ld_volatile": false,
+    "has_acquire": true
+  },
+  {
+    "kernel": "fi_sm120_nvfp4_mask_noncausal",
+    "arch": "sm_120a",
+    "status": "PASS",
+    "unmasked_padded_kv_entries": 0
+  },
+  {
+    "kernel": "fi_sm120_nvfp4_mask_causal",
+    "arch": "sm_120a",
+    "status": "BUG_MASK_PAD",
+    "unmasked_padded_kv_entries": 528
+  }
+]

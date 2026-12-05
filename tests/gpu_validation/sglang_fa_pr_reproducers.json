@@ -1,0 +1,19 @@
+{
+  "sglang_55537_b200": {
+    "BEFORE": {
+      "ok": true,
+      "stdout": "err=cudaSuccess | e1_valid_nonzero=4/4 | e1_pad_rows1_15_corrupt=0/60 | e1_pad_rows16_127_stale=448/448 | total_pad_corrupt=448/508",
+      "stderr": ""
+    },
+    "AFTER": {
+      "ok": true,
+      "stdout": "err=cudaSuccess | e1_valid_nonzero=4/4 | e1_pad_rows1_15_corrupt=0/60 | e1_pad_rows16_127_stale=0/448 | total_pad_corrupt=0/508",
+      "stderr": ""
+    }
+  },
+  "fa_3309_h100": {
+    "fp8": "FA#3309 FP8 AFTER  (Swizzle<3,4,3>): err=cudaSuccess\nFA#3309 FP8 BEFORE (Swizzle<3,3,3>): err=cudaErrorMisalignedAddress",
+    "fp32_ncu_rc": 0,
+    "fp32_ncu_csv": "==PROF== Connected to process 129 (/tmp/tmp_gdp7ebf/fa3309_fp32)\n\"ID\",\"Process ID\",\"Process Name\",\"Host Name\",\"Kernel Name\",\"Context\",\"Stream\",\"Block Size\",\"Grid Size\",\"Device\",\"CC\",\"Section Name\",\"Metric Name\",\"Metric Unit\",\"Metric Value\"\n\"0\",\"129\",\"fa3309_fp32\",\"127.0.0.1\",\"void fa3309_fp32_col_read<3, 3, 3>(const float *, float *)\",\"1\",\"7\",\"(32, 1, 1)\",\"(1, 1, 1)\",\"0\",\"9.0\",\"Command line profiler metrics\",\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum\",\"\",\"4\"\n\"0\",\"129\",\"fa3309_fp32\",\"127.0.0.1\",\"void fa3309_fp32_col_read<3, 3, 3>(const float *, float *)\",\"1\",\"7\",\"(32, 1, 1)\",\"(1, 1, 1)\",\"0\",\"9.0\",\"Command line profiler metrics\",\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum\",\"\",\"0\"\n\"1\",\"129\",\"fa3309_fp32\",\"127.0.0.1\",\"void fa3309_fp32_col_read<3, 2, 3>(const float *, float *)\",\"1\",\"7\",\"(32, 1, 1)\",\"(1, 1, 1)\",\"0\",\"9.0\",\"Command line profiler metrics\",\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum\",\"\",\"0\"\n\"1\",\"129\",\"fa3309_fp32\",\"127.0.0.1\",\"void fa3309_fp32_col_read<3, 2, 3>(const float *, float *)\",\"1\",\"7\",\"(32, 1, 1)\",\"(1, 1, 1)\",\"0\",\"9.0\",\"Command line profiler metrics\",\"l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum\",\"\",\"0\""
+  }
+}

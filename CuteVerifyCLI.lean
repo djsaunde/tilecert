@@ -1,0 +1,601 @@
+import CuteLean.Core
+import CuteLean.Swizzle
+import CuteLean.Hardware.BankModel
+import CuteLean.Hardware.CoalesceModel
+import CuteLean.Hardware.DescriptorModel
+import CuteLean.Hardware.BoundsModel
+import CuteLean.Hardware.ConsistencyModel
+import CuteLean.Bridge.Ast
+import CuteLean.Bridge.Parser
+import CuteLean.Bridge.CppExporter
+
+/-!
+  `cute-verify` — Real-Kernel CuTe / CUTLASS Layout Verifier & C++20 Exporter CLI
+  ===============================================================================
+  Subcommands:
+    cute-verify parse  --layout "<expr>"
+    cute-verify check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N]
+                       [--access-mode linear|col] [--eval-idx I] --layout "<expr>"
+    cute-verify scan   <file> [--arch sm90|sm100]
+    cute-verify export --name <Name> [--arch sm90|sm100] [--width <w>]
+                       [--tma <mode>] [--elem-bytes N] [--allow-unverified]
+                       --layout "<expr>" [-o <out.hpp>]
+-/
+
+open CuteLean CuteLean.HTuple CuteLean.Hardware CuteLean.Bridge
+
+private def parseArchOpt (s : String) : Option GpuArch :=
+  match s.toLower with
+  | "sm90" | "hopper" => some .sm90
+  | "sm100" | "blackwell" => some .sm100
+  | _ => none
+
+private def archName : GpuArch → String
+  | .sm90  => "SM90"
+  | .sm100 => "SM100"
+
+private def parseWidthOpt (s : String) : Option AccessWidth :=
+  match s.toLower with
+  | "b8"          => some .b8
+  | "b16"         => some .b16
+  | "b32"         => some .b32
+  | "b64"         => some .b64
+  | "b128"        => some .b128
+  | "ldmatrix_x1" => some .ldmatrix_x1
+  | "ldmatrix_x2" => some .ldmatrix_x2
+  | "ldmatrix_x4" => some .ldmatrix_x4
+  | _             => none
+
+private def widthName : AccessWidth → String
+  | .b8          => "b8"
+  | .b16         => "b16"
+  | .b32         => "b32"
+  | .b64         => "b64"
+  | .b128        => "b128"
+  | .ldmatrix_x1 => "ldmatrix_x1"
+  | .ldmatrix_x2 => "ldmatrix_x2"
+  | .ldmatrix_x4 => "ldmatrix_x4"
+
+/-- Identify canonical SM90/SM100 hardware TMA swizzle mode from a byte-space `Swizzle`. -/
+private def inferTmaMode (sw : Swizzle) : Option TmaSwizzleMode :=
+  if sw == HardwareAtoms.sm90InterBytes then some .disable
+  else if sw == HardwareAtoms.sm90Sw32Bytes then some .b32
+  else if sw == HardwareAtoms.sm90Sw64Bytes then some .b64
+  else if sw == HardwareAtoms.sm90Sw128Bytes then some .b128_16B
+  else if sw == HardwareAtoms.sm100Sw128_32BBytes then some .b128_32B
+  else if sw == HardwareAtoms.sm100Sw128_64BBytes then some .b128_64B
+  else none
+
+private def tmaModeName : TmaSwizzleMode → String
+  | .disable  => "DISABLE"
+  | .b32      => "SW32"
+  | .b64      => "SW64"
+  | .b128_16B => "SW128"
+  | .b128_32B => "SW128_32B"
+  | .b128_64B => "SW128_64B"
+
+private def formatShape : Shape → String
+  | .atom n => toString n
+  | .tuple xs => "(" ++ String.intercalate "," (xs.map formatShape) ++ ")"
+
+private def formatStride : Stride → String
+  | .atom d => toString d
+  | .tuple xs => "(" ++ String.intercalate "," (xs.map formatStride) ++ ")"
+
+private def formatSwizzle (sw : Swizzle) : String :=
+  s!"Swizzle<{sw.B},{sw.M},{sw.S}>"
+
+private structure VerifySummary where
+  passed : Bool
+  swizzleValid : Bool
+  archCompatible : Bool
+  bankConflictFree : Bool
+  swizzle : Swizzle
+  byteSwizzle : Swizzle
+  tmaMode : Option TmaSwizzleMode
+  maxWay : Nat
+  diagnostic : String
+
+/-- Compute byte-space swizzle from parsed swizzle + optional element width in bytes.
+    If `elemBytesOpt` is `none`, treats the swizzle as already in byte space when `M ≥ 4`,
+    else uses `elemBytes = 1` (identity). -/
+private def toByteSwizzle (sw : Swizzle) (elemBytesOpt : Option Nat) : Except String Swizzle :=
+  match elemBytesOpt with
+  | none => .ok sw
+  | some eb =>
+      match exactLog2? eb with
+      | some k => .ok (sw.downcastLog2 k)
+      | none => .error s!"--elem-bytes must be a positive power of 2, got {eb}"
+
+/-- Build a 32-lane warp byte-address function for a `SwizzledLayout` in linear or column mode. -/
+private def buildWarpAddr (L : SwizzledLayout) (elemBytes : Nat) (accessMode : String) :
+    Fin 32 → Nat :=
+  let total := L.inner.shape.size
+  if total == 0 then
+    fun _ => 0
+  else if accessMode == "col" then
+    match L.inner.shape with
+    | .tuple [.atom rows, .atom cols] =>
+        let r := if rows == 0 then 1 else rows
+        let c := if cols == 0 then 1 else cols
+        fun l =>
+          let row := l.val % r
+          let col := (l.val / r) % c
+          -- Colexicographical linear index for 2D shape (rows, cols): row + col * rows
+          let idx := row + col * r
+          L.evalNat idx * elemBytes
+    | _ =>
+        fun l => L.evalNat (l.val % total) * elemBytes
+  else
+    fun l => L.evalNat (l.val % total) * elemBytes
+
+/-- Verify a parsed `LayoutExpr` against target `arch`, optional `elemBytes`, `width`,
+    and `accessMode`. -/
+private def verifyExpr (expr : LayoutExpr) (arch : GpuArch) (elemBytesOpt : Option Nat)
+    (widthOpt : Option AccessWidth) (accessMode : String) : Except String VerifySummary := do
+  let sw := (expr.swizzlePortion).getD identitySwizzle
+  let swValid : Bool := decide sw.Valid
+  let byteSw ← toByteSwizzle sw elemBytesOpt
+  let tma := inferTmaMode byteSw
+  let archOk : Bool :=
+    match tma with
+    | some mode => decide (ValidTmaModeForArch arch mode)
+    | none => true
+  if !swValid then
+    return {
+      passed := false, swizzleValid := false, archCompatible := archOk,
+      bankConflictFree := false, swizzle := sw, byteSwizzle := byteSw,
+      tmaMode := tma, maxWay := 0,
+      diagnostic := s!"invalid swizzle {formatSwizzle sw}: requires |S| >= B (|S|={sw.S.natAbs}, B={sw.B})"
+    }
+  if !archOk then
+    let mName := match tma with | some m => tmaModeName m | none => "custom"
+    return {
+      passed := false, swizzleValid := true, archCompatible := false,
+      bankConflictFree := false, swizzle := sw, byteSwizzle := byteSw,
+      tmaMode := tma, maxWay := 0,
+      diagnostic := s!"incompatible arch {archName arch}: TMA swizzle mode {mName} ({formatSwizzle byteSw}) requires SM100 (Blackwell)"
+    }
+  match expr.toSwizzledLayout?, widthOpt with
+  | some L, some w =>
+      let eb := elemBytesOpt.getD 1
+      let addr := buildWarpAddr L eb accessMode
+      let bcf := checkBankConflictFree w addr
+      let mw := warpMaxWay w addr
+      let diag :=
+        match findFirstConflict w addr with
+        | none => s!"bank-conflict-free ({widthName w}, maxWay={mw})"
+        | some wit => s!"bank conflict ({widthName w}, maxWay={mw}): {wit}"
+      return {
+        passed := bcf, swizzleValid := true, archCompatible := true,
+        bankConflictFree := bcf, swizzle := sw, byteSwizzle := byteSw,
+        tmaMode := tma, maxWay := mw, diagnostic := diag
+      }
+  | _, _ =>
+      let tmaStr := match tma with | some m => tmaModeName m | none => "custom"
+      return {
+        passed := true, swizzleValid := true, archCompatible := true,
+        bankConflictFree := true, swizzle := sw, byteSwizzle := byteSw,
+        tmaMode := tma, maxWay := 1,
+        diagnostic := s!"valid {formatSwizzle sw} (arch={archName arch}, tma={tmaStr}, align={byteSw.maxAlignment}B)"
+      }
+
+private def printUsage : IO Unit := do
+  IO.println "Usage:"
+  IO.println "  cute-verify parse  --layout \"<expr>\""
+  IO.println "  cute-verify check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N] [--access-mode linear|col] [--eval-idx I] --layout \"<expr>\""
+  IO.println "  cute-verify scan   <file> [--arch sm90|sm100]"
+  IO.println "  cute-verify export --name <Name> [--arch sm90|sm100] [--width <w>] [--tma <mode>] [--elem-bytes N] [--allow-unverified] --layout \"<expr>\" [-o <out.hpp>]"
+  IO.println "  cute-verify check-2d --kind <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L] [--vec V] [--per-phase P] [--max-phase M] [--swizzle B,M,S]"
+  IO.println "  cute-verify check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
+  IO.println "  cute-verify check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>]"
+
+private structure CliOpts where
+  layout : Option String := none
+  name : Option String := none
+  outFile : Option String := none
+  arch : GpuArch := .sm90
+  width : Option AccessWidth := none
+  elemBytes : Option Nat := none
+  accessMode : String := "linear"
+  tmaOverride : Option String := none
+  evalIdx : Option Nat := none
+  allowUnverified : Bool := false
+  kind : Option String := none
+  rows : Option Nat := none
+  cols : Option Nat := none
+  limit : Option Nat := none
+  vecSize : Nat := 8
+  perPhase : Nat := 1
+  maxPhase : Nat := 8
+  swizzleSpec : Option String := none
+  mode : Option String := none
+  baseAddr : Nat := 0
+  ptxExpr : Option String := none
+  readExpr : Option String := none
+  positional : List String := []
+
+private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
+    Except String CliOpts :=
+  match args with
+  | [] => .ok opts
+  | "--layout" :: v :: rest => parseFlags rest { opts with layout := some v }
+  | "--name" :: v :: rest => parseFlags rest { opts with name := some v }
+  | "-o" :: v :: rest => parseFlags rest { opts with outFile := some v }
+  | "--output" :: v :: rest => parseFlags rest { opts with outFile := some v }
+  | "--arch" :: v :: rest =>
+      match parseArchOpt v with
+      | some a => parseFlags rest { opts with arch := a }
+      | none => .error s!"unknown --arch '{v}' (expected sm90 or sm100)"
+  | "--width" :: v :: rest =>
+      match parseWidthOpt v with
+      | some w => parseFlags rest { opts with width := some w }
+      | none => .error s!"unknown --width '{v}'"
+  | "--elem-bytes" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with elemBytes := some n }
+      | none => .error s!"invalid --elem-bytes '{v}'"
+  | "--access-mode" :: v :: rest => parseFlags rest { opts with accessMode := v }
+  | "--tma" :: v :: rest => parseFlags rest { opts with tmaOverride := some v }
+  | "--eval-idx" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with evalIdx := some n }
+      | none => .error s!"invalid --eval-idx '{v}'"
+  | "--allow-unverified" :: rest => parseFlags rest { opts with allowUnverified := true }
+  | "--kind" :: v :: rest => parseFlags rest { opts with kind := some v }
+  | "--rows" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with rows := some n }
+      | none => .error s!"invalid --rows '{v}'"
+  | "--cols" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with cols := some n }
+      | none => .error s!"invalid --cols '{v}'"
+  | "--limit" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with limit := some n }
+      | none => .error s!"invalid --limit '{v}'"
+  | "--vec" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with vecSize := n }
+      | none => .error s!"invalid --vec '{v}'"
+  | "--per-phase" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with perPhase := n }
+      | none => .error s!"invalid --per-phase '{v}'"
+  | "--max-phase" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with maxPhase := n }
+      | none => .error s!"invalid --max-phase '{v}'"
+  | "--swizzle" :: v :: rest => parseFlags rest { opts with swizzleSpec := some v }
+  | "--mode" :: v :: rest => parseFlags rest { opts with mode := some v }
+  | "--base" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with baseAddr := n }
+      | none => .error s!"invalid --base '{v}'"
+  | "--expr" :: v :: rest => parseFlags rest { opts with ptxExpr := some v }
+  | "--read-expr" :: v :: rest => parseFlags rest { opts with readExpr := some v }
+  | flag :: rest =>
+      if flag.startsWith "-" then .error s!"unknown flag '{flag}'"
+      else parseFlags rest { opts with positional := opts.positional ++ [flag] }
+
+private def cmdParse (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some raw := opts.layout | do IO.eprintln "ERROR: missing --layout"; return 2
+      match parseLayoutExpr raw with
+      | .error e => IO.eprintln s!"PARSE_ERROR: {e}"; return 1
+      | .ok expr =>
+          IO.println "STATUS=OK"
+          match expr.swizzlePortion with
+          | some sw => IO.println s!"SWIZZLE={formatSwizzle sw}"
+          | none => IO.println "SWIZZLE=NONE"
+          match expr.toSwizzledLayout? with
+          | some L =>
+              IO.println s!"NORMALIZED_SWIZZLE={formatSwizzle L.swizzle}"
+              IO.println s!"OFFSET={L.offset}"
+              IO.println s!"SHAPE={formatShape L.inner.shape}"
+              IO.println s!"STRIDE={formatStride L.inner.stride}"
+              IO.println s!"SIZE={L.inner.shape.size}"
+          | none =>
+              IO.println "NORMALIZED=BARE_SWIZZLE"
+          return 0
+
+private def cmdCheck (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some raw := opts.layout | do IO.eprintln "ERROR: missing --layout"; return 2
+      match parseLayoutExpr raw with
+      | .error e => IO.eprintln s!"FAIL: parse error: {e}"; return 1
+      | .ok expr =>
+          match verifyExpr expr opts.arch opts.elemBytes opts.width opts.accessMode with
+          | .error e => IO.eprintln s!"FAIL: {e}"; return 1
+          | .ok res =>
+              let statusStr := if res.passed then "PASS" else "FAIL"
+              IO.println s!"{statusStr}: {res.diagnostic}"
+              IO.println s!"SWIZZLE={formatSwizzle res.swizzle}"
+              IO.println s!"BYTE_SWIZZLE={formatSwizzle res.byteSwizzle}"
+              IO.println s!"ARCH={archName opts.arch}"
+              match res.tmaMode with
+              | some m => IO.println s!"TMA_MODE={tmaModeName m}"
+              | none => IO.println "TMA_MODE=CUSTOM"
+              match opts.evalIdx, expr.toSwizzledLayout? with
+              | some idx, some L =>
+                  IO.println s!"EVAL_NAT={L.evalNat idx}"
+              | _, _ => pure ()
+              return (if res.passed then 0 else 1)
+
+private def cmdScan (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some filePath := opts.positional.head? | do
+        IO.eprintln "ERROR: missing <file> path for scan"; return 2
+      let content ← IO.FS.readFile filePath
+      let decls := scanSource content
+      let mut passedCount : Nat := 0
+      let mut failedCount : Nat := 0
+      IO.println s!"SCAN_FILE={filePath}"
+      IO.println s!"ARCH={archName opts.arch}"
+      IO.println s!"FOUND={decls.length}"
+      for d in decls do
+        match verifyExpr d.expr opts.arch opts.elemBytes opts.width opts.accessMode with
+        | .ok res =>
+            if res.passed then
+              passedCount := passedCount + 1
+              IO.println s!"  [PASS] line {d.line} ({d.sourceKind}) {d.name}: {res.diagnostic}"
+            else
+              failedCount := failedCount + 1
+              IO.println s!"  [FAIL] line {d.line} ({d.sourceKind}) {d.name}: {res.diagnostic}"
+        | .error e =>
+            failedCount := failedCount + 1
+            IO.println s!"  [FAIL] line {d.line} ({d.sourceKind}) {d.name}: {e}"
+      IO.println s!"SUMMARY: passed={passedCount} failed={failedCount} total={decls.length}"
+      return (if failedCount == 0 then 0 else 1)
+
+private def cmdExport (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some name := opts.name | do IO.eprintln "ERROR: missing --name"; return 2
+      let some raw := opts.layout | do IO.eprintln "ERROR: missing --layout"; return 2
+      match parseLayoutExpr raw with
+      | .error e => IO.eprintln s!"FAIL: parse error: {e}"; return 1
+      | .ok expr =>
+          let some L := expr.toSwizzledLayout? | do
+            IO.eprintln "FAIL: export requires a full Layout or ComposedLayout (not a bare Swizzle)"
+            return 1
+          match verifyExpr expr opts.arch opts.elemBytes opts.width opts.accessMode with
+          | .error e => IO.eprintln s!"FAIL: {e}"; return 1
+          | .ok res =>
+              if !res.passed && !opts.allowUnverified then
+                IO.eprintln s!"REFUSED EXPORT: {res.diagnostic}"
+                return 1
+              let tmaStr := opts.tmaOverride.getD
+                (match res.tmaMode with | some m => tmaModeName m | none => "CUSTOM")
+              let wStr := match opts.width with | some w => widthName w | none => "static"
+              let cert : ExportCert := {
+                arch              := archName opts.arch
+                swizzleValid      := res.swizzleValid && res.archCompatible
+                bankConflictFree  := res.bankConflictFree
+                accessWidth       := wStr
+                tmaMode           := tmaStr
+                maxAlignmentBytes := res.byteSwizzle.maxAlignment
+              }
+              let header := exportHeader name L cert
+              match opts.outFile with
+              | some path =>
+                  IO.FS.writeFile path header
+                  IO.println s!"EXPORTED={path}"
+                  return 0
+              | none =>
+                  IO.print header
+                  return 0
+
+/-! ### TileCert v2 S-Expression PTX Parser & Subcommands -/
+
+private def tokenizeSexpr (s : String) : List String :=
+  let rec go (cs : List Char) (cur : List Char) (acc : List String) : List String :=
+    let flush (cur : List Char) (acc : List String) :=
+      if cur.isEmpty then acc else (String.ofList cur.reverse) :: acc
+    match cs with
+    | [] => (flush cur acc).reverse
+    | '(' :: rest => go rest [] ("(" :: flush cur acc)
+    | ')' :: rest => go rest [] (")" :: flush cur acc)
+    | c :: rest =>
+        if c.isWhitespace then go rest [] (flush cur acc)
+        else go rest (c :: cur) acc
+  go s.toList [] []
+
+private partial def parseSexprTokens : List String → Except String (PtxExpr × List String)
+  | [] => .error "unexpected end of PTX S-expression"
+  | "(" :: op :: rest => do
+      let parseBin (ctor : PtxExpr → PtxExpr → PtxExpr) (ts : List String) := do
+        let (a, ts1) ← parseSexprTokens ts
+        let (b, ts2) ← parseSexprTokens ts1
+        match ts2 with
+        | ")" :: ts3 => .ok (ctor a b, ts3)
+        | _ => .error s!"expected ')' after binary op '{op}'"
+      match op with
+      | "add"  => parseBin PtxExpr.add rest
+      | "sub"  => parseBin PtxExpr.sub rest
+      | "mul"  => parseBin PtxExpr.mul rest
+      | "div"  => parseBin PtxExpr.div rest
+      | "rem"  => parseBin PtxExpr.rem rest
+      | "shl"  => parseBin PtxExpr.shl rest
+      | "shr"  => parseBin PtxExpr.shr rest
+      | "and" | "band" => parseBin PtxExpr.band rest
+      | "or"  | "bor"  => parseBin PtxExpr.bor rest
+      | "xor" | "bxor" => parseBin PtxExpr.bxor rest
+      | "lop3" =>
+          let (a, t1) ← parseSexprTokens rest
+          let (b, t2) ← parseSexprTokens t1
+          let (c, t3) ← parseSexprTokens t2
+          match t3 with
+          | immStr :: ")" :: t4 =>
+              match immStr.toNat? with
+              | some imm => .ok (.lop3 a b c imm, t4)
+              | none => .error s!"invalid lop3 imm '{immStr}'"
+          | _ => .error "expected '<imm> )' in lop3"
+      | _ => .error s!"unknown PTX S-expr op '{op}'"
+  | ")" :: _ => .error "unexpected ')'"
+  | tok :: rest =>
+      match tok.toNat? with
+      | some n => .ok (.const n, rest)
+      | none => .ok (.var tok, rest)
+
+private def parsePtxSexpr (s : String) : Except String PtxExpr := do
+  let toks := tokenizeSexpr s
+  let (e, rem) ← parseSexprTokens toks
+  if !rem.isEmpty then .error s!"trailing tokens in PTX S-expr: {rem}"
+  return e
+
+private def parseSwizzleTriple (s : String) : Except String Swizzle := do
+  let parts := s.splitOn ","
+  match parts with
+  | [bS, mS, sS] =>
+      match bS.trimAscii.toString.toNat?, mS.trimAscii.toString.toNat?, sS.trimAscii.toString.toInt? with
+      | some b, some m, some sh => .ok { B := b, M := m, S := sh }
+      | _, _, _ => .error s!"invalid --swizzle '{s}' (expected B,M,S)"
+  | _ => .error s!"invalid --swizzle '{s}' (expected B,M,S)"
+
+private def cmdCheck2D (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some kind := opts.kind | do IO.eprintln "ERROR: missing --kind"; return 2
+      let some rows := opts.rows | do IO.eprintln "ERROR: missing --rows"; return 2
+      let some cols := opts.cols | do IO.eprintln "ERROR: missing --cols"; return 2
+      let lim := opts.limit.getD (rows * cols)
+      let layoutFn : Except String (Nat → Nat → Nat) :=
+        match kind with
+        | "fi128" => .ok (fiPermutedOffset128B cols)
+        | "tl-cdna" => .ok (tlCdnaSwizzleLinear cols opts.vecSize opts.perPhase opts.maxPhase)
+        | "swizzle" =>
+            match opts.swizzleSpec with
+            | none => .error "missing --swizzle B,M,S for --kind swizzle"
+            | some spec =>
+                match parseSwizzleTriple spec with
+                | .error e => .error e
+                | .ok sw => .ok (fun r c => sw.applyNat (r * cols + c))
+        | _ => .error s!"unknown --kind '{kind}' (expected fi128, tl-cdna, or swizzle)"
+      match layoutFn with
+      | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+      | .ok f =>
+          let oob := findOob2D f rows cols lim
+          let col := findCollision2D f rows cols
+          let stepBad :=
+            if kind == "fi128" && rows > 4 then
+              findStepMismatch2D f (fiAdvanceRow4_128B cols) 4 0 (rows - 4) cols
+            else none
+          let ok := oob.isNone && col.isNone && stepBad.isNone
+          IO.println s!"{if ok then "PASS" else "FAIL"}: kind={kind} rows={rows} cols={cols} limit={lim}"
+          match oob with
+          | some (r, c, off) => IO.println s!"  OOB=({r},{c})->{off} >= {lim}"
+          | none => IO.println "  OOB=NONE"
+          match col with
+          | some (r1, c1, r2, c2, off) => IO.println s!"  COLLISION=({r1},{c1})==({r2},{c2})->{off}"
+          | none => IO.println "  COLLISION=NONE"
+          match stepBad with
+          | some (r, c, st, ex) => IO.println s!"  STEP_DRIFT=({r},{c}) stepped={st} != exact={ex}"
+          | none => if kind == "fi128" then IO.println "  STEP_SOUND=OK" else pure ()
+          return (if ok then 0 else 1)
+
+private def cmdCheckTma (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some modeStr := opts.mode | do IO.eprintln "ERROR: missing --mode"; return 2
+      let parsed : Option (TmaSwizzleMode × Nat) :=
+        match modeStr.toUpper with
+        | "DISABLE"   => some (.disable, 2)
+        | "SW32"      => some (.b32, 32)
+        | "SW64"      => some (.b64, 64)
+        | "SW128"     => some (.b128_16B, 128)
+        | "SW128_32B" => some (.b128_32B, 128)
+        | "SW128_64B" => some (.b128_64B, 128)
+        | _           => none
+      match parsed with
+      | none => IO.eprintln s!"ERROR: unknown --mode '{modeStr}'"; return 2
+      | some (mode, swBytes) =>
+          let archOk : Bool := decide (ValidTmaModeForArch opts.arch mode)
+          let reqAlign := if mode == .disable then 16 else 8 * swBytes
+          let alignOk : Bool := opts.baseAddr % reqAlign == 0
+          let ok := archOk && alignOk
+          IO.println s!"{if ok then "PASS" else "FAIL"}: arch={archName opts.arch} mode={tmaModeName mode} base={opts.baseAddr} req_align={reqAlign}"
+          if !archOk then IO.println s!"  ARCH_ERROR={tmaModeName mode} requires SM100"
+          if !alignOk then IO.println s!"  ALIGN_ERROR={opts.baseAddr} % {reqAlign} = {opts.baseAddr % reqAlign} != 0"
+          return (if ok then 0 else 1)
+
+private def cmdCheckPtxExpr (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some exprStr := opts.ptxExpr | do IO.eprintln "ERROR: missing --expr"; return 2
+      match parsePtxSexpr exprStr with
+      | .error e => IO.eprintln s!"PARSE_ERROR: {e}"; return 1
+      | .ok writeE =>
+          let mut allOk := true
+          -- 1. Optional 2D bounds, injectivity, and producer-consumer consistency
+          match opts.rows, opts.cols with
+          | some rows, some cols =>
+              let f := fun r c => writeE.eval (fun v => if v == "r" then r else if v == "c" then c else 0)
+              let lim := opts.limit.getD (rows * cols)
+              match findOob2D f rows cols lim with
+              | some (r, c, off) =>
+                  allOk := false
+                  IO.println s!"  [FAIL] OOB at ({r},{c}) -> {off} >= {lim}"
+              | none =>
+                  IO.println s!"  [PASS] InBounds2D ({rows}x{cols} < {lim})"
+              match findCollision2D f rows cols with
+              | some (r1, c1, r2, c2, off) =>
+                  allOk := false
+                  IO.println s!"  [FAIL] Collision: ({r1},{c1}) and ({r2},{c2}) -> {off}"
+              | none =>
+                  IO.println s!"  [PASS] Injective2D ({rows}x{cols})"
+              match opts.readExpr with
+              | some rStr =>
+                  match parsePtxSexpr rStr with
+                  | .error e => IO.eprintln s!"PARSE_ERROR (--read-expr): {e}"; return 1
+                  | .ok readE =>
+                      let rf := fun r c => readE.eval (fun v => if v == "r" then r else if v == "c" then c else 0)
+                      match findMismatch2D f rf rows cols with
+                      | some (r, c, wo, ro) =>
+                          allOk := false
+                          IO.println s!"  [FAIL] Producer!=Consumer at ({r},{c}): write={wo} read={ro}"
+                      | none =>
+                          IO.println s!"  [PASS] ProducerConsumerConsistent ({rows}x{cols})"
+              | none => pure ()
+          | _, _ => pure ()
+          -- 2. Optional 32-lane warp bank-conflict check
+          match opts.width with
+          | some w =>
+              let addr : Fin 32 → Nat := fun l => writeE.eval (fun v => if v == "l" || v == "tid" then l.val else 0)
+              let bcf := checkBankConflictFree w addr
+              let mw := warpMaxWay w addr
+              if bcf then
+                IO.println s!"  [PASS] BankConflictFree ({widthName w}, maxWay={mw})"
+              else
+                allOk := false
+                let witStr := match findFirstConflict w addr with | some wt => s!"{wt}" | none => ""
+                IO.println s!"  [FAIL] BankConflict ({widthName w}, maxWay={mw}): {witStr}"
+          | none => pure ()
+          IO.println s!"STATUS={if allOk then "PASS" else "FAIL"}"
+          return (if allOk then 0 else 1)
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | "parse" :: rest          => cmdParse rest
+  | "check" :: rest          => cmdCheck rest
+  | "scan" :: rest           => cmdScan rest
+  | "export" :: rest         => cmdExport rest
+  | "check-2d" :: rest       => cmdCheck2D rest
+  | "check-tma" :: rest      => cmdCheckTma rest
+  | "check-ptx-expr" :: rest => cmdCheckPtxExpr rest
+  | ["--help"] | ["-h"] | [] => printUsage; return 0
+  | cmd :: _ =>
+      IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"
+      printUsage
+      return 2
