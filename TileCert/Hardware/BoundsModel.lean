@@ -350,4 +350,69 @@ theorem mul_le_mul_of_le {a A b B : Nat} (ha : a ≤ A) (hb : b ≤ B) :
     a * b ≤ A * B :=
   Nat.mul_le_mul ha hb
 
+/-! ### Natural Vector Alignment Trap Safety (`cudaErrorMisalignedAddress` / XID 13) -/
+
+/-- Natural alignment predicate: byte offset `off` is a multiple of `alignBytes`
+    (e.g., 8B for `v2`/64-bit, 16B for `v4`/`b128`/`ldmatrix`/`stmatrix`, 32B for `v8`/`b256`). -/
+def AlignedAccess (alignBytes : Nat) (off : Nat) : Prop :=
+  off % alignBytes = 0
+
+/-- Every lane in a 32-thread warp satisfies natural `alignBytes` alignment. -/
+def WarpAligned (alignBytes : Nat) (addr : Fin 32 → Nat) : Prop :=
+  ∀ l : Fin 32, addr l % alignBytes = 0
+
+instance instDecidableAlignedAccess (alignBytes off : Nat) :
+    Decidable (AlignedAccess alignBytes off) :=
+  inferInstanceAs (Decidable (off % alignBytes = 0))
+
+instance instDecidableWarpAligned (alignBytes : Nat) (addr : Fin 32 → Nat) :
+    Decidable (WarpAligned alignBytes addr) :=
+  decidable_of_iff
+    ((List.finRange 32).all (fun l => decide (addr l % alignBytes = 0)) = true)
+    (by simp [WarpAligned, List.all_eq_true, List.mem_finRange])
+
+/-- **Swizzle Alignment Preservation Theorem:**
+    Any `Swizzle<B, M, S>` leaves the low `M` bits untouched (`sw.maxAlignment = 2^M`), so it
+    preserves alignment to any `alignBytes ∣ sw.maxAlignment` (e.g., `16B` whenever `4 ≤ M`,
+    `32B` whenever `5 ≤ M`). -/
+theorem SwizzlePreservesAlignment (sw : Swizzle) (alignBytes x : Nat)
+    (hdvd : alignBytes ∣ sw.maxAlignment)
+    (halign : AlignedAccess alignBytes x) :
+    AlignedAccess alignBytes (sw.applyNat x) := by
+  unfold AlignedAccess at *
+  have hmod : sw.applyNat x % sw.maxAlignment = x % sw.maxAlignment := by
+    rw [maxAlignment_eq_pow]
+    apply Nat.eq_of_testBit_eq
+    intro i
+    rw [Nat.testBit_mod_two_pow, Nat.testBit_mod_two_pow]
+    by_cases hi : i < sw.M
+    · simp only [hi, decide_true, Bool.true_and]
+      unfold Swizzle.applyNat
+      rw [Nat.testBit_xor, shiftrNat_and_yyyMsk_testBit_low sw x i hi, Bool.xor_false]
+    · simp [hi]
+  have h1 : (sw.applyNat x % sw.maxAlignment) % alignBytes = sw.applyNat x % alignBytes :=
+    Nat.mod_mod_of_dvd (sw.applyNat x) hdvd
+  have h2 : (x % sw.maxAlignment) % alignBytes = x % alignBytes :=
+    Nat.mod_mod_of_dvd x hdvd
+  rw [← h1, hmod, h2, halign]
+
+/-- Warp-level alignment preservation across any valid swizzle with `alignBytes ∣ 2^M`. -/
+theorem SwizzlePreservesWarpAligned (sw : Swizzle) (alignBytes : Nat) (addr : Fin 32 → Nat)
+    (hdvd : alignBytes ∣ sw.maxAlignment)
+    (halign : WarpAligned alignBytes addr) :
+    WarpAligned alignBytes (fun l => sw.applyNat (addr l)) := fun l =>
+  SwizzlePreservesAlignment sw alignBytes (addr l) hdvd (halign l)
+
+/-- **FlashAttention #3309 XID-13 Separation Theorem:**
+    `Swizzle<3, 3, 3>` (`M = 3`, 8B base) breaks 16B natural vector alignment at `off = 64`
+    (`applyNat 64 = 72`, `72 % 16 = 8 ≠ 0`, causing real H100 `cudaErrorMisalignedAddress`),
+    whereas `Swizzle<3, 4, 3>` (`M = 4`, 16B base) preserves 16B alignment for *all* `x`. -/
+theorem sw333_breaks_16B_alignment_vs_sw343 :
+    (¬ AlignedAccess 16 (({ B := 3, M := 3, S := 3 } : Swizzle).applyNat 64)) ∧
+    (∀ x : Nat, AlignedAccess 16 x → AlignedAccess 16 (HardwareAtoms.sm90Sw128Bytes.applyNat x)) := by
+  constructor
+  · decide
+  · intro x hx
+    exact SwizzlePreservesAlignment HardwareAtoms.sm90Sw128Bytes 16 x (by decide) hx
+
 end TileCert.Hardware

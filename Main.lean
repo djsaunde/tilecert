@@ -108,6 +108,7 @@ private def parseAccessWidth : String → Option AccessWidth
   | "b32" => some .b32
   | "b64" => some .b64
   | "b128" => some .b128
+  | "b256" => some .b256
   | "ldmatrix_x1" => some .ldmatrix_x1
   | "ldmatrix_x2" => some .ldmatrix_x2
   | "ldmatrix_x4" => some .ldmatrix_x4
@@ -123,8 +124,11 @@ private def parseAddrList (s : String) : Option (Array Nat) := do
   return arr
 
 private def parseGpuArch : String → Option GpuArch
+  | "sm80"  => some .sm80
+  | "sm89"  => some .sm89
   | "sm90"  => some .sm90
   | "sm100" => some .sm100
+  | "sm120" => some .sm120
   | _       => none
 
 private def parseTmaMode : String → Option TmaSwizzleMode

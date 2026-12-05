@@ -30,10 +30,10 @@ def ref_distinct_sectors(bytes_per_lane: int, addrs: list[int]) -> int:
 
 
 TMA_MODES = {
-    "disable":  ((0, 4, 3), 16,  {"sm90", "sm100"}),
-    "b32":      ((1, 4, 3), 32,  {"sm90", "sm100"}),
-    "b64":      ((2, 4, 3), 64,  {"sm90", "sm100"}),
-    "b128_16B": ((3, 4, 3), 128, {"sm90", "sm100"}),
+    "disable":  ((0, 4, 3), 16,  {"sm90", "sm100", "sm120"}),
+    "b32":      ((1, 4, 3), 32,  {"sm90", "sm100", "sm120"}),
+    "b64":      ((2, 4, 3), 64,  {"sm90", "sm100", "sm120"}),
+    "b128_16B": ((3, 4, 3), 128, {"sm90", "sm100", "sm120"}),
     "b128_32B": ((2, 5, 2), 128, {"sm100"}),
     "b128_64B": ((2, 6, 2), 128, {"sm100"}),
 }
@@ -122,7 +122,7 @@ def build_coalesce_cases(rng: random.Random) -> list[tuple[int, list[int]]]:
 
 def build_descriptor_cases(rng: random.Random) -> list[tuple]:
     cases: list[tuple] = []
-    archs = ["sm90", "sm100"]
+    archs = ["sm80", "sm89", "sm90", "sm100", "sm120"]
     modes = list(TMA_MODES.keys())
     # Exhaustive structured valid + single-fault mutants for every (arch, mode)
     for arch in archs:

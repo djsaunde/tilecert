@@ -628,3 +628,61 @@ fi
     )
     assert r4.returncode == 1
     assert "768" in r4.stderr
+
+
+def test_issues_1_5_6_7_arch_store_b256_and_alignment_traps():
+    """Verify Issues #1 (SM80/SM89/SM120), #5 (load vs store broadcasts), #6 (b256), #7 (alignment traps)."""
+    # Issue #1: SM120 100 KiB SMEM limit & tcgen05 rejection + SM80 TMA rejection
+    sm120_bad_smem = """.version 8.7
+.target sm_120a
+.address_size 64
+.visible .entry big_smem(.param .u32 p0) {
+    .shared .align 16 .b8 buf[131072];
+    ret;
+}
+.visible .entry bad_tcgen05_on_sm120(.param .u32 p0) {
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r1], 64;
+    ret;
+}
+"""
+    a120 = {a.name: a for a in audit_ptx_module(sm120_bad_smem, arch="sm_120a", verify_smem_sites=False)}
+    assert not a120["big_smem"].ok and any("102400B" in e for e in a120["big_smem"].errors)
+    assert not a120["bad_tcgen05_on_sm120"].ok and any("sm_120a" in e for e in a120["bad_tcgen05_on_sm120"].errors)
+
+    r_sm80 = _run_cli(["check-tma", "--arch", "sm80", "--mode", "SW128", "--base", "1024"])
+    assert r_sm80.returncode == 1
+    r_sm120_ok = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128", "--base", "1024"])
+    assert r_sm120_ok.returncode == 0
+    r_sm120_bad = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128_32B", "--base", "1024"])
+    assert r_sm120_bad.returncode == 1
+
+    # Issue #5: load vs store sub-word bank broadcast separation (`ld.shared.u8` vs `st.shared.u8` at addr = tid)
+    from tilecert_ptx import check_warp_bank_conflicts
+    addrs_b8 = {l: l for l in range(32)}
+    mw_ld, _, _ = check_warp_bank_conflicts(addrs_b8, 1, is_store=False)
+    mw_st, _, _ = check_warp_bank_conflicts(addrs_b8, 1, is_store=True)
+    assert mw_ld == 1 and mw_st == 4
+
+    # Issue #6: Blackwell b256 (32B contiguous = conflict-free; 64B stride = 2-way conflict)
+    r_b256_ok = _run_cli(["check-ptx-expr", "--expr", "(mul l 32)", "--width", "b256"])
+    assert r_b256_ok.returncode == 0 and "BankConflictFree (b256" in r_b256_ok.stdout
+    r_b256_bad = _run_cli(["check-ptx-expr", "--expr", "(mul l 64)", "--width", "b256"])
+    assert r_b256_bad.returncode == 1 and "maxWay=2" in r_b256_bad.stdout
+
+    # Issue #7: Natural 16B alignment trap caught dynamically (FA#3309-style Swizzle<3,3,3> 8B misalignment!)
+    misalign_ptx = """.version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry misalign_v4(.param .u32 p0) {
+    .shared .align 16 .b8 buf[1024];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, buf;
+    add.s32 %r2, %r1, 8;
+    st.shared.v4.u32 [%r2], {%r3, %r4, %r5, %r6};
+    ret;
+}
+"""
+    k_ma = parse_ptx_module(misalign_ptx)["misalign_v4"]
+    rep_ma = PtxCtaExecutor(k_ma, block_dim=(1, 1, 1), smem_bytes=1024).run()
+    assert rep_ma.has_alignment_trap
+    assert any("16B-aligned" in t for t in rep_ma.alignment_traps)

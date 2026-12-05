@@ -46,9 +46,19 @@ inductive AccessWidth where
   | b32          -- ld/st.shared.b32 (1 phase × 32 lanes × 1 bank)
   | b64          -- ld/st.shared.b64 / v2.u32 (2 phases × 16 lanes × 2 banks)
   | b128         -- ld/st.shared.b128 / v4.u32 (4 phases × 8 lanes × 4 banks)
+  | b256         -- ld/st.shared.b256 / v8.u32 (8 phases × 4 lanes × 8 banks, SM100)
   | ldmatrix_x1  -- ldmatrix.sync.aligned.m8n8.x1 (1 phase × 8 lanes × 4 banks)
   | ldmatrix_x2  -- ldmatrix.sync.aligned.m8n8.x2 (2 phases × 8 lanes × 4 banks)
   | ldmatrix_x4  -- ldmatrix.sync.aligned.m8n8.x4 / stmatrix.x4 (4 phases × 8 lanes × 4 banks)
+  deriving Repr, BEq, DecidableEq
+
+/-- Shared-memory transaction direction:
+    - `.load`: same-word accesses (`word1 = word2`) broadcast conflict-free in hardware.
+    - `.store`: distinct lanes/words hitting the same bank always serialize (no store broadcast,
+      so sub-word `st.shared.b8`/`b16` writes to distinct bytes of the same 32-bit word conflict). -/
+inductive AccessKind where
+  | load
+  | store
   deriving Repr, BEq, DecidableEq
 
 namespace AccessWidth
@@ -58,6 +68,7 @@ def numPhases : AccessWidth → Nat
   | .b8 | .b16 | .b32 => 1
   | .b64 => 2
   | .b128 => 4
+  | .b256 => 8
   | .ldmatrix_x1 => 1
   | .ldmatrix_x2 => 2
   | .ldmatrix_x4 => 4
@@ -67,12 +78,14 @@ def lanesPerPhase : AccessWidth → Nat
   | .b8 | .b16 | .b32 => 32
   | .b64 => 16
   | .b128 | .ldmatrix_x1 | .ldmatrix_x2 | .ldmatrix_x4 => 8
+  | .b256 => 4
 
 /-- Number of consecutive 32-bit words (banks) touched per lane per phase. -/
 def wordsPerLane : AccessWidth → Nat
   | .b8 | .b16 | .b32 => 1
   | .b64 => 2
   | .b128 | .ldmatrix_x1 | .ldmatrix_x2 | .ldmatrix_x4 => 4
+  | .b256 => 8
 
 /-- Access size in bytes per lane. -/
 def bytesPerAccess : AccessWidth → Nat
@@ -81,6 +94,7 @@ def bytesPerAccess : AccessWidth → Nat
   | .b32 => 4
   | .b64 => 8
   | .b128 | .ldmatrix_x1 | .ldmatrix_x2 | .ldmatrix_x4 => 16
+  | .b256 => 32
 
 theorem phases_mul_lanes_le_32 (w : AccessWidth) : w.numPhases * w.lanesPerPhase ≤ 32 := by
   cases w <;> decide
@@ -558,5 +572,90 @@ theorem bankConflictFree_swizzled_add_aligned (w : AccessWidth) (sw : Swizzle) (
     have hbaseDvd : 2 ^ sw.windowBits ∣ base := Nat.dvd_of_mod_eq_zero halign
     exact Nat.mod_eq_zero_of_dvd (Nat.dvd_trans hdvd hbaseDvd)
   exact bankConflictFree_add_aligned w base (fun l => sw.applyNat (addr l)) h128
+
+/-! ### Store-Specific Bank-Conflict Semantics (No Hardware Write Broadcast) -/
+
+/-- For shared-memory **stores**, hardware does not perform conflict-free read broadcasts:
+    any two distinct lane/word accesses `(k1, j1) ≠ (k2, j2)` in phase `p` that target the
+    same bank serialize (including sub-word `st.shared.b8`/`b16` writes to distinct bytes
+    inside the same 32-bit word). -/
+def PhaseStoreConflictFree (w : AccessWidth) (addr : Fin 32 → Nat) (p : Fin w.numPhases) : Prop :=
+  ∀ (k1 k2 : Fin w.lanesPerPhase) (j1 j2 : Fin w.wordsPerLane),
+    bankOf (addr (w.phaseLane p k1)) j1.val = bankOf (addr (w.phaseLane p k2)) j2.val →
+    k1 = k2 ∧ j1 = j2
+
+def StoreBankConflictFree (w : AccessWidth) (addr : Fin 32 → Nat) : Prop :=
+  ∀ p : Fin w.numPhases, PhaseStoreConflictFree w addr p
+
+/-- Unified load/store bank-conflict-free specification. -/
+def BankConflictFreeKind (kind : AccessKind) (w : AccessWidth) (addr : Fin 32 → Nat) : Prop :=
+  match kind with
+  | .load  => BankConflictFree w addr
+  | .store => StoreBankConflictFree w addr
+
+def checkPhaseStoreConflictFree (w : AccessWidth) (addr : Fin 32 → Nat) (p : Fin w.numPhases) : Bool :=
+  (List.finRange w.lanesPerPhase).all fun k1 =>
+    (List.finRange w.lanesPerPhase).all fun k2 =>
+      (List.finRange w.wordsPerLane).all fun j1 =>
+        (List.finRange w.wordsPerLane).all fun j2 =>
+          let l1 := w.phaseLane p k1
+          let l2 := w.phaseLane p k2
+          !(bankOf (addr l1) j1.val == bankOf (addr l2) j2.val) || (k1 == k2 && j1 == j2)
+
+def checkStoreBankConflictFree (w : AccessWidth) (addr : Fin 32 → Nat) : Bool :=
+  (List.finRange w.numPhases).all fun p => checkPhaseStoreConflictFree w addr p
+
+theorem checkPhaseStoreConflictFree_eq_true_iff (w : AccessWidth) (addr : Fin 32 → Nat)
+    (p : Fin w.numPhases) :
+    checkPhaseStoreConflictFree w addr p = true ↔ PhaseStoreConflictFree w addr p := by
+  unfold checkPhaseStoreConflictFree PhaseStoreConflictFree
+  simp only [List.all_eq_true, List.mem_finRange, forall_const, Bool.or_eq_true,
+             Bool.not_eq_true', Bool.and_eq_true, beq_eq_false_iff_ne, beq_iff_eq]
+  constructor
+  · intro h k1 k2 j1 j2 hbank
+    rcases h k1 k2 j1 j2 with hne | heq
+    · exact absurd hbank hne
+    · exact heq
+  · intro h k1 k2 j1 j2
+    by_cases hbank : bankOf (addr (w.phaseLane p k1)) j1.val = bankOf (addr (w.phaseLane p k2)) j2.val
+    · exact Or.inr (h k1 k2 j1 j2 hbank)
+    · exact Or.inl hbank
+
+theorem checkStoreBankConflictFree_eq_true_iff (w : AccessWidth) (addr : Fin 32 → Nat) :
+    checkStoreBankConflictFree w addr = true ↔ StoreBankConflictFree w addr := by
+  unfold checkStoreBankConflictFree StoreBankConflictFree
+  simp only [List.all_eq_true, List.mem_finRange, forall_const]
+  constructor
+  · intro h p; exact (checkPhaseStoreConflictFree_eq_true_iff w addr p).mp (h p)
+  · intro h p; exact (checkPhaseStoreConflictFree_eq_true_iff w addr p).mpr (h p)
+
+instance instDecidableStoreBankConflictFree (w : AccessWidth) (addr : Fin 32 → Nat) :
+    Decidable (StoreBankConflictFree w addr) :=
+  decidable_of_iff (checkStoreBankConflictFree w addr = true) (checkStoreBankConflictFree_eq_true_iff w addr)
+
+instance instDecidableBankConflictFreeKind (kind : AccessKind) (w : AccessWidth) (addr : Fin 32 → Nat) :
+    Decidable (BankConflictFreeKind kind w addr) := by
+  cases kind <;> unfold BankConflictFreeKind <;> infer_instance
+
+/-- Every store-conflict-free access pattern is also load-conflict-free. -/
+theorem storeBankConflictFree_imp_load (w : AccessWidth) (addr : Fin 32 → Nat)
+    (h : StoreBankConflictFree w addr) : BankConflictFree w addr := by
+  intro p k1 k2 j1 j2 hbank
+  rcases h p k1 k2 j1 j2 hbank with ⟨rfl, rfl⟩
+  rfl
+
+/-- Concrete separation theorem: contiguous `b8` accesses (`addr l = l`) are conflict-free
+    for loads (4-lane sub-word broadcast per 32-bit word) but conflict for stores! -/
+theorem b8_contiguous_load_free_store_conflicts :
+    BankConflictFreeKind .load .b8 (fun l => l.val) ∧
+    ¬ BankConflictFreeKind .store .b8 (fun l => l.val) := by
+  decide
+
+/-- Blackwell SM100 `b256` (32B contiguous stride per lane: `addr l = l * 32`) is conflict-free
+    for both loads and stores (8 phases × 4 lanes × 8 banks = 32 distinct banks per phase). -/
+theorem b256_contiguous_load_and_store_bcf :
+    BankConflictFreeKind .load .b256 (fun l => l.val * 32) ∧
+    BankConflictFreeKind .store .b256 (fun l => l.val * 32) := by
+  decide
 
 end TileCert.Hardware

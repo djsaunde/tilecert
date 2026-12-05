@@ -26,13 +26,19 @@ open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge
 
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
+  | "sm80" | "ampere" => some .sm80
+  | "sm89" | "ada" => some .sm89
   | "sm90" | "hopper" => some .sm90
   | "sm100" | "blackwell" => some .sm100
+  | "sm120" | "geforce-blackwell" => some .sm120
   | _ => none
 
 private def archName : GpuArch → String
+  | .sm80  => "SM80"
+  | .sm89  => "SM89"
   | .sm90  => "SM90"
   | .sm100 => "SM100"
+  | .sm120 => "SM120"
 
 private def parseWidthOpt (s : String) : Option AccessWidth :=
   match s.toLower with
@@ -41,6 +47,7 @@ private def parseWidthOpt (s : String) : Option AccessWidth :=
   | "b32"         => some .b32
   | "b64"         => some .b64
   | "b128"        => some .b128
+  | "b256"        => some .b256
   | "ldmatrix_x1" => some .ldmatrix_x1
   | "ldmatrix_x2" => some .ldmatrix_x2
   | "ldmatrix_x4" => some .ldmatrix_x4
@@ -52,6 +59,7 @@ private def widthName : AccessWidth → String
   | .b32         => "b32"
   | .b64         => "b64"
   | .b128        => "b128"
+  | .b256        => "b256"
   | .ldmatrix_x1 => "ldmatrix_x1"
   | .ldmatrix_x2 => "ldmatrix_x2"
   | .ldmatrix_x4 => "ldmatrix_x4"

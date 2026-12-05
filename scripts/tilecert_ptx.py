@@ -176,6 +176,13 @@ def _type_bytes(t: str) -> int:
 def _access_bytes_from_opcode(opcode: str) -> int:
     if "ldmatrix" in opcode or "stmatrix" in opcode:
         return 16
+    if ".v8." in opcode or ".b256" in opcode:
+        if any(t in opcode for t in (".u32", ".s32", ".b32", ".f32")) or ".b256" in opcode:
+            return 32
+        if any(t in opcode for t in (".u16", ".s16", ".b16", ".f16")):
+            return 16
+        if any(t in opcode for t in (".u8", ".s8", ".b8")):
+            return 8
     if ".v4." in opcode:
         if any(t in opcode for t in (".u32", ".s32", ".b32", ".f32")):
             return 16
@@ -557,42 +564,73 @@ class CollisionEvent:
 def check_warp_bank_conflicts(
     lane_addrs: Dict[int, int],
     access_bytes: int,
+    is_store: bool = False,
 ) -> Tuple[int, int, Optional[Tuple[int, int, int, int, int, int]]]:
     """
     Hardware-faithful shared-memory bank-conflict model:
       - b8/b16/b32: 1 phase × 32 lanes × 1 bank/lane
       - b64:        2 phases × 16 lanes × 2 banks/lane
       - b128/ldm:   4 phases ×  8 lanes × 4 banks/lane
-      - Word-level broadcasts (`addr // 4` identical) are conflict-free.
+      - b256 (SM100): 8 phases × 4 lanes × 8 banks/lane
+      - Loads (`is_store=False`): word-level broadcasts (`addr // 4` identical) are conflict-free.
+      - Stores (`is_store=True`): no hardware write broadcast; distinct lanes targeting the same
+        bank serialize (including sub-word `st.shared.b8`/`b16` writes to the same 32-bit word).
       - Inactive lanes (missing from `lane_addrs`) do not participate.
     """
     if not lane_addrs:
         return 1, 0, None
-    phase_lanes = 32 if access_bytes <= 4 else (16 if access_bytes == 8 else 8)
+    if access_bytes <= 4:
+        phase_lanes = 32
+    elif access_bytes == 8:
+        phase_lanes = 16
+    elif access_bytes <= 16:
+        phase_lanes = 8
+    else:
+        phase_lanes = 4
     words_per_lane = max(1, access_bytes // 4)
     max_way = 1
     excess = 0
     first_wit = None
     for p in range(32 // phase_lanes):
-        bank_words: Dict[int, Dict[int, Tuple[int, int]]] = {}
-        for l in range(p * phase_lanes, (p + 1) * phase_lanes):
-            if l not in lane_addrs:
-                continue
-            base = lane_addrs[l]
-            for w in range(words_per_lane):
-                byte_a = base + 4 * w
-                word = byte_a // 4
-                bank = word % 32
-                entries = bank_words.setdefault(bank, {})
-                if word not in entries:
-                    if entries and first_wit is None:
-                        other_l, other_a = next(iter(entries.values()))
+        if not is_store:
+            bank_words: Dict[int, Dict[int, Tuple[int, int]]] = {}
+            for l in range(p * phase_lanes, (p + 1) * phase_lanes):
+                if l not in lane_addrs:
+                    continue
+                base = lane_addrs[l]
+                for w in range(words_per_lane):
+                    byte_a = base + 4 * w
+                    word = byte_a // 4
+                    bank = word % 32
+                    entries = bank_words.setdefault(bank, {})
+                    if word not in entries:
+                        if entries and first_wit is None:
+                            other_l, other_a = next(iter(entries.values()))
+                            first_wit = (p, other_l, l, bank, other_a, byte_a)
+                        entries[word] = (l, byte_a)
+            if bank_words:
+                pmw = max(len(ws) for ws in bank_words.values())
+                max_way = max(max_way, pmw)
+                excess += pmw - 1
+        else:
+            # Store path: no write broadcast — count every distinct `(lane, word_off)` per bank
+            bank_hits: Dict[int, List[Tuple[int, int]]] = {}
+            for l in range(p * phase_lanes, (p + 1) * phase_lanes):
+                if l not in lane_addrs:
+                    continue
+                base = lane_addrs[l]
+                for w in range(words_per_lane):
+                    byte_a = base + 4 * w
+                    bank = (byte_a // 4) % 32
+                    hits = bank_hits.setdefault(bank, [])
+                    if hits and first_wit is None:
+                        other_l, other_a = hits[0]
                         first_wit = (p, other_l, l, bank, other_a, byte_a)
-                    entries[word] = (l, byte_a)
-        if bank_words:
-            pmw = max(len(ws) for ws in bank_words.values())
-            max_way = max(max_way, pmw)
-            excess += pmw - 1
+                    hits.append((l, byte_a))
+            if bank_hits:
+                pmw = max(len(hs) for hs in bank_hits.values())
+                max_way = max(max_way, pmw)
+                excess += pmw - 1
     return max_way, excess, first_wit
 
 
@@ -765,6 +803,11 @@ class CtaTraceReport:
     tmem_oobs: List[str] = field(default_factory=list)
     tmem_packing_errors: List[str] = field(default_factory=list)
     tma_alignment_errors: List[str] = field(default_factory=list)
+    alignment_traps: List[str] = field(default_factory=list)
+
+    @property
+    def has_alignment_trap(self) -> bool:
+        return bool(self.alignment_traps)
 
     @property
     def has_oob(self) -> bool:
@@ -895,6 +938,7 @@ class PtxCtaExecutor:
         self.tmem_oobs: List[str] = []
         self.tmem_packing_errors: List[str] = []
         self.tma_alignment_errors: List[str] = []
+        self.alignment_traps: List[str] = []
 
         # Track per-(warp_id, epoch, pc, dyn_count) lane addresses for warp-level bank/coalescing analysis
         self._warp_smem_log: Dict[Tuple[int, int, int, int], Tuple[str, int, Dict[int, int]]] = {}
@@ -941,10 +985,17 @@ class PtxCtaExecutor:
             th.local_mem.extend(bytearray(off + len(data) - len(th.local_mem)))
         th.local_mem[off : off + len(data)] = data
 
+    def _check_natural_align(self, space: str, tid: int, pc: int, opcode: str, off: int, nbytes: int) -> None:
+        if nbytes >= 2 and off >= 0 and (off % nbytes) != 0:
+            self.alignment_traps.append(
+                f"{space} tid={tid} pc={pc} ({opcode}): addr={off} not {nbytes}B-aligned (mod={off % nbytes})"
+            )
+
     def _read_smem(self, tid: int, pc: int, opcode: str, addr: int, nbytes: int) -> bytes:
         off = self._to_smem_offset(addr)
         self.all_smem_events += 1
         self._record_warp_smem(tid, pc, opcode, off, nbytes)
+        self._check_natural_align("shared", tid, pc, opcode, off, nbytes)
         if off < 0 or off + nbytes > self.smem_limit:
             self.smem_oobs.append(OobEvent("shared", tid, pc, opcode, off, nbytes, self.smem_limit))
             if off < 0 or off + nbytes > len(self.smem):
@@ -964,6 +1015,7 @@ class PtxCtaExecutor:
         nbytes = len(data)
         self.all_smem_events += 1
         self._record_warp_smem(tid, pc, opcode, off, nbytes)
+        self._check_natural_align("shared", tid, pc, opcode, off, nbytes)
         if off < 0 or off + nbytes > self.smem_limit:
             self.smem_oobs.append(OobEvent("shared", tid, pc, opcode, off, nbytes, self.smem_limit))
         if off >= 0:
@@ -992,6 +1044,7 @@ class PtxCtaExecutor:
             return bytes(nbytes)
         _, buf, off = res
         self._record_warp_gmem(tid, pc, opcode, off, nbytes)
+        self._check_natural_align("global", tid, pc, opcode, off, nbytes)
         if off < 0 or off + nbytes > len(buf):
             self.gmem_oobs.append(OobEvent("global", tid, pc, opcode, off, nbytes, len(buf)))
             return bytes(nbytes)
@@ -1005,6 +1058,7 @@ class PtxCtaExecutor:
             return
         _, buf, off = res
         self._record_warp_gmem(tid, pc, opcode, off, nbytes)
+        self._check_natural_align("global", tid, pc, opcode, off, nbytes)
         if off < 0 or off + nbytes > len(buf):
             self.gmem_oobs.append(OobEvent("global", tid, pc, opcode, off, nbytes, len(buf)))
             return
@@ -1924,7 +1978,7 @@ class PtxCtaExecutor:
         max_way = 1
         total_excess = 0
         for (warp_id, epoch, pc, _hit), (opcode, nbytes, lane_addrs) in sorted(self._warp_smem_log.items()):
-            mw, ex, wit = check_warp_bank_conflicts(lane_addrs, nbytes)
+            mw, ex, wit = check_warp_bank_conflicts(lane_addrs, nbytes, is_store=opcode.startswith(("st.", "stmatrix")))
             max_way = max(max_way, mw)
             total_excess += ex
             if mw > 1:
@@ -1980,6 +2034,7 @@ class PtxCtaExecutor:
             tmem_oobs=self.tmem_oobs,
             tmem_packing_errors=self.tmem_packing_errors,
             tma_alignment_errors=self.tma_alignment_errors,
+            alignment_traps=self.alignment_traps,
         )
 
 
@@ -3164,6 +3219,8 @@ class KernelPtxAudit:
 
 
 def _width_name_from_bytes(nb: int) -> str:
+    if nb >= 32:
+        return "b256"
     if nb >= 16:
         return "b128"
     if nb == 8:
@@ -3173,6 +3230,15 @@ def _width_name_from_bytes(nb: int) -> str:
     if nb == 1:
         return "b8"
     return "b32"
+
+
+def _smem_limit_for_arch(arch: str) -> int:
+    a = arch.lower()
+    if "90" in a or "100" in a or "103" in a:
+        return 228 * 1024
+    if "86" in a or "89" in a or "120" in a:
+        return 100 * 1024
+    return 164 * 1024
 
 
 def audit_ptx_module(
@@ -3188,18 +3254,21 @@ def audit_ptx_module(
     compiled NVPTX module (from `clang++`, `nvcc -ptx`, or `cuobjdump --dump-ptx`).
 
     Checks (all strictly inside TileCert's memory-layout & hardware-conformance scope):
-      1. Blackwell `tcgen05` TMEM allocation (`{32,64,128,256,512}`), per-instruction
+      1. Architecture ISA & SMEM capacity conformance: 228 KiB (SM90/SM100), 164 KiB (SM80),
+         100 KiB (SM86/SM89/SM120); rejects `tcgen05`/TMEM on `sm_120` and TMA/`wgmma` on `sm_80`/`sm_89`.
+      2. Blackwell `tcgen05` TMEM allocation (`{32,64,128,256,512}`), per-instruction
          `col_offset + cols_per_instr <= alloc_cols` (even inside full `tcgen05.mma` kernels!),
          and `.packed` vs `.sparse16b` packing consistency.
-      2. Static `.shared` footprint against architecture SMEM capacity (228 KiB SM90/SM100/SM120,
-         164 KiB SM80) and alignment vs TMA (`>= 16B`) / WGMMA & UMMA (`>= 128B`).
-      3. Register-to-local spills (`ld.local` / `st.local` counts).
-      4. Complete inventory of `ldmatrix`, `stmatrix`, `wgmma`, `tcgen05.mma`, and TMA ops.
+      3. Static `.shared` footprint & alignment vs TMA (`>= 16B`) / WGMMA & UMMA (`>= 128B`).
+      4. Register-to-local spills (`ld.local` / `st.local` counts) and complete tensor/TMA inventory.
       5. Automatic CFG-aware symbolic address slicing on `ld.shared`, `st.shared`, `ldmatrix`,
          and `stmatrix` sites across loops (`k`) and branches (`selp`/diamonds), verifying
          warp bank-conflict freedom (with optional native Lean 4 `tilecert-lean check-ptx-expr`).
     """
-    smem_limit = 228 * 1024 if ("90" in arch or "100" in arch or "120" in arch) else 164 * 1024
+    smem_limit = _smem_limit_for_arch(arch)
+    arch_low = arch.lower()
+    is_sm120 = "120" in arch_low
+    is_pre_sm90 = any(tag in arch_low for tag in ("70", "75", "80", "86", "89"))
     # Split into per-entry kernel blocks
     blocks: List[Tuple[str, List[str]]] = []
     cur_name: Optional[str] = None
@@ -3293,6 +3362,10 @@ def audit_ptx_module(
                 errors.append(e)
         if static_smem > smem_limit:
             errors.append(f"static .shared {static_smem}B exceeds {arch} SMEM capacity {smem_limit}B")
+        if is_sm120 and (tc05_mma_ops > 0 or tmem_allocs or tmem_rep.stores or tmem_rep.loads):
+            errors.append(f"tcgen05 / TMEM instructions are unsupported on {arch} (GeForce Blackwell); requires datacenter sm_100a")
+        if is_pre_sm90 and (tma_ops > 0 or wgmma_ops > 0 or tc05_mma_ops > 0 or tmem_allocs):
+            errors.append(f"TMA / wgmma / tcgen05 instructions are unsupported on {arch} (requires sm_90a+)")
         if tma_ops > 0 and large_smem_min_align is not None and large_smem_min_align < 16:
             errors.append(f"TMA kernel has large static .shared buffer with align={large_smem_min_align}B < 16B")
         if (wgmma_ops > 0 or tc05_mma_ops > 0) and large_smem_min_align is not None and large_smem_min_align < 128:
@@ -3339,7 +3412,7 @@ def audit_ptx_module(
                         wit_str: Optional[str] = None
                         for kv in range(iv_iters):
                             lane_addrs = {lane: pr.expr.eval_env({"l": lane, "k": kv}) for lane in range(32)}
-                            mw, _, wit = check_warp_bank_conflicts(lane_addrs, ab)
+                            mw, _, wit = check_warp_bank_conflicts(lane_addrs, ab, is_store=op_s.startswith(("st.", "stmatrix")))
                             if mw > worst_way:
                                 worst_way = mw
                                 if wit is not None and wit_str is None:

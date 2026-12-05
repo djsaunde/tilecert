@@ -548,6 +548,7 @@ def _cmd_check_ptx(argv: list[str]) -> int:
             and not rep.tmem_oobs
             and not rep.tmem_packing_errors
             and not rep.tma_alignment_errors
+            and not rep.has_alignment_trap
         )
         status = "PASS" if ok else "FAIL"
         print(f"[{status}] {rep.summary()}")
@@ -569,6 +570,8 @@ def _cmd_check_ptx(argv: list[str]) -> int:
                 print(f"  first TMEM packing error: {rep.tmem_packing_errors[0]}")
             if rep.tma_alignment_errors:
                 print(f"  first TMA align error: {rep.tma_alignment_errors[0]}")
+            if rep.alignment_traps:
+                print(f"  first alignment trap: {rep.alignment_traps[0]}")
     return 1 if any_fail else 0
 
 
