@@ -38,9 +38,9 @@
   - `utils.py:610-614` disables FA3 for `bf16/fp16 Q` + `fp8 KV` (FA3 requires FP8 Q for FP8 KV), so **even on H100**, `single_prefill_with_kv_cache` / `BatchPrefillWithPagedKVCacheWrapper` / `BatchPrefillWithRaggedKVCacheWrapper` auto-route `(head_dim_qk=192, head_dim_vo=128)` with BF16/FP16 Q + FP8 KV (or NVFP4 KV) to **`backend = "fa2"`**.
   - `_check_head_dim(192, 128, "fa2")` passes (`192 % 64 == 0`, `128 % 64 == 0`), `gen_single_prefill_module` passes (`fp8_enabled = False`), and every C++ `static_assert` in `prefill.cuh` passes.
 - **Triple Failure Mode (Verified Witness):**
-  1. **Non-bijective & OOB `k128B` swizzle (`permuted_smem.cuh:77`):** For 1-byte KV (`upcast_size = 16`) and `HEAD_DIM_QK = 192`, `UPCAST_STRIDE_K = 192 / 16 = 12` (not divisible by 8). On `CTA_TILE_KV = 64` (`768` `b128_t` slots), `i * 12 + (j ^ (i % 8))` produces **124 silent collisions** (e.g. `(4, 8)` and `(5, 5)` both map to `60`) and **4 out-of-bounds slots** past `k_smem` (`(63, 8) -> 771 >= 768`).
-  2. **Truncated load loop + negative `*smem_offset` drift (`prefill.cuh:651, 664` & `723, 737`):** `NUM_MMA_D = 12`, `sizeof(DTypeKV) = 1`. The inner loop executes `NUM_MMA_D / (8 / sizeof(DTypeKV)) = 12 / 8 = 1` iteration (**silently dropping columns `128..191` of K**), advancing `*smem_offset` by `+8`, while line 664/737 subtracts `sizeof(DTypeKV) * NUM_MMA_D = 12` — causing `*smem_offset` to **underflow by `-4` `b128_t` (`-64` bytes) every row**, corrupting `q_smem` immediately preceding `k_smem`!
-  3. **Asymmetric `(64, 128)` FP8 KV loads ZERO K elements (`prefill.cuh:392-393`):** `SWIZZLE_MODE_KV` only inspects `HEAD_DIM_VO == 64`, so `(head_dim_qk=64, head_dim_vo=128)` selects `k128B` with `NUM_MMA_D_QK = 4`, making the K loop bound `4 / 8 = 0` (zero K loads executed!).
+  - **Non-bijective & OOB `k128B` swizzle (`permuted_smem.cuh:77`):** For 1-byte KV (`upcast_size = 16`) and `HEAD_DIM_QK = 192`, `UPCAST_STRIDE_K = 192 / 16 = 12` (not divisible by 8). On `CTA_TILE_KV = 64` (`768` `b128_t` slots), `i * 12 + (j ^ (i % 8))` produces **124 silent collisions** (e.g. `(4, 8)` and `(5, 5)` both map to `60`) and **4 out-of-bounds slots** past `k_smem` (`(63, 8) -> 771 >= 768`).
+  - **Truncated load loop + negative `*smem_offset` drift (`prefill.cuh:651, 664` & `723, 737`):** `NUM_MMA_D = 12`, `sizeof(DTypeKV) = 1`. The inner loop executes `NUM_MMA_D / (8 / sizeof(DTypeKV)) = 12 / 8 = 1` iteration (**silently dropping columns `128..191` of K**), advancing `*smem_offset` by `+8`, while line 664/737 subtracts `sizeof(DTypeKV) * NUM_MMA_D = 12` — causing `*smem_offset` to **underflow by `-4` `b128_t` (`-64` bytes) every row**, corrupting `q_smem` immediately preceding `k_smem`!
+  - **Asymmetric `(64, 128)` FP8 KV loads ZERO K elements (`prefill.cuh:392-393`):** `SWIZZLE_MODE_KV` only inspects `HEAD_DIM_VO == 64`, so `(head_dim_qk=64, head_dim_vo=128)` selects `k128B` with `NUM_MMA_D_QK = 4`, making the K loop bound `4 / 8 = 0` (zero K loads executed!).
 - **Recommended Fix:**
   - Add `static_assert(stride % 8 == 0)` in `smem_t<SwizzleMode::k128B>::get_permuted_offset` (matching `k64B`'s `static_assert(stride == 4)`).
   - Split `SWIZZLE_MODE_K` and `SWIZZLE_MODE_V` (or require 128B-multiple row bytes for 1-byte KV `k128B`: `head_dim_qk % 128 == 0` / `head_dim_vo % 128 == 0` unless `k64B` is selected for 64).
@@ -189,9 +189,9 @@
 
 ## Part 2 — Already Reported Upstream (`NVlabs/CuTe`, `56cc3d0`)
 
-1. **`left_inverse` unhandled `TypeError` crash** (`pycute/layout.py:370-376`, reproducer `left_inverse(Layout((3, 8), (F2(2), F2(6))))` -> `TypeError: F2 Incompatibility: F3 + 1` instead of `ValueError`) — **PR https://github.com/NVlabs/CuTe/pull/8 open**.
-2. **`right_inverse` post-condition violations** (`pycute/layout.py:316-325`): bijective power-of-two `Layout((4, 4, 4), (F2(4), F2(1), F2(18)))` violates `R(A(R(k))) == R(k)` on 32/64 entries (discovered via Lean 4 formal proof attempt after 3,000 random fuzzer trials missed it!), and non-pow2 `Layout((5, 5), (F2(1), F2(2)))` fails at `k = 4` — **Issue https://github.com/NVlabs/CuTe/issues/9 open**.
-3. *(Held back as duplicate of `NVlabs/CuTe#6`):* `composition(F2Layout, IntLayout)` (`composition(Layout(1, F2(1)), Layout(5, 12))` violates distributivity `C(3) = F20 != F36 = A(B(3))`).
+- **`left_inverse` unhandled `TypeError` crash** (`pycute/layout.py:370-376`, reproducer `left_inverse(Layout((3, 8), (F2(2), F2(6))))` -> `TypeError: F2 Incompatibility: F3 + 1` instead of `ValueError`) — **PR https://github.com/NVlabs/CuTe/pull/8 open**.
+- **`right_inverse` post-condition violations** (`pycute/layout.py:316-325`): bijective power-of-two `Layout((4, 4, 4), (F2(4), F2(1), F2(18)))` violates `R(A(R(k))) == R(k)` on 32/64 entries (discovered via Lean 4 formal proof attempt after 3,000 random fuzzer trials missed it!), and non-pow2 `Layout((5, 5), (F2(1), F2(2)))` fails at `k = 4` — **Issue https://github.com/NVlabs/CuTe/issues/9 open**.
+- *(Held back as duplicate of `NVlabs/CuTe#6`):* `composition(F2Layout, IntLayout)` (`composition(Layout(1, F2(1)), Layout(5, 12))` violates distributivity `C(3) = F20 != F36 = A(B(3))`).
 
 ---
 
@@ -199,22 +199,22 @@
 
 Documented explicitly to keep precision high and avoid noisy reports:
 
-1. **FlashAttention-4 `flash_fwd_combine.py:183-191` LSE swizzles:** All 5 tile sizes (`8, 16, 32, 64, 128`) **formally proved 0 bank conflicts** in Lean 4 (`fa4_combine_lse_all_sizes_bcf`).
-2. **FlashInfer `mamba/kernel_checkpointing_ssu_common.cuh:194-228` (`Swizzle<3, 3, 3>` on FP32):** Intentionally floored `M = 3` for `LDS.64 float2` fragment loads (explicitly documented in comments) — **NOT a bug**.
-3. **FlashInfer `permuted_smem.cuh:85-104` (`advance_offset_by_column`):** Exhaustively verified across `k128B` and `k64B` — **0 mismatches**.
-4. **CUTLASS `tensorop_gemm.py:859` (`sC` `Swizzle<3, 3, 4>`):** Verified conflict-free for `k = 128` FP16 (256B epilogue) — **NOT a bug**.
-5. **`deepseek-ai/FlashMLA` SM100 swizzles (`dequant_utils.cuh:56-110`, `DequantRows`):** Verified **0 bank conflicts** across `STS.128`, FP4 `LDS.32`, and FP8 `LDS.64` (including their `0,2,1,3` bit-swap for `stride % 128 == 32`).
-6. **`deepseek-ai/DeepGEMM` SM100 epilogues (`sm100_store_cd.cuh`, `sm100_store_cd_swap_ab.cuh`):** Verified **0 bank conflicts** and exact TMA swizzle parity across `kSwizzleCDMode in {32, 64, 128}`.
-7. **`vllm-project/vllm` custom kernels (`dsv3_fused_a_gemm.cu`, `qwen4_exp/hc_up_gate_mix.cu`, `quantization/awq/gemm_kernels.cu`, `quantization/marlin/marlin_template.h`):** Verified **0 bank conflicts** on `ldmatrix.x4` and `ld_shared_v4`/`st_shared_v4` (note: Marlin's `transform_a` line 640 `a*row + (i%a) ^ (row%8)` has a `+`-over-`^` precedence quirk that stays safe because `a_gl_rd_delta_o` is always a multiple of 8).
+- **FlashAttention-4 `flash_fwd_combine.py:183-191` LSE swizzles:** All 5 tile sizes (`8, 16, 32, 64, 128`) **formally proved 0 bank conflicts** in Lean 4 (`fa4_combine_lse_all_sizes_bcf`).
+- **FlashInfer `mamba/kernel_checkpointing_ssu_common.cuh:194-228` (`Swizzle<3, 3, 3>` on FP32):** Intentionally floored `M = 3` for `LDS.64 float2` fragment loads (explicitly documented in comments) — **NOT a bug**.
+- **FlashInfer `permuted_smem.cuh:85-104` (`advance_offset_by_column`):** Exhaustively verified across `k128B` and `k64B` — **0 mismatches**.
+- **CUTLASS `tensorop_gemm.py:859` (`sC` `Swizzle<3, 3, 4>`):** Verified conflict-free for `k = 128` FP16 (256B epilogue) — **NOT a bug**.
+- **`deepseek-ai/FlashMLA` SM100 swizzles (`dequant_utils.cuh:56-110`, `DequantRows`):** Verified **0 bank conflicts** across `STS.128`, FP4 `LDS.32`, and FP8 `LDS.64` (including their `0,2,1,3` bit-swap for `stride % 128 == 32`).
+- **`deepseek-ai/DeepGEMM` SM100 epilogues (`sm100_store_cd.cuh`, `sm100_store_cd_swap_ab.cuh`):** Verified **0 bank conflicts** and exact TMA swizzle parity across `kSwizzleCDMode in {32, 64, 128}`.
+- **`vllm-project/vllm` custom kernels (`dsv3_fused_a_gemm.cu`, `qwen4_exp/hc_up_gate_mix.cu`, `quantization/awq/gemm_kernels.cu`, `quantization/marlin/marlin_template.h`):** Verified **0 bank conflicts** on `ldmatrix.x4` and `ld_shared_v4`/`st_shared_v4` (note: Marlin's `transform_a` line 640 `a*row + (i%a) ^ (row%8)` has a `+`-over-`^` precedence quirk that stays safe because `a_gl_rd_delta_o` is always a multiple of 8).
 
 ---
 
 ## Part 4 — Validated `TileCert` Engine Upgrades
 
-1. **[ConsistencyModel.lean](file:///home/dan/Documents/code/verify/CuteLean/Hardware/ConsistencyModel.lean)** (58/58 `lake build` jobs, `1.35s`, zero warnings, pure `[propext, Quot.sound]`):
+- **[ConsistencyModel.lean](file:///home/dan/Documents/code/verify/CuteLean/Hardware/ConsistencyModel.lean)** (58/58 `lake build` jobs, `1.35s`, zero warnings, pure `[propext, Quot.sound]`):
    - Formalizes `InBounds2D`, `Injective2D`, `ProducerConsumerConsistent`, `TmaBaseAligned`, and `StepSound`.
    - Formally disproves our bugs in `FlashInfer`, `TileLang`, and `ThunderKittens`, and **universally proves** (for all `rows` and all `stride % 8 == 0`) the `FlashInfer` and `TileLang` fixes.
-2. **[ptx_layout_probe.py](file:///home/dan/Documents/code/verify/scripts/ptx_layout_probe.py)** (validated against real `clang++ 18.1.3 -O2` NVPTX assembly + NVIDIA `ptxas 12.9.86`):
+- **[ptx_layout_probe.py](file:///home/dan/Documents/code/verify/scripts/ptx_layout_probe.py)** (validated against real `clang++ 18.1.3 -O2` NVPTX assembly + NVIDIA `ptxas 12.9.86`):
    - Automatically backward-slices `ld.shared`/`st.shared`/`ldmatrix`/`stmatrix`/`cp.async` SSA DAGs directly from real `-O2` PTX and catches all 3 bug classes (`FlashInfer` 124 collisions + 4 OOB, `ThunderKittens` 192/256 producer-consumer mismatches, `CUTLASS` `max_way=2, excess=4`) with zero source-level DSL parser and zero GPU.
 
 ---
@@ -239,7 +239,7 @@ All 8 new PRs were empirically verified (live Modal A100/H100 + Nsight Compute `
 
 ---
 
-## 9. Maximum-Coverage Hopper (`sm_90a`) & Blackwell (`sm_100a` / `sm_120a`) `nvcc 12.8 -ptx` Sweep
+## Maximum-Coverage Hopper (`sm_90a`) & Blackwell (`sm_100a` / `sm_120a`) `nvcc 12.8 -ptx` Sweep
 
 Using CPU-only Modal `nvcc 12.8 -ptx` (`nvidia/cuda:12.8.0-devel-ubuntu22.04`, zero GPU required) feeding real `-O2` NVPTX directly into `TileCert v2` (`PtxCtaExecutor`), we swept **60 additional Hopper/Blackwell kernels** across `ThunderKittens`, `FlashInfer`, `vLLM`, and `SGLang` (`scripts/sweep_hopper_nvcc.py`, `scripts/sweep_tk_blackwell_nvcc.py`, `scripts/sweep_vllm_sglang_nvcc.py`, `scripts/sweep_flashinfer_hopper_blackwell_nvcc.py`):
 
@@ -259,7 +259,7 @@ Using CPU-only Modal `nvcc 12.8 -ptx` (`nvidia/cuda:12.8.0-devel-ubuntu22.04`, z
 | 14 | `HazyResearch/ThunderKittens` | `include/ops/group/memory/tile/tensor_to_register.cuh:39-53` vs `255-313`, `tensor.cuh:57` | `sm_100a` | Blackwell TMEM `bf16`/`half` pack/stride mismatch + 2× TMEM OOB | Emitted SM100a PTX: `tcgen05.st.16x128b.x4.b32` (packed, 16 cols) vs `tcgen05.ld.16x128b.x2.pack::16b.b32` (sparse, 32 cols = 2× `alloc_cols`) |
 
 
-### 9.1 Upstream PRs Opened From the Hopper/Blackwell `nvcc 12.8 -ptx` Sweep
+### Upstream PRs Opened From the Hopper/Blackwell `nvcc 12.8 -ptx` Sweep
 
 | # | Repo | PR URL | Scope | Verification |
 |---|---|---|---|---|

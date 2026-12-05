@@ -153,9 +153,9 @@ def swizzle_op (B M S : Nat) (addr : BitVec 32) : BitVec 32 :=
 
 We mechanically verify:
 
-1. `swizzle_op(B, M, S)` is an involution: `swizzle_op(B, M, S) (swizzle_op(B, M, S) addr) = addr`.  
-2. Bijectivity: For any fixed bounded memory window, the swizzle operation preserves cardinality and does not alias distinct addresses.  
-3. Hardware TMA swizzling modes (including 128B, 64B, and 32B TMA swizzling on Hopper SM90) conform precisely to `Swizzle(B, M, S)` specifications.
+- `swizzle_op(B, M, S)` is an involution: `swizzle_op(B, M, S) (swizzle_op(B, M, S) addr) = addr`.  
+- Bijectivity: For any fixed bounded memory window, the swizzle operation preserves cardinality and does not alias distinct addresses.  
+- Hardware TMA swizzling modes (including 128B, 64B, and 32B TMA swizzling on Hopper SM90) conform precisely to `Swizzle(B, M, S)` specifications.
 
 ## **4.2 Automated Hardware-Property Tactics**
 
@@ -171,9 +171,9 @@ An on-chip shared-memory configuration comprises 32 distinct physical banks, int
 
 The tactic `prove_bank_conflict_free` automates this analysis:
 
-1. Unrolls the finite domain `LaneIdx in [0, 31]` for each transaction phase `v`.  
-2. Transforms the layout offset calculations into a bitvector arithmetic statement over `BitVec 32`.  
-3. Discharges the non-aliasing goal via Lean 4's verified bit-blaster `bv_decide`, or dispatches to an external certified SAT/SMT backend via Lean's verified reflection. If conflicts exist, the tactic returns the conflicting lane pair `(l1, l2)` and the conflicting bank index as a concrete counterexample.
+- Unrolls the finite domain `LaneIdx in [0, 31]` for each transaction phase `v`.  
+- Transforms the layout offset calculations into a bitvector arithmetic statement over `BitVec 32`.  
+- Discharges the non-aliasing goal via Lean 4's verified bit-blaster `bv_decide`, or dispatches to an external certified SAT/SMT backend via Lean's verified reflection. If conflicts exist, the tactic returns the conflicting lane pair `(l1, l2)` and the conflicting bank index as a concrete counterexample.
 
 ### **Global Memory Coalescing (`prove_coalesced`)**
 
@@ -187,8 +187,8 @@ Given a thread-to-global-memory layout `L_global : LaneIdx -> GlobalOffset`, the
 
 Dynamic kernel launches specify tensor dimension bounds at runtime. The `prove_in_bounds` tactic establishes that for any multidimensional coordinate bounded by dynamic parameters `N_0, N_1, ...`:
 
-1. Every evaluated linear address satisfies `0 <= layout(c) < AllocatedBufferBytes`.  
-2. All intermediate sub-expressions in the integer evaluation pipeline remain within `[0, 2^31 - 1]` (or `[0, 2^32 - 1]`), formally proving the absence of silent 32-bit address truncation bugs.
+- Every evaluated linear address satisfies `0 <= layout(c) < AllocatedBufferBytes`.  
+- All intermediate sub-expressions in the integer evaluation pipeline remain within `[0, 2^31 - 1]` (or `[0, 2^32 - 1]`), formally proving the absence of silent 32-bit address truncation bugs.
 
 ## **4.3 Code Extraction & Compiler Integration**
 
@@ -233,9 +233,9 @@ We establish three concrete, quantifiable targets for the verification engine:
 +---------------------------------------------------------------------------------------+
 ```
 
-1. **Proof Automation Rate:** The percentage of real-world production layouts discharged completely automatically by `prove_bank_conflict_free` and `prove_in_bounds` without requiring user-provided inductive lemmas or manual Lean proof scripts.  
-2. **Verification Latency:** The end-to-end wall-clock time required for Lean 4 to typecheck and discharge layout proofs. The target is under 2 seconds per tile layout, enabling seamless integration into continuous integration (CI) workflows.  
-3. **Discrepancy Cross-Validation:** We will validate Lean's static guarantees against physical hardware by running test kernels on NVIDIA H100 (SM90) and B200 (SM100) GPUs. We will systematically mutate production layouts—inverting strides, altering swizzle bits, or modifying tile padding—and assert that Lean 4 flags a proof failure if and only if Nsight Compute reports non-zero `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` events or hardware alignment exceptions.
+- **Proof Automation Rate:** The percentage of real-world production layouts discharged completely automatically by `prove_bank_conflict_free` and `prove_in_bounds` without requiring user-provided inductive lemmas or manual Lean proof scripts.  
+- **Verification Latency:** The end-to-end wall-clock time required for Lean 4 to typecheck and discharge layout proofs. The target is under 2 seconds per tile layout, enabling seamless integration into continuous integration (CI) workflows.  
+- **Discrepancy Cross-Validation:** We will validate Lean's static guarantees against physical hardware by running test kernels on NVIDIA H100 (SM90) and B200 (SM100) GPUs. We will systematically mutate production layouts—inverting strides, altering swizzle bits, or modifying tile padding—and assert that Lean 4 flags a proof failure if and only if Nsight Compute reports non-zero `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` events or hardware alignment exceptions.
 
 # **6\. Project Milestones (16 Weeks)**
 

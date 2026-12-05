@@ -6,44 +6,44 @@
 
 ---
 
-## 1. Local Environment & Toolchain Strategy
+## Local Environment & Toolchain Strategy
 
-### 1.1 Architectural Decisions Tailored to This Machine
-1. **Lean 4.36.0 (`Init` + `Std` only — NO Mathlib):**
+### Architectural Decisions Tailored to This Machine
+- **Lean 4.36.0 (`Init` + `Std` only — NO Mathlib):**
    - Lean 4.36.0 ships with native `BitVec`, `omega`, `grind`, and `bv_decide` (with bundled CaDiCaL + binary LRAT checker) in core `Init`/`Std`.
    - Avoiding `mathlib4` keeps RAM usage under ~2.5 GiB (safe on 15 GiB RAM), eliminates multi-GB `.olean` cache fetches, and keeps incremental `lake build` times under ~10–20 seconds on 4 cores.
    - Pin toolchain in `lean-toolchain` to `leanprover/lean4:v4.36.0` (upgrade only intentionally at phase boundaries).
    - Cap parallel Lake jobs with `LEAN_NUM_THREADS=4 lake build` (or `LEAN_NUM_THREADS=4`) to prevent memory spikes during heavy `bv_decide` elaboration.
-2. **CPU-Only Dual Differential Oracle (PyCuTe + Real CUTLASS C++20):**
+- **CPU-Only Dual Differential Oracle (PyCuTe + Real CUTLASS C++20):**
    - Shallow-clone `NVIDIA/cutlass` into `third_party/cutlass` (git-ignored or pinned submodule).
    - **Oracle A (Python):** `third_party/cutlass/python/pycute` (pure Python 3.12, zero CUDA dependencies) driven by `pytest` + `hypothesis` in a `uv`-managed `.venv`.
    - **Oracle B (C++20):** `third_party/cutlass/include/cute/` compiled directly on CPU using already-installed `g++ 13.3.0` / `clang++ 18.1.3` with `-std=c++20 -Ithird_party/cutlass/include` (verified: `cute/config.hpp` expands `CUTE_HOST_DEVICE` to `inline` when `__CUDACC__` is undefined — zero CUDA toolkit needed!).
-3. **Remote GPU Scope Isolation:**
+- **Remote GPU Scope Isolation:**
    - **Weeks 1–14:** 100% local on `dan-Galago-Pro`.
    - **Weeks 14–15 (Phase 4.3 only):** Rent ~4–8 GPU-hours total (e.g., Modal, Lambda, or RunPod) on 1× H100 (SM90) and 1× B200 (SM100) strictly to run the automated Nsight Compute (`ncu`) cross-validation harness on positive + systematically mutated kernels.
 
-### 1.2 Day-1 Bootstrap Commands (Run Once to Initialize Machine)
+### Day-1 Bootstrap Commands (Run Once to Initialize Machine)
 ```bash
-# 1. Install elan & Lean 4.36.0
+# Install elan & Lean 4.36.0
 curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
 source ~/.profile
 lean --version && lake --version
 
-# 2. Initialize git repo & Lake workspace in /home/dan/Documents/code/verify
+# Initialize git repo & Lake workspace in /home/dan/Documents/code/verify
 cd /home/dan/Documents/code/verify
 git init
 lake init CuteVerify lib.lean   # then configure lean-toolchain + lakefile.toml
 
-# 3. Fetch CUTLASS reference headers + PyCuTe (shallow, ~150 MB)
+# Fetch CUTLASS reference headers + PyCuTe (shallow, ~150 MB)
 git clone --depth 1 https://github.com/NVIDIA/cutlass.git third_party/cutlass
 
-# 4. Create Python environment via uv for differential fuzzing & CuTe DSL tests
+# Create Python environment via uv for differential fuzzing & CuTe DSL tests
 uv venv .venv
 uv pip install --python .venv/bin/python pytest hypothesis
 # Optional (for CuTe DSL importer syntax validation):
 # uv pip install --python .venv/bin/python nvidia-cutlass-dsl
 
-# 5. Smoke-test host-only CUTLASS C++20 compilation on this laptop (no nvcc!)
+# Smoke-test host-only CUTLASS C++20 compilation on this laptop (no nvcc!)
 g++ -std=c++20 -O2 -Ithird_party/cutlass/include -x c++ - -o /tmp/cute_smoke << 'EOF'
 #include <cute/layout.hpp>
 #include <cute/swizzle.hpp>
@@ -60,7 +60,7 @@ EOF
 
 ---
 
-## 2. Repository & Lean 4 Module Architecture
+## Repository & Lean 4 Module Architecture
 
 ```text
 /home/dan/Documents/code/verify/
@@ -118,7 +118,7 @@ EOF
 
 ---
 
-## 3. 16-Week Phased Roadmap, Deliverables & Verification Gates
+## 16-Week Phased Roadmap, Deliverables & Verification Gates
 
 ### Phase 1 (Weeks 1–4): Core Layout Algebra & Differential Fuzzing Foundation
 **Goal:** Machine-checked core CuTe representation (`arXiv:2603.02298v2` §§2–3.3) with zero `sorry` and automated differential testing against PyCuTe and host C++20 CUTLASS from Week 2 onward.
@@ -168,14 +168,14 @@ EOF
 
 ---
 
-## 4. Hardware Cross-Validation Protocol (Remote H100 / B200)
+## Hardware Cross-Validation Protocol (Remote H100 / B200)
 
 Since `dan-Galago-Pro` has no NVIDIA GPU, isolate all GPU execution into `tests/gpu_validation/`:
-1. **Local preparation (Weeks 13–14, CPU-only):**
+- **Local preparation (Weeks 13–14, CPU-only):**
    - Generate standalone `.cu` micro-benchmark harnesses from the Lean-exported C++20 headers (`#include "verified_layouts.hpp"`), instantiating:
      - Positive (Lean-verified) layouts across SM90 (`wgmma`, `ldmatrix`, `ld.shared.b32/b64/b128`, TMA) and SM100 (`tcgen05`, `SW128_32B`).
      - Systematic mutations (e.g., `Swizzle<3,3,3>` → `Swizzle<2,3,3>` or `Swizzle<0,3,3>`, stride +1/-1, base offset +4B/+8B, head dim 192 unpadded vs padded).
-2. **Remote execution (Week 15, ~2–4 hrs H100 + ~2–4 hrs B200):**
+- **Remote execution (Week 15, ~2–4 hrs H100 + ~2–4 hrs B200):**
    - Compile with `nvcc -std=c++20 -arch=sm_90a` (H100) and `-arch=sm_100a` (B200).
    - Profile via:
      ```bash
@@ -193,7 +193,7 @@ Since `dan-Galago-Pro` has no NVIDIA GPU, isolate all GPU execution into `tests/
 
 ---
 
-## 5. Updated Risk Register & Mitigations
+## Updated Risk Register & Mitigations
 
 | Risk | Severity | Concrete Mitigation |
 | :--- | :--- | :--- |
@@ -205,9 +205,9 @@ Since `dan-Galago-Pro` has no NVIDIA GPU, isolate all GPU execution into `tests/
 
 ---
 
-## 6. Immediate Next Action Checklist (Ready to Start Now)
+## Immediate Next Action Checklist (Ready to Start Now)
 
 When you are ready to begin implementation on this machine:
-1. Run the **Day-1 Bootstrap Commands** in Section 1.2 (install `elan` + Lean 4.36.0, clone `third_party/cutlass`, create `.venv`, run the host C++20 CuTe smoke test).
-2. Review and confirm any preferred project name / repo license (e.g., Apache-2.0 or BSD-3-Clause to match CUTLASS) and target paper venue.
-3. Kick off **Phase 1, Week 1**: `CuteVerify/Core/HTuple.lean` and `CuteVerify/Core/Shape.lean` with colexicographical `idx2crd`/`crd2idx` bijection proofs.
+- Run the **Day-1 Bootstrap Commands** in Section 1.2 (install `elan` + Lean 4.36.0, clone `third_party/cutlass`, create `.venv`, run the host C++20 CuTe smoke test).
+- Review and confirm any preferred project name / repo license (e.g., Apache-2.0 or BSD-3-Clause to match CUTLASS) and target paper venue.
+- Kick off **Phase 1, Week 1**: `CuteVerify/Core/HTuple.lean` and `CuteVerify/Core/Shape.lean` with colexicographical `idx2crd`/`crd2idx` bijection proofs.

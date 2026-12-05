@@ -5,7 +5,7 @@
 
 ---
 
-## 1. Completed Milestones
+## Completed Milestones
 
 ### Milestone 1 — Full NVPTX CFG/Loop/Predicate Engine & Real-Header Compiler Driver
 - **[scripts/tilecert_ptx.py](file:///home/dan/Documents/code/verify/scripts/tilecert_ptx.py):**
@@ -48,7 +48,7 @@ Run via [scripts/sweep_ptx_v2.py](file:///home/dan/Documents/code/verify/scripts
 
 ---
 
-## 2. Hard Verification Gate Results
+## Hard Verification Gate Results
 
 | Gate | Command | Result |
 |---|---|---|

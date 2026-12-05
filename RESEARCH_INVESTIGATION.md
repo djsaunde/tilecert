@@ -6,26 +6,26 @@
 
 ---
 
-## 1. Executive Verdict
+## Executive Verdict
 
 **The research proposal is strong, timely, and well-scoped — with high publication and practical impact potential — and is ~95% executable on this local CPU-only laptop.**
 
 However, primary-source verification against Cris Cecka's CuTe paper (`arXiv:2603.02298v2`), NVIDIA CUTLASS source headers (`include/cute/*.hpp`), PyCuTe (`python/pycute/*.py`), Meta's `lean_kernel_verify`, and `TensorLean` (`arXiv:2612.05654`) uncovered **six substantive technical bugs/gaps in the proposal's specification** and **several factual/positioning adjustments** that must be corrected before writing Lean 4 code. Fixing these upfront avoids weeks of chasing unprovable theorems or building a bank-conflict model that produces false positives against Nsight Compute.
 
 ### Top Takeaways
-1. **Strong strategic niche confirmed:** Neither `TensorLean` (post-hoc PTX functional correctness) nor Meta's `lean_kernel_verify` (concrete case-file PTX safety via `native_decide`) verifies **symbolic CuTe layout algebra**, **shared-memory bank-conflict freedom**, **global memory coalescing**, or **TMA/WGMMA/UMMA swizzle-atom conformance**.
-2. **Six spec issues must be fixed before coding:**
+- **Strong strategic niche confirmed:** Neither `TensorLean` (post-hoc PTX functional correctness) nor Meta's `lean_kernel_verify` (concrete case-file PTX safety via `native_decide`) verifies **symbolic CuTe layout algebra**, **shared-memory bank-conflict freedom**, **global memory coalescing**, or **TMA/WGMMA/UMMA swizzle-atom conformance**.
+- **Six spec issues must be fixed before coding:**
    - The proposal's `swizzle_op` swaps `B` and `M` relative to CUTLASS's `cute::Swizzle<B, M, S>`, omits negative `S`, and omits the required `|S| >= B` precondition (without which involution is **false**).
    - Unconditional layout composition `(L1 ∘ L2)(c) = L1(L2(c))` is **mathematically false** without CuTe's stride/shape divisibility conditions — `ComposedLayout<Outer, Offset, Inner>` must be a first-class type.
    - The bank-conflict equation `(L_TV(l1, v) / 4) mod 32 = (L_TV(l2, v) / 4) mod 32` over all 32 lanes ignores **access width** (64-bit half-warp / 128-bit quarter-warp multi-phase transactions and multi-bank footprints), **word-level broadcasts**, and **hardware descriptor-driven reads** (`wgmma`, `tcgen05`, TMA).
    - CuTe coordinates are **colexicographical** (column-major / innermost-first), not lexicographical, and strides generalize to **integer-semimodules** (`arXiv:2603.02298v2` §2.3.1).
    - Global coalescing `max - min < CacheLineBytes` both rejects valid 128-bit vectorized loads (`512B` span = 100% coalesced) and misses unaligned cache-line crossings; it must be formulated over **distinct 32-byte sectors**.
    - Direct `BitVec 32` bit-blasting across 496 lane pairs risks exceeding the `< 2.0s` latency budget unless reduced to the swizzle window (`BitVec 7`–`BitVec 10`) with a reusable modular lifting lemma.
-3. **Excellent fit for this laptop:** Lean 4.36.0 (`Init` + `Std` with built-in `BitVec`, `omega`, `grind`, and `bv_decide`/CaDiCaL — **without Mathlib**), PyCuTe, and host-compiled CUTLASS C++20 CuTe headers (`g++ 13.3` / `clang++ 18.1`, no CUDA toolkit required) all run natively on CPU within 15 GiB RAM. Only final Nsight Compute hardware counter validation requires ~4–8 hours of remote H100/B200 GPU time.
+- **Excellent fit for this laptop:** Lean 4.36.0 (`Init` + `Std` with built-in `BitVec`, `omega`, `grind`, and `bv_decide`/CaDiCaL — **without Mathlib**), PyCuTe, and host-compiled CUTLASS C++20 CuTe headers (`g++ 13.3` / `clang++ 18.1`, no CUDA toolkit required) all run natively on CPU within 15 GiB RAM. Only final Nsight Compute hardware counter validation requires ~4–8 hours of remote H100/B200 GPU time.
 
 ---
 
-## 2. Primary-Source Literature & Competitive Verification
+## Primary-Source Literature & Competitive Verification
 
 Every citation and competitive claim in the proposal was checked directly against primary sources (arXiv PDFs/abstracts, GitHub repositories, and CUTLASS headers):
 
@@ -36,7 +36,7 @@ Every citation and competitive claim in the proposal was checked directly agains
 | **TensorLean** (Qiang, Yang, Rong, Gu — Columbia / CertiK, [`arXiv:2612.05654`](https://arxiv.org/abs/2612.05654), Dec 3, 2026) | Post-hoc PTX verification (SM70–SM90); discovered 72 bugs across production CUDA libraries. | **Confirmed real**, but **two factual errors** in proposal: (1) uncovered **66 unique bugs** (across 888 of 2,078 instances in 143 kernels), not 72; (2) covers **FlashAttention-4 (Blackwell SM100)** as well as FA-2/3, DeepGEMM, and Liger Kernel. | Completely complementary: TensorLean verifies functional correctness, data-race freedom, termination, and FP round-off bounds of compiled PTX — **not** symbolic layout algebra, bank conflicts, or coalescing. Fix the "66 bugs" and "SM70–SM100" details in any paper/proposal revision. |
 | **lean_kernel_verify (LKV)** (Meta, [`facebookresearch/lean_kernel_verify`](https://github.com/facebookresearch/lean_kernel_verify), Nov 2026, Lean 4.34.0) | Lowers Triton/TLX & CuTe DSL IR into Lean 4 for safety properties (bounds, hangs, races, barriers). | **Confirmed.** Translates compiled PTX to KIR and checks 9 safety specs (`P0-1`..`P0-7`, `P1-1`..`P1-2`) on **concrete case-file inputs** using `native_decide`. README explicitly states: *"Verdicts cover the inputs of the case file, not every shape. LKV does not check numerics, performance, or race and deadlock freedom in general."* | **Crucial differentiation:** LKV's `P0-1` already checks concrete global bounds & `i32`/`i64` wrap on Blackwell CuTe DSL kernels. Our paper must emphasize **3 unique advantages over LKV**: (1) **symbolic/universal** quantification over dynamic shapes `M, N, K`, (2) **performance-critical memory layout guarantees** (bank-conflict freedom, coalescing, swizzle-atom conformance) that LKV omits, and (3) **kernel-checked proofs** (`bv_decide` LRAT + `omega`/`grind`) without `native_decide`'s compiler-trust assumption. |
 
-### 2.1 Critical Prior Art Missing from the Proposal (Deep-Dive Findings)
+### Critical Prior Art Missing from the Proposal (Deep-Dive Findings)
 
 A broader sweep across GitHub, arXiv, and 2025–2026 PL/architecture venues uncovered **nine additional directly relevant works** omitted from the proposal — including **two existing Lean 4 CuTe formalizations** and a **POPL 2026 mechanized bank-conflict analyzer**:
 
@@ -52,7 +52,7 @@ A broader sweep across GitHub, arXiv, and 2025–2026 PL/architecture venues unc
 | **ISL Layout Modeling** (Bhaskaracharya, Acharya, Hagedorn, Grover — NVIDIA) | [`arXiv:2511.10374`](https://arxiv.org/abs/2511.10374) (Nov 2025) | Encodes CuTe and Triton Linear Layouts into the Integer Set Library (ISL) for compiler transformations. | Unverified C/ISL compiler analysis — no machine-checked proofs or bank-conflict tactic suite. |
 | **LEGO** / **Axe (TIRx)** | `arXiv:2505.08091` (2025) / `arXiv:2601.19092` (2026) | Layout DSLs for GPU code generation. | Codegen languages, not formal verification frameworks. |
 
-### 2.2 Strategic Pivot Recommendation (Avoid Redundancy!)
+### Strategic Pivot Recommendation (Avoid Redundancy!)
 Because **`audenvenn/layouts-and-carries` (Nov 20, 2026)** already mechanized core flat CuTe algebra (`coalesce`, carry-defect `compose`, basic `swizzle_involutive`) in Lean 4, and **LKV / TensorLean / TxVerify** already own PTX safety/functional verification:
 - **Do NOT spend months re-proving pure flat CuTe layout algebra as the headline contribution.** Keep the algebraic core lean, fast, zero-Mathlib, and focused on what real kernels actually need (including `complement`, `logical_divide`, `ComposedLayout`, `upcast`/`downcast`, and exact `Swizzle<B,M,S>` with signed `S` and `|S| ≥ B`).
 - **Make the headline contribution the completely unclaimed space:** **Automated, kernel-checked Lean 4 verification of GPU memory-layout *performance & hardware conformance* for swizzled CuTe / Hopper (`wgmma`/TMA) & Blackwell (`tcgen05`/TMA) kernels** — covering multi-width/multi-phase shared-memory bank conflicts (`b8`–`b128`, `ldmatrix`), 32B-sector global coalescing, descriptor legality, `<2s` `bv_decide`+`omega` tactics with counterexamples, CUTLASS C++20/CuTe DSL bridging, and empirical H100/B200 Nsight Compute cross-validation.
@@ -60,7 +60,7 @@ Because **`audenvenn/layouts-and-carries` (Nov 20, 2026)** already mechanized co
 
 ---
 
-## 3. Technical & Mathematical Deep-Dive: 6 Bugs & Gaps to Fix
+## Technical & Mathematical Deep-Dive: 6 Bugs & Gaps to Fix
 
 ### Finding 1 (Critical): `Swizzle<B, M, S>` Parameter Swap, Signed Shift, and Missing Involution Precondition
 **Proposal (Section 4.1):**
@@ -83,9 +83,9 @@ def swizzle_op (B M S : Nat) (addr : BitVec 32) : BitVec 32 :=
   - `apply(offset) = offset ^^^ shiftr (offset &&& yyy_msk) S`
 
 **Why this matters:**
-1. Swapping `B` and `M` silently mis-verifies every asymmetric swizzle atom — including Hopper/Blackwell `Swizzle<1,4,3>` (32B), `Swizzle<2,4,3>` (64B), `Swizzle<3,4,3>` (128B), and Blackwell `Swizzle<2,5,2>` (128B w/ 32B base)!
-2. Without `|S| ≥ B`, `yyy_msk` and `zzz_msk` **overlap**, so `swizzle_op` is **not an involution** (e.g., for `B=2, M=0, S=1`, `yyy_msk = 0b110`, `zzz_msk = 0b011`, and `swizzle(swizzle(0b100)) = 0b111 ≠ 0b100`).
-3. **Byte-space vs element-space swizzling (`upcast`/`downcast`):** In `include/cute/atom/mma_traits_sm90_gmma.hpp` and `mma_traits_sm100.hpp`, hardware atoms are defined in **bits** (e.g., `Swizzle<3,4,3>` with `smem_ptr_flag`, or `Swizzle<2,5,2>` for Blackwell `SW128_32B`) and converted to element indices via `upcast<sizeof_bits<T>>` (yielding e.g. `Swizzle<3,3,3>` for FP16/BF16 and `Swizzle<3,2,3>` for FP32). Formalizing `upcast`/`downcast` and byte-offset normalization is essential to match real CUTLASS headers!
+- Swapping `B` and `M` silently mis-verifies every asymmetric swizzle atom — including Hopper/Blackwell `Swizzle<1,4,3>` (32B), `Swizzle<2,4,3>` (64B), `Swizzle<3,4,3>` (128B), and Blackwell `Swizzle<2,5,2>` (128B w/ 32B base)!
+- Without `|S| ≥ B`, `yyy_msk` and `zzz_msk` **overlap**, so `swizzle_op` is **not an involution** (e.g., for `B=2, M=0, S=1`, `yyy_msk = 0b110`, `zzz_msk = 0b011`, and `swizzle(swizzle(0b100)) = 0b111 ≠ 0b100`).
+- **Byte-space vs element-space swizzling (`upcast`/`downcast`):** In `include/cute/atom/mma_traits_sm90_gmma.hpp` and `mma_traits_sm100.hpp`, hardware atoms are defined in **bits** (e.g., `Swizzle<3,4,3>` with `smem_ptr_flag`, or `Swizzle<2,5,2>` for Blackwell `SW128_32B`) and converted to element indices via `upcast<sizeof_bits<T>>` (yielding e.g. `Swizzle<3,3,3>` for FP16/BF16 and `Swizzle<3,2,3>` for FP32). Formalizing `upcast`/`downcast` and byte-offset normalization is essential to match real CUTLASS headers!
 
 **Verified CUTLASS Hardware TMA/WGMMA/UMMA Swizzle Table (`copy_traits_sm90_tma_swizzle.hpp`, `mma_traits_sm90_gmma.hpp`, `mma_traits_sm100.hpp`):**
 | Hardware Mode | Arch | Byte-Space `Swizzle<B,M,S>` | Base Atom | Swizzle Span |
@@ -108,9 +108,9 @@ def swizzle_op (B M S : Nat) (addr : BitVec 32) : BitVec 32 :=
 - The explicit `Offset` field is **critical** for slicing/tiling swizzled shared memory tensors (keeping the swizzle aligned to the base pointer while shifting the sub-tile coordinate).
 
 **Fix:**
-1. Model `compose : Layout → Layout → Option Layout` (plus an explicit decidable `Composable A B` predicate), proving:
+- Model `compose : Layout → Layout → Option Layout` (plus an explicit decidable `Composable A B` predicate), proving:
    `Composable A B → (compose A B = some R) → ∀ c, R.eval c = A.eval (B.eval c)`.
-2. Make `ComposedLayout` (combining `Swizzle` or `Layout`, an `Int` offset, and an inner `Layout`) a first-class type in Phase 2, with verified slicing (`slice_and_offset`) and tiling laws.
+- Make `ComposedLayout` (combining `Swizzle` or `Layout`, an `Int` offset, and an inner `Layout`) a first-class type in Phase 2, with verified slicing (`slice_and_offset`) and tiling laws.
 
 ---
 
@@ -121,14 +121,14 @@ def swizzle_op (B M S : Nat) (addr : BitVec 32) : BitVec 32 :=
 for all l1 ≠ l2 in [0, 31]
 ```
 **Why this will cause false positives / false negatives vs Nsight Compute:**
-1. **Multi-word access widths split warps into sub-warp transaction phases** on NVIDIA GPUs (SM70–SM120):
+- **Multi-word access widths split warps into sub-warp transaction phases** on NVIDIA GPUs (SM70–SM120):
    - **1B / 2B / 4B (`ld.shared.b8/b16/b32`)**: 1 phase of **32 lanes** (`0..31`); each lane touches 1 bank (`(addr / 4) mod 32`).
    - **8B (`ld.shared.b64`)**: **2 phases of 16 lanes** (`0..15`, `16..31`); each aligned lane touches **2 consecutive banks** (`b, (b+1) mod 32`).
    - **16B (`ld.shared.b128` / `v4.u32`)**: **4 phases of 8 lanes** (`0..7`, `8..15`, `16..23`, `24..31`); each aligned lane touches **4 consecutive banks** (`b, b+1, b+2, b+3 mod 32`).
    - **`ldmatrix` / `stmatrix` (`.x1/.x2/.x4`)**: Lanes provide 16-byte row base addresses executed in hardware phases of 8 addresses (= 8 × 4 = 32 banks/cycle).
    - **Word-level broadcast rule**: Two lanes accessing the **same 4-byte word** (`addr1 / 4 = addr2 / 4`) incur **zero** bank conflicts even if their byte offsets differ (e.g., two lanes reading adjacent `fp16` elements inside the same 32-bit word). The proposal's `L_TV(l1, v) ≠ L_TV(l2, v)` would falsely flag sub-word broadcasts!
    - **Exact conflict degree (`way` count)**: Beyond binary conflict-free/conflicting, modeling the exact `k`-way conflict multiplicity per phase enables 1-to-1 quantitative comparison with Nsight Compute's `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` counter!
-2. **`wgmma` (SM90) & `tcgen05` (SM100) SMem operands and TMA copies are NOT per-lane `ld.shared`:**
+- **`wgmma` (SM90) & `tcgen05` (SM100) SMem operands and TMA copies are NOT per-lane `ld.shared`:**
    - The Tensor Core / TMA hardware units consume **SMem Matrix Descriptors** (`SBO`, `LBO`, base address alignment, swizzle mode `INTER/SW32/SW64/SW128/SW128_32B`).
    - Therefore, our tactic suite should cleanly distinguish **two hardware verification predicates**:
      - `BankConflictFree (width : AccessWidth) (L_TV)` — for warp/warpgroup `ld.shared`/`st.shared`/`ldmatrix`/`stmatrix` loads & stores.
@@ -157,15 +157,15 @@ for all l1 ≠ l2 in [0, 31]
 **Proposal Target:** `< 2.0 seconds` mean verification latency per tile layout via `bv_decide`.
 - Unrolling all `32 × 31 / 2 = 496` pairs of `BitVec 32` terms into a single `bv_decide` SAT problem can easily exceed 2 seconds on a 4-core laptop (and fail completely when symbolic dynamic dimensions `M, N, K` appear).
 - **Two-stage compositional proof architecture (guarantees `< 200 ms` typical latency):**
-  1. **Fast executable counterexample pre-check (`< 5 ms`):** Before invoking SAT/SMT, evaluate the concrete warp-phase bank map directly in Lean 4; if a conflict exists, immediately report the exact `(phase, lane1, lane2, bank, addr1, addr2)` counterexample without wasting SAT solver time.
-  2. **Modular window reduction + `bv_decide` on narrow `BitVec` (`BitVec 7`–`BitVec 10`) + `omega`/`grind` lifting:**
+  - **Fast executable counterexample pre-check (`< 5 ms`):** Before invoking SAT/SMT, evaluate the concrete warp-phase bank map directly in Lean 4; if a conflict exists, immediately report the exact `(phase, lane1, lane2, bank, addr1, addr2)` counterexample without wasting SAT solver time.
+  - **Modular window reduction + `bv_decide` on narrow `BitVec` (`BitVec 7`–`BitVec 10`) + `omega`/`grind` lifting:**
      - Prove **once** a general library theorem: any `Swizzle<B, M, S>` only depends on and modifies bits below `W = M + B + |S|` (for 128B swizzle `Swizzle<3,4,3>`, `W = 10`, i.e., `1024B`; bank index only reads bits `[2..6]`, i.e., `128B`!).
      - Use `omega` / `grind` to strip symbolic outer coordinates (`M, N, K`, stage offsets, aligned base pointers) modulo `2^W` (proving they are multiples of `128B` or `2^W`).
      - Invoke `bv_decide` (using Lean 4.36's bundled CaDiCaL + binary LRAT checker) strictly on the reduced `BitVec W` (`W ≤ 10`) inner-tile problem!
 
 ---
 
-## 4. Machine & Toolchain Feasibility Audit (`dan-Galago-Pro`)
+## Machine & Toolchain Feasibility Audit (`dan-Galago-Pro`)
 
 | Resource / Tool | Current State on This Machine | Suitability for Project |
 | :--- | :--- | :--- |
@@ -180,14 +180,14 @@ for all l1 ≠ l2 in [0, 31]
 
 ---
 
-## 5. Strategic & Publication Recommendations
+## Strategic & Publication Recommendations
 
-1. **Refine the thesis & positioning before writing code:**
+- **Refine the thesis & positioning before writing code:**
    - Lead with **constructive, symbolic, performance-critical layout verification** (bank-conflict freedom across widths/phases, TMA/WGMMA/UMMA descriptor conformance, 32B-sector coalescing, and algebraic equivalence of hierarchical CuTe transformations).
    - Position cleanly alongside `TensorLean` (post-hoc PTX functional correctness, 66 bugs) and Meta's `lean_kernel_verify` (concrete case-file PTX safety via `native_decide`): our work verifies **symbolic, parametric CuTe layouts at design/compile time** with **kernel-checked proofs** (zero `native_decide` trust gap).
-2. **Keep the Lean core zero-dependency (No Mathlib):**
+- **Keep the Lean core zero-dependency (No Mathlib):**
    - Everything needed (`Nat`, `Int`, `BitVec`, `List`, `Array`, `omega`, `grind`, `bv_decide`, `Lean.Meta` / `Lean.Elab`) is built into Lean 4.36.0. Zero-Mathlib keeps CI fast, builds reproducible on a 15 GiB laptop, and dramatically lowers adoption friction for systems/GPU researchers (matching Meta's `lean_kernel_verify`, which also uses Lean stdlib only!).
-3. **Treat differential testing against PyCuTe & host-compiled CUTLASS C++20 as a Day-1 invariant:**
+- **Treat differential testing against PyCuTe & host-compiled CUTLASS C++20 as a Day-1 invariant:**
    - Run automated Hypothesis-driven differential fuzzing from Week 2 onward so semantic divergence from CUTLASS C++ is caught immediately on every algebraic operator (`coalesce`, `compose`, `complement`, `logical_divide`, `right_inverse`, `left_inverse`, `Swizzle`, `ComposedLayout`, `upcast`/`downcast`).
-4. **Target venue timeline:**
+- **Target venue timeline:**
    - With 16 weeks starting Dec 2026 (finishing late Mar / Apr 2027), the natural primary submission targets are **OOPSLA 2027 (Spring cycle)**, **CGO 2028**, **POPL 2028**, or **PLDI 2027/2028** (depending on exact deadline cycle), with an open-source Lean 4 Lake package + CLI + artifact release immediately upon Week 16 completion.
