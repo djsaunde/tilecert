@@ -250,6 +250,18 @@ private def evalCommand (parts : List String) : Except String String :=
           else
             .error "internal size error"
       | _, _ => .error s!"parse error: bankcheck {widthStr}"
+  | ["bankcheck_masked", widthStr, kindStr, maskStr, addrsStr] =>
+      let kindOpt : Option AccessKind :=
+        match kindStr with | "load" => some .load | "store" => some .store | _ => none
+      match parseAccessWidth widthStr, kindOpt, maskStr.toNat?, parseAddrList addrsStr with
+      | some w, some kind, some mask, some arr =>
+          if hsz : arr.size = 32 then
+            let addr : Fin 32 → Nat := fun l => arr[l.val]'(by omega)
+            let (bcf, maxWay, excess) := fastMaskedBankStats kind w mask addr
+            .ok s!"{if bcf then 1 else 0},{maxWay},{excess}"
+          else
+            .error "internal size error"
+      | _, _, _, _ => .error s!"parse error: bankcheck_masked {widthStr} {kindStr}"
   | ["idx2crd", idxStr, shapeStr] =>
       match idxStr.toNat?, parseNatTuple shapeStr with
       | some idx, some s => .ok (formatNatTuple (idx2crd idx s))
@@ -320,6 +332,32 @@ private def evalCommand (parts : List String) : Except String String :=
             .ok s!"{if bcf then 1 else 0},{mw},{ex}"
           else .error "internal size error"
       | _, _, _ => .error s!"parse error: amd_lds {archStr} {widthStr}"
+  | ["amd_lds_masked", archStr, widthStr, kindStr, maskStr, addrsStr] =>
+      let archOpt : Option AmdGpuArch :=
+        match archStr with | "cdna3" => some .cdna3 | "cdna4" => some .cdna4 | _ => none
+      let wOpt : Option AmdLdsWidth :=
+        match widthStr with
+        | "b8" => some .b8 | "b16" => some .b16 | "b32" => some .b32
+        | "b64" => some .b64 | "b96" => some .b96 | "b128" => some .b128
+        | _ => none
+      let kindOpt : Option AccessKind :=
+        match kindStr with | "load" => some .load | "store" => some .store | _ => none
+      let parseArr64 (s : String) : Option (Array Nat) := do
+        let ps := s.splitOn ","
+        if ps.length != 64 then none
+        let mut arr : Array Nat := #[]
+        for p in ps do
+          let n ← p.trimAscii.toString.toNat?
+          arr := arr.push n
+        return arr
+      match archOpt, wOpt, kindOpt, maskStr.toNat?, parseArr64 addrsStr with
+      | some arch, some w, some kind, some mask, some arr =>
+          if hsz : arr.size = 64 then
+            let addr : Fin 64 → Nat := fun l => arr[l.val]'(by omega)
+            let (bcf, mw, ex) := fastMaskedAmdLdsStats arch kind w mask addr
+            .ok s!"{if bcf then 1 else 0},{mw},{ex}"
+          else .error "internal size error"
+      | _, _, _, _, _ => .error s!"parse error: amd_lds_masked {archStr} {widthStr} {kindStr}"
   | ["amd_coalesce", bplStr, addrsStr] =>
       let parseArr64 (s : String) : Option (Array Nat) := do
         let ps := s.splitOn ","

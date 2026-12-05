@@ -866,3 +866,47 @@ def test_issues_2_3_tmem_shapes_cp_and_row_ownership():
     sim_bad = PtxCtaExecutor(k_bad, block_dim=(32, 1, 1)).run()
     assert sim_bad.tmem_oobs and "outside warp-owned partition" in sim_bad.tmem_oobs[0]
 
+
+def test_ptx_predicated_active_mask_and_loop_tagging_lean_verified():
+    """Verify PTX `@%p` / `elect.sync` / `setp` active-lane masks, `in_loop` CFG tagging, and Lean 4 masked verification."""
+    ptx = """.version 8.7
+.target sm_100a
+.address_size 64
+.visible .entry masked_and_looped_kernel(.param .u32 n_iters) {
+    .shared .align 128 .b8 smem[4096];
+    .reg .pred %p<6>;
+    .reg .b32 %r<16>;
+    mov.u32 %r0, %tid.x;
+    ld.param.u32 %r1, [n_iters];
+    // 1. Single-lane elect.sync store to constant address 0 (one-shot prologue -> NOT a 32-way conflict!)
+    elect.sync _|%p1, 0xffffffff;
+    @%p1 st.shared.u32 [0], %r0;
+    // 2. Branch-guarded `if (lane == 0)` store to constant address 4 (one-shot -> NOT a 32-way conflict!)
+    setp.ne.u32 %p2, %r0, 0;
+    @%p2 bra $L_AFTER_INIT;
+    st.shared.u32 [4], %r0;
+$L_AFTER_INIT:
+    // 3. Hot-loop 2-way conflicting store across all 32 lanes (stride 64B -> bank conflict inside loop!)
+    shl.b32 %r2, %r0, 6;
+    mov.u32 %r3, 0;
+$L_HOT:
+    st.shared.u32 [%r2], %r0;
+    add.s32 %r3, %r3, 1;
+    setp.lt.u32 %p3, %r3, %r1;
+    @%p3 bra $L_HOT;
+    ret;
+}
+"""
+    audits = audit_ptx_module(ptx, arch="sm_100a", use_lean=True)
+    assert len(audits) == 1
+    a = audits[0]
+    assert a.smem_sites_sliced == 3
+    s_elect, s_branch, s_hot = a.smem_site_reports
+    # elect.sync store: 1 active lane, conflict-free, not in loop, Lean-verified!
+    assert s_elect.active_lanes == 1 and s_elect.bank_conflict_free and not s_elect.in_loop and s_elect.lean_verified
+    # `if (lane == 0)` branch-guarded store: 1 active lane, conflict-free, not in loop, Lean-verified!
+    assert s_branch.active_lanes == 1 and s_branch.bank_conflict_free and not s_branch.in_loop and s_branch.lean_verified
+    # Hot loop store: 32 active lanes, 16-way conflict, in_loop=True, Lean-verified!
+    assert s_hot.active_lanes == 32 and not s_hot.bank_conflict_free and s_hot.in_loop and s_hot.lean_verified
+
+

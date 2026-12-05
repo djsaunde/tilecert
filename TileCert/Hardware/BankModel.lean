@@ -690,4 +690,220 @@ def fastBankStats (w : AccessWidth) (addr : Fin 32 → Nat) : Bool × Nat × Nat
       excess := excess + (phaseMax - 1)
   return (maxWay == 1, maxWay, excess)
 
+/-! ### Masked / Predicated Warp Execution Model (`@%p`, `elect.sync`, `setp`) -/
+
+/-- Full 32-lane active warp mask (`0xFFFFFFFF`). -/
+abbrev fullWarpMask32 : Nat := 2 ^ 32 - 1
+
+/-- Lane `l ∈ Fin 32` is active under 32-bit predicate mask `mask`. -/
+@[inline] def laneActive32 (mask : Nat) (l : Fin 32) : Bool :=
+  mask.testBit l.val
+
+/-- Predicated sub-warp phase bank-conflict-free specification parameterized by
+    access direction (`AccessKind`) and 32-bit active-lane mask `mask`:
+    - Only active lanes (`laneActive32 mask l = true`) participate.
+    - For `.load`, same bank requires same 32-bit word (hardware word broadcast).
+    - For `.store`, distinct active lane/word accesses to the same bank conflict. -/
+def MaskedPhaseConflictFree (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) (p : Fin w.numPhases) : Prop :=
+  ∀ (k1 k2 : Fin w.lanesPerPhase) (j1 j2 : Fin w.wordsPerLane),
+    laneActive32 mask (w.phaseLane p k1) = true →
+    laneActive32 mask (w.phaseLane p k2) = true →
+    bankOf (addr (w.phaseLane p k1)) j1.val = bankOf (addr (w.phaseLane p k2)) j2.val →
+    match kind with
+    | .load  => wordAddr (addr (w.phaseLane p k1)) j1.val = wordAddr (addr (w.phaseLane p k2)) j2.val
+    | .store => k1 = k2 ∧ j1 = j2
+
+/-- Predicated warp-level shared-memory bank-conflict-freedom under `(kind, w, mask)`. -/
+def MaskedBankConflictFree (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) : Prop :=
+  ∀ p : Fin w.numPhases, MaskedPhaseConflictFree kind w mask addr p
+
+/-- Boolean decision function mirroring `MaskedPhaseConflictFree`. -/
+def checkMaskedPhaseConflictFree (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) (p : Fin w.numPhases) : Bool :=
+  (List.finRange w.lanesPerPhase).all fun k1 =>
+    (List.finRange w.lanesPerPhase).all fun k2 =>
+      (List.finRange w.wordsPerLane).all fun j1 =>
+        (List.finRange w.wordsPerLane).all fun j2 =>
+          let l1 := w.phaseLane p k1
+          let l2 := w.phaseLane p k2
+          if laneActive32 mask l1 && laneActive32 mask l2 &&
+              (bankOf (addr l1) j1.val == bankOf (addr l2) j2.val) then
+            match kind with
+            | .load  => wordAddr (addr l1) j1.val == wordAddr (addr l2) j2.val
+            | .store => k1 == k2 && j1 == j2
+          else true
+
+/-- Boolean decision function mirroring `MaskedBankConflictFree`. -/
+def checkMaskedBankConflictFree (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) : Bool :=
+  (List.finRange w.numPhases).all fun p => checkMaskedPhaseConflictFree kind w mask addr p
+
+theorem checkMaskedPhaseConflictFree_eq_true_iff (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) (p : Fin w.numPhases) :
+    checkMaskedPhaseConflictFree kind w mask addr p = true ↔
+      MaskedPhaseConflictFree kind w mask addr p := by
+  unfold checkMaskedPhaseConflictFree MaskedPhaseConflictFree
+  simp only [List.all_eq_true, List.mem_finRange, forall_const]
+  constructor
+  · intro h k1 k2 j1 j2 ha1 ha2 hbank
+    have hstep := h k1 k2 j1 j2
+    have hcond : (laneActive32 mask (w.phaseLane p k1) && laneActive32 mask (w.phaseLane p k2) &&
+        (bankOf (addr (w.phaseLane p k1)) j1.val == bankOf (addr (w.phaseLane p k2)) j2.val)) = true := by
+      simp [ha1, ha2, hbank]
+    rw [hcond] at hstep
+    cases kind <;> simpa using hstep
+  · intro h k1 k2 j1 j2
+    by_cases hcond : (laneActive32 mask (w.phaseLane p k1) && laneActive32 mask (w.phaseLane p k2) &&
+        (bankOf (addr (w.phaseLane p k1)) j1.val == bankOf (addr (w.phaseLane p k2)) j2.val)) = true
+    · simp only [hcond, ite_true]
+      simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+      have hres := h k1 k2 j1 j2 hcond.1.1 hcond.1.2 hcond.2
+      cases kind <;> simpa using hres
+    · simp [hcond]
+
+theorem checkMaskedBankConflictFree_eq_true_iff (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) :
+    checkMaskedBankConflictFree kind w mask addr = true ↔
+      MaskedBankConflictFree kind w mask addr := by
+  unfold checkMaskedBankConflictFree MaskedBankConflictFree
+  simp only [List.all_eq_true, List.mem_finRange, forall_const]
+  constructor
+  · intro h p; exact (checkMaskedPhaseConflictFree_eq_true_iff kind w mask addr p).mp (h p)
+  · intro h p; exact (checkMaskedPhaseConflictFree_eq_true_iff kind w mask addr p).mpr (h p)
+
+instance instDecidableMaskedBankConflictFree (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) : Decidable (MaskedBankConflictFree kind w mask addr) :=
+  decidable_of_iff (checkMaskedBankConflictFree kind w mask addr = true)
+    (checkMaskedBankConflictFree_eq_true_iff kind w mask addr)
+
+/-- Under the full 32-lane mask (`0xFFFFFFFF`), every lane `l ∈ Fin 32` is active. -/
+theorem laneActive32_full (l : Fin 32) : laneActive32 fullWarpMask32 l = true := by
+  have hl : l.val < 32 := l.isLt
+  unfold laneActive32 fullWarpMask32
+  have hpow : (2 ^ 32 - 1).testBit l.val = decide (l.val < 32) := by
+    rw [Nat.testBit_two_pow_sub_one]
+  rw [hpow]
+  exact decide_eq_true hl
+
+/-- Full-mask equivalence: `MaskedBankConflictFree kind w 0xFFFFFFFF addr` is equivalent to
+    the unmasked specification `BankConflictFreeKind kind w addr`. -/
+theorem maskedBankConflictFree_full_iff (kind : AccessKind) (w : AccessWidth)
+    (addr : Fin 32 → Nat) :
+    MaskedBankConflictFree kind w fullWarpMask32 addr ↔ BankConflictFreeKind kind w addr := by
+  cases kind
+  · constructor
+    · intro h p k1 k2 j1 j2 hbank
+      exact h p k1 k2 j1 j2 (laneActive32_full _) (laneActive32_full _) hbank
+    · intro h p k1 k2 j1 j2 _ _ hbank
+      exact h p k1 k2 j1 j2 hbank
+  · constructor
+    · intro h p k1 k2 j1 j2 hbank
+      exact h p k1 k2 j1 j2 (laneActive32_full _) (laneActive32_full _) hbank
+    · intro h p k1 k2 j1 j2 _ _ hbank
+      exact h p k1 k2 j1 j2 hbank
+
+/-- Empty-mask theorem: an inactive warp (`mask = 0`) never has bank conflicts. -/
+theorem maskedBankConflictFree_empty (kind : AccessKind) (w : AccessWidth)
+    (addr : Fin 32 → Nat) : MaskedBankConflictFree kind w 0 addr := by
+  intro p k1 _ _ _ ha1
+  simp [laneActive32] at ha1
+
+/-- Mask monotonicity: restricting active lanes (`m' ⊆ m`) preserves bank-conflict-freedom. -/
+theorem maskedBankConflictFree_mono (kind : AccessKind) (w : AccessWidth)
+    (m1 m2 : Nat) (addr : Fin 32 → Nat)
+    (hsub : ∀ l : Fin 32, laneActive32 m1 l = true → laneActive32 m2 l = true)
+    (h : MaskedBankConflictFree kind w m2 addr) :
+    MaskedBankConflictFree kind w m1 addr := by
+  intro p k1 k2 j1 j2 ha1 ha2 hbank
+  exact h p k1 k2 j1 j2 (hsub _ ha1) (hsub _ ha2) hbank
+
+/-- Store conflict-freedom implies load conflict-freedom for any active-lane mask. -/
+theorem maskedBankConflictFree_store_imp_load (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) (h : MaskedBankConflictFree .store w mask addr) :
+    MaskedBankConflictFree .load w mask addr := by
+  intro p k1 k2 j1 j2 ha1 ha2 hbank
+  rcases h p k1 k2 j1 j2 ha1 ha2 hbank with ⟨rfl, rfl⟩
+  rfl
+
+/-- Single-lane theorem (`elect.sync`, `if (lane == c)`): any single active lane `1 <<< c`
+    is ALWAYS bank-conflict-free for both loads and stores across all standard widths (`≤ 32` banks/lane). -/
+theorem maskedBankConflictFree_single_lane (kind : AccessKind) (w : AccessWidth)
+    (c : Fin 32) (addr : Fin 32 → Nat) :
+    MaskedBankConflictFree kind w (1 <<< c.val) addr := by
+  intro p k1 k2 j1 j2 ha1 ha2 hbank
+  have h1 : (w.phaseLane p k1).val = c.val := by
+    unfold laneActive32 at ha1
+    rw [Nat.shiftLeft_eq, Nat.one_mul, Nat.testBit_two_pow] at ha1
+    exact (decide_eq_true_eq.mp ha1).symm
+  have h2 : (w.phaseLane p k2).val = c.val := by
+    unfold laneActive32 at ha2
+    rw [Nat.shiftLeft_eq, Nat.one_mul, Nat.testBit_two_pow] at ha2
+    exact (decide_eq_true_eq.mp ha2).symm
+  have hk : k1 = k2 := by
+    apply Fin.ext
+    simp only [AccessWidth.phaseLane] at h1 h2
+    omega
+  subst hk
+  have hwle : w.wordsPerLane ≤ 32 := by cases w <;> decide
+  have hj : j1 = j2 := by
+    apply Fin.ext
+    unfold bankOf wordAddr numBanks at hbank
+    have hj1 : j1.val < 32 := Nat.lt_of_lt_of_le j1.isLt hwle
+    have hj2 : j2.val < 32 := Nat.lt_of_lt_of_le j2.isLt hwle
+    omega
+  subst hj
+  cases kind
+  · rfl
+  · exact ⟨rfl, rfl⟩
+
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` masked & direction-aware runtime evaluator
+    for NVIDIA 32-bank shared memory, returning `(isConflictFree, maxWay, totalExcessWavefronts)`. -/
+def fastMaskedBankStats (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addr : Fin 32 → Nat) : Bool × Nat × Nat := Id.run do
+  let nPhases := w.numPhases
+  let lpp := w.lanesPerPhase
+  let wpl := w.wordsPerLane
+  let mut maxWay : Nat := 1
+  let mut excess : Nat := 0
+  for p in [0:nPhases] do
+    if hp : p < nPhases then
+      let mut phaseMax : Nat := 1
+      match kind with
+      | .load =>
+          let mut buckets : Array (List Nat) := Array.replicate 32 []
+          for k in [0:lpp] do
+            if hk : k < lpp then
+              let l := w.phaseLane ⟨p, hp⟩ ⟨k, hk⟩
+              if laneActive32 mask l then
+                let a := addr l
+                for j in [0:wpl] do
+                  let wa := wordAddr a j
+                  let bk := wa % 32
+                  let cur := buckets[bk]!
+                  if !cur.contains wa then
+                    let cur' := wa :: cur
+                    buckets := buckets.set! bk cur'
+                    let len := cur'.length
+                    if len > phaseMax then
+                      phaseMax := len
+      | .store =>
+          let mut counts : Array Nat := Array.replicate 32 0
+          for k in [0:lpp] do
+            if hk : k < lpp then
+              let l := w.phaseLane ⟨p, hp⟩ ⟨k, hk⟩
+              if laneActive32 mask l then
+                let a := addr l
+                for j in [0:wpl] do
+                  let bk := bankOf a j
+                  let c := counts[bk]! + 1
+                  counts := counts.set! bk c
+                  if c > phaseMax then
+                    phaseMax := c
+      if phaseMax > maxWay then
+        maxWay := phaseMax
+      excess := excess + (phaseMax - 1)
+  return (maxWay == 1, maxWay, excess)
+
 end TileCert.Hardware

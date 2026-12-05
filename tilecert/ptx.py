@@ -3261,6 +3261,10 @@ class SmemSiteReport:
     bank_conflict_free: bool
     lean_verified: bool = False
     witness: Optional[str] = None
+    is_store: bool = False
+    active_mask: int = (1 << 32) - 1
+    active_lanes: int = 32
+    in_loop: bool = False
 
 
 @dataclass
@@ -3310,6 +3314,254 @@ def _smem_limit_for_arch(arch: str) -> int:
     if "86" in a or "89" in a or "120" in a:
         return 100 * 1024
     return 164 * 1024
+
+
+_PTX_FULL_MASK32 = (1 << 32) - 1
+
+
+def _compute_ptx_loop_pcs(parsed_k: ParsedKernel) -> Set[int]:
+    """Identify PCs inside natural CFG loops via backward `bra` edges."""
+    loop_pcs: Set[int] = set()
+    for pc, ins in enumerate(parsed_k.insts):
+        if ins.is_label:
+            continue
+        if ins.opcode.startswith("bra") and ins.srcs:
+            tgt = parsed_k.labels.get(ins.srcs[0].strip())
+            if tgt is not None and tgt <= pc:
+                loop_pcs.update(range(tgt, pc + 1))
+    return loop_pcs
+
+
+def _eval_ptx_pred_mask(
+    parsed_k: ParsedKernel,
+    pred_reg: str,
+    before_pc: int,
+    vmap: Dict[str, str],
+    depth: int = 0,
+) -> Optional[int]:
+    """
+    Backward-slice a PTX predicate register (`%pN`) before `before_pc` into an exact
+    32-bit active-lane bitmask over `lane ∈ 0..31`, or `None` if runtime-dependent.
+    Handles:
+      - `elect.sync dst|%p, mask`  -> `{0}` (`0x1`, single elected lane per warp)
+      - `setp.<cmp>.<ty> %p[|%q], a, b` -> exact 32-lane evaluation over `l`
+      - `and.pred` / `or.pred` / `xor.pred` / `not.pred` / `mov.pred`
+    """
+    if depth > 12:
+        return None
+    preg = pred_reg.strip()
+    # Find nearest prior definition of `preg` before `before_pc` (stop at backward loop labels conservatively)
+    def_pc: Optional[int] = None
+    def_neg_dual = False
+    for pc in range(before_pc - 1, -1, -1):
+        ins = parsed_k.insts[pc]
+        if ins.is_label or not ins.dst:
+            continue
+        d_raw = ins.dst.strip()
+        if "|" in d_raw:
+            d0, d1 = (x.strip() for x in d_raw.split("|", 1))
+            if ins.opcode.startswith("elect.") and d1 == preg:
+                def_pc = pc
+                break
+            if ins.opcode.startswith("setp."):
+                if d0 == preg:
+                    def_pc = pc
+                    break
+                if d1 == preg:
+                    def_pc = pc
+                    def_neg_dual = True
+                    break
+        elif d_raw == preg:
+            def_pc = pc
+            break
+
+    if def_pc is None:
+        return None
+    ins = parsed_k.insts[def_pc]
+    op = ins.opcode
+
+    if op.startswith("elect."):
+        return 1  # single elected lane (lane 0)
+
+    if op.startswith("mov.pred") and ins.srcs:
+        s0 = ins.srcs[0].strip()
+        if s0 in ("1", "true"):
+            return _PTX_FULL_MASK32
+        if s0 in ("0", "false"):
+            return 0
+        return _eval_ptx_pred_mask(parsed_k, s0, def_pc, vmap, depth + 1)
+
+    if op.startswith("not.pred") and ins.srcs:
+        m0 = _eval_ptx_pred_mask(parsed_k, ins.srcs[0], def_pc, vmap, depth + 1)
+        return ((~m0) & _PTX_FULL_MASK32) if m0 is not None else None
+
+    if op.startswith(("and.pred", "or.pred", "xor.pred")) and len(ins.srcs) >= 2:
+        m0 = _eval_ptx_pred_mask(parsed_k, ins.srcs[0], def_pc, vmap, depth + 1)
+        m1 = _eval_ptx_pred_mask(parsed_k, ins.srcs[1], def_pc, vmap, depth + 1)
+        if m0 is not None and m1 is not None:
+            if op.startswith("and."):
+                return m0 & m1
+            if op.startswith("or."):
+                return m0 | m1
+            return m0 ^ m1
+        # Sound upper bound for `and.pred`: if one operand is a known lane mask (e.g. lane==0 && dyn_flag),
+        # active lanes are a subset of the known lane mask!
+        if op.startswith("and."):
+            if m0 is not None and bin(m0).count("1") <= 1:
+                return m0
+            if m1 is not None and bin(m1).count("1") <= 1:
+                return m1
+        return None
+
+    if op.startswith("setp.") and len(ins.srcs) >= 2:
+        parts = op.split(".")
+        cmp_op = parts[1] if len(parts) >= 2 else ""
+        ty = parts[-1] if parts else "u32"
+        signed = ty.startswith("s")
+
+        def _slice_val(tok: str) -> Optional[List[int]]:
+            t = tok.strip()
+            iv = _parse_int_const(t)
+            if iv is not None:
+                return [iv & 0xFFFFFFFF] * 32
+            if t in vmap:
+                if vmap[t] == "l":
+                    return list(range(32))
+                return [0] * 32
+            # Quick local backward slice for simple lane arithmetic (`mov.u32 %r, %tid.x`, `and.b32`, `shr`, `rem`, etc.)
+            reg_vals: Dict[str, List[int]] = {}
+            for scan_pc in range(max(0, def_pc - 48), def_pc):
+                si = parsed_k.insts[scan_pc]
+                if si.is_label or not si.dst or "|" in si.dst:
+                    continue
+                sd = si.dst.strip()
+                sop = si.opcode
+                if sop.startswith("mov.") and si.srcs:
+                    s0 = si.srcs[0].strip()
+                    if s0 in vmap:
+                        reg_vals[sd] = list(range(32)) if vmap[s0] == "l" else [0] * 32
+                    elif s0 in reg_vals:
+                        reg_vals[sd] = reg_vals[s0]
+                    else:
+                        lit = _parse_int_const(s0)
+                        if lit is not None:
+                            reg_vals[sd] = [lit & 0xFFFFFFFF] * 32
+                        else:
+                            reg_vals.pop(sd, None)
+                elif len(si.srcs) >= 2 and sop.startswith(("and.", "or.", "xor.", "shl.", "shr.", "add.", "sub.", "rem.", "div.", "mul.")):
+                    def _ev(x: str) -> Optional[List[int]]:
+                        x = x.strip()
+                        if x in reg_vals:
+                            return reg_vals[x]
+                        if x in vmap:
+                            return list(range(32)) if vmap[x] == "l" else [0] * 32
+                        lx = _parse_int_const(x)
+                        return [lx & 0xFFFFFFFF] * 32 if lx is not None else None
+                    va, vb = _ev(si.srcs[0]), _ev(si.srcs[1])
+                    if va is not None and vb is not None:
+                        if sop.startswith("and."):
+                            reg_vals[sd] = [(va[i] & vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("or."):
+                            reg_vals[sd] = [(va[i] | vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("xor."):
+                            reg_vals[sd] = [(va[i] ^ vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("shl."):
+                            reg_vals[sd] = [((va[i] << (vb[i] & 31)) & 0xFFFFFFFF) for i in range(32)]
+                        elif sop.startswith("shr."):
+                            reg_vals[sd] = [((va[i] & 0xFFFFFFFF) >> (vb[i] & 31)) for i in range(32)]
+                        elif sop.startswith("add."):
+                            reg_vals[sd] = [(va[i] + vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("sub."):
+                            reg_vals[sd] = [(va[i] - vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("rem.") and all(vb[i] != 0 for i in range(32)):
+                            reg_vals[sd] = [(va[i] % vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("div.") and all(vb[i] != 0 for i in range(32)):
+                            reg_vals[sd] = [(va[i] // vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        elif sop.startswith("mul."):
+                            reg_vals[sd] = [(va[i] * vb[i]) & 0xFFFFFFFF for i in range(32)]
+                        else:
+                            reg_vals.pop(sd, None)
+                    else:
+                        reg_vals.pop(sd, None)
+                else:
+                    reg_vals.pop(sd, None)
+            return reg_vals.get(t)
+
+        va = _slice_val(ins.srcs[0])
+        vb = _slice_val(ins.srcs[1])
+        if va is None or vb is None:
+            return None
+        mask = 0
+        for i in range(32):
+            a = va[i] & 0xFFFFFFFF
+            b = vb[i] & 0xFFFFFFFF
+            if signed:
+                if a >= 0x80000000:
+                    a -= 0x100000000
+                if b >= 0x80000000:
+                    b -= 0x100000000
+            if cmp_op == "eq":
+                ok = (a == b)
+            elif cmp_op == "ne":
+                ok = (a != b)
+            elif cmp_op in ("lt", "lo"):
+                ok = (a < b)
+            elif cmp_op in ("le", "ls"):
+                ok = (a <= b)
+            elif cmp_op in ("gt", "hi"):
+                ok = (a > b)
+            elif cmp_op in ("ge", "hs"):
+                ok = (a >= b)
+            else:
+                return None
+            if ok:
+                mask |= (1 << i)
+        if def_neg_dual:
+            mask = (~mask) & _PTX_FULL_MASK32
+        return mask
+
+    return None
+
+
+def _compute_ptx_active_mask(
+    parsed_k: ParsedKernel,
+    pc_i: int,
+    vmap: Dict[str, str],
+) -> int:
+    """
+    Compute the conservative 32-bit active-lane mask at instruction `pc_i` by intersecting:
+      1. Direct instruction predicate `@%p` / `@!%p`
+      2. Enclosing structured forward skip branches (`@%p bra L_after` with `br_pc < pc_i < tgt_pc`
+         and no external jump targeting a label inside `(br_pc, pc_i]`).
+    """
+    mask = _PTX_FULL_MASK32
+    ins = parsed_k.insts[pc_i]
+    if ins.pred:
+        p = ins.pred.strip()
+        neg = p.startswith("@!")
+        preg = p[2:] if neg else p[1:]
+        pm = _eval_ptx_pred_mask(parsed_k, preg, pc_i, vmap)
+        if pm is not None:
+            mask &= ((~pm) & _PTX_FULL_MASK32) if neg else pm
+
+    # Check immediately enclosing forward skip branches within the current straight-line window
+    for br_pc in range(pc_i - 1, max(-1, pc_i - 40), -1):
+        bi = parsed_k.insts[br_pc]
+        if bi.is_label:
+            # Stop scanning if an interior label might be entered from elsewhere
+            break
+        if bi.opcode.startswith("bra") and bi.pred and bi.srcs:
+            tgt = parsed_k.labels.get(bi.srcs[0].strip())
+            if tgt is not None and tgt > pc_i:
+                # Skipping to `tgt` when `bi.pred` holds -> fallthrough executes when `bi.pred` is FALSE
+                p = bi.pred.strip()
+                neg = p.startswith("@!")
+                preg = p[2:] if neg else p[1:]
+                pm = _eval_ptx_pred_mask(parsed_k, preg, br_pc, vmap)
+                if pm is not None:
+                    fallthrough = pm if neg else ((~pm) & _PTX_FULL_MASK32)
+                    mask &= fallthrough
+    return mask
 
 
 def audit_ptx_module(
@@ -3459,6 +3711,7 @@ def audit_ptx_module(
                     parsed_k = None
             if parsed_k is not None:
                 vmap = {"%tid.x": "l", "%laneid": "l", "%warpid": "0", "%tid.y": "0", "%tid.z": "0"}
+                loop_pcs = _compute_ptx_loop_pcs(parsed_k)
                 for pc_i, ins in enumerate(parsed_k.insts):
                     if ins.is_label:
                         continue
@@ -3473,6 +3726,10 @@ def audit_ptx_module(
                     except Exception:
                         continue
                     ab = _access_bytes_from_opcode(op_s)
+                    is_st = op_s.startswith(("st.", "stmatrix"))
+                    active_mask = _compute_ptx_active_mask(parsed_k, pc_i, vmap)
+                    active_list = [ln for ln in range(32) if (active_mask >> ln) & 1]
+                    in_loop = pc_i in loop_pcs
                     for pr in paths:
                         fvs = pr.expr.free_vars()
                         if not (fvs <= {"l", "k"}):
@@ -3482,8 +3739,8 @@ def audit_ptx_module(
                         worst_way = 1
                         wit_str: Optional[str] = None
                         for kv in range(iv_iters):
-                            lane_addrs = {lane: pr.expr.eval_env({"l": lane, "k": kv}) for lane in range(32)}
-                            mw, _, wit = check_warp_bank_conflicts(lane_addrs, ab, is_store=op_s.startswith(("st.", "stmatrix")))
+                            lane_addrs = {lane: pr.expr.eval_env({"l": lane, "k": kv}) for lane in active_list}
+                            mw, _, wit = check_warp_bank_conflicts(lane_addrs, ab, is_store=is_st)
                             if mw > worst_way:
                                 worst_way = mw
                                 if wit is not None and wit_str is None:
@@ -3505,6 +3762,10 @@ def audit_ptx_module(
                                 bank_conflict_free=bcf,
                                 lean_verified=False,
                                 witness=wit_str,
+                                is_store=is_st,
+                                active_mask=active_mask,
+                                active_lanes=len(active_list),
+                                in_loop=in_loop,
                             )
                         )
                         break  # one representative closed-form path per instruction site in summary
@@ -3534,19 +3795,20 @@ def audit_ptx_module(
 
     # Single batched Lean cross-verification across all unique SMEM sites in the module
     if lean_available:
-        unique_keys: List[Tuple[str, int, str]] = []
-        key_to_idx: Dict[Tuple[str, int, str], int] = {}
-        site_keys: List[Tuple[SmemSiteReport, Tuple[str, int, str]]] = []
+        unique_keys: List[Tuple[str, int, str, str, int]] = []
+        key_to_idx: Dict[Tuple[str, int, str, str, int], int] = {}
+        site_keys: List[Tuple[SmemSiteReport, Tuple[str, int, str, str, int]]] = []
         for a in audits:
             for sr in a.smem_site_reports:
                 iv_b = 32 if sr.iv_strides else 1
-                key = (_width_name_from_bytes(sr.access_bytes), iv_b, sr.sexpr)
+                kind_s = "store" if sr.is_store else "load"
+                key = (_width_name_from_bytes(sr.access_bytes), iv_b, sr.sexpr, kind_s, sr.active_mask)
                 if key not in key_to_idx:
                     key_to_idx[key] = len(unique_keys)
                     unique_keys.append(key)
                 site_keys.append((sr, key))
         if unique_keys:
-            batch_in = "\n".join(f"{w}\t{iv}\t{sx}" for w, iv, sx in unique_keys) + "\n"
+            batch_in = "\n".join(f"{w}\t{iv}\t{sx}\t{kd}\t{mk}" for w, iv, sx, kd, mk in unique_keys) + "\n"
             try:
                 lr = subprocess.run(
                     [cli_bin, "check-ptx-expr-batch"],

@@ -340,3 +340,44 @@ extern "C" __global__ void cdna3_conflicting_b128(float4* out, const float4* in)
     assert recs["cdna3_conflicting_b128"]["lds_sites_bank_conflicts"] >= 1
 
 
+def test_amd_exec_mask_tracking_loop_tagging_and_lean_store_verification():
+    """Verify AMDGPU `v_cmp_*` + `s_and_saveexec_b64` EXEC tracking, `in_loop` tagging, and Lean 4 masked store verification."""
+    isa = """
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl\texec_masked_cdna4
+exec_masked_cdna4:
+\t; 1. Single-lane guarded write (`if (lane == 0) lds[0] = v1`) -> 1 active lane, conflict-free!
+\tv_mov_b32_e32 v2, 0
+\tv_cmp_eq_u32_e32 vcc, 0, v0
+\ts_and_saveexec_b64 s[0:1], vcc
+\ts_cbranch_execz .LBB0_1
+\tds_write_b32 v2, v1
+.LBB0_1:
+\ts_or_b64 exec, exec, s[0:1]
+\t; 2. 16-lane guarded write (`if (lane < 16) lds[lane*16] = v1`) -> 16 active lanes, 1-way on 64-bank CDNA4!
+\tv_lshlrev_b32_e32 v3, 4, v0
+\tv_cmp_gt_u32_e32 vcc, 16, v0
+\ts_and_saveexec_b64 s[2:3], vcc
+\ts_cbranch_execz .LBB0_2
+\tds_write_b32 v3, v1
+.LBB0_2:
+\ts_or_b64 exec, exec, s[2:3]
+\t; 3. Hot-loop 16-way conflicting store across all 64 lanes (`addr = lane * 64`, stride 16 banks -> 4 banks hit by 64 lanes = 16-way)
+\tv_lshlrev_b32_e32 v4, 6, v0
+.LBB0_LOOP:
+\tds_write_b32 v4, v1
+\ts_cbranch_scc1 .LBB0_LOOP
+\ts_endpgm
+.Lfunc_end0:
+"""
+    audits = audit_amdgpu_module(isa, arch="gfx950", use_lean=True)
+    assert len(audits) == 1
+    a = audits[0]
+    assert a.lds_sites_sliced == 3
+    s_lane0, s_lt16, s_loop = a.lds_site_reports
+    assert s_lane0.active_lanes == 1 and s_lane0.bank_conflict_free and not s_lane0.in_loop and s_lane0.lean_verified
+    assert s_lt16.active_lanes == 16 and s_lt16.bank_conflict_free and not s_lt16.in_loop and s_lt16.lean_verified
+    assert s_loop.active_lanes == 64 and not s_loop.bank_conflict_free and s_loop.max_way == 16 and s_loop.in_loop and s_loop.lean_verified
+
+
+

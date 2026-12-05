@@ -176,6 +176,9 @@ class AmdLdsSiteReport:
     lean_verified: bool
     witness: Optional[str] = None
     sample_addrs: List[int] = dataclasses.field(default_factory=list)
+    active_mask: int = (1 << 64) - 1
+    active_lanes: int = 64
+    in_loop: bool = False
 
 
 @dataclasses.dataclass
@@ -545,16 +548,71 @@ def _split_amdgpu_kernels(text: str) -> List[Tuple[str, List[str], Dict[str, int
     return kernels
 
 
+_AMD_CMP_RE = re.compile(
+    r"^v_(cmp|cmpx)_(eq|ne|lg|lt|le|gt|ge|neq)_(u32|i32|u16|i16)$"
+)
+_AMD_BRANCH_RE = re.compile(r"^s_(?:c?branch\w*)\s+([A-Za-z0-9_.$]+)")
+
+
+def _compute_amd_loop_pcs(lines: List[str]) -> set:
+    """Identify PCs inside natural CFG loops via backward `s_branch`/`s_cbranch_*` edges."""
+    label_pc: Dict[str, int] = {}
+    for pc, raw in enumerate(lines):
+        clean = _strip_comments_and_objdump_prefix(raw)
+        if clean.endswith(":"):
+            label_pc[clean[:-1].strip()] = pc
+    loop_pcs: set = set()
+    for pc, raw in enumerate(lines):
+        clean = _strip_comments_and_objdump_prefix(raw)
+        m = _AMD_BRANCH_RE.match(clean)
+        if m:
+            tgt = label_pc.get(m.group(1))
+            if tgt is not None and tgt <= pc:
+                loop_pcs.update(range(tgt, pc + 1))
+    return loop_pcs
+
+
+def _eval_amd_cmp64(cmp_op: str, a_vals: List[int], b_vals: List[int], signed: bool) -> int:
+    """Evaluate a 64-lane AMDGPU integer comparison into a 64-bit SGPR/EXEC bitmask."""
+    mask = 0
+    for i in range(64):
+        a = a_vals[i] & MASK32
+        b = b_vals[i] & MASK32
+        if signed:
+            if a >= 0x80000000:
+                a -= 0x100000000
+            if b >= 0x80000000:
+                b -= 0x100000000
+        if cmp_op == "eq":
+            ok = (a == b)
+        elif cmp_op in ("ne", "lg", "neq"):
+            ok = (a != b)
+        elif cmp_op == "lt":
+            ok = (a < b)
+        elif cmp_op == "le":
+            ok = (a <= b)
+        elif cmp_op == "gt":
+            ok = (a > b)
+        elif cmp_op == "ge":
+            ok = (a >= b)
+        else:
+            ok = False
+        if ok:
+            mask |= (1 << i)
+    return mask
+
+
 def _verify_lds_batch_via_lean(
     lean_oracle: str,
-    queries: List[Tuple[str, str, Tuple[int, ...]]],
-) -> Dict[Tuple[str, str, Tuple[int, ...]], bool]:
-    """Cross-verify all unique 64-lane AMD LDS load sites in ONE batched `tilecert-oracle batch` call."""
+    queries: List[Tuple[str, str, bool, int, Tuple[int, ...]]],
+) -> Dict[Tuple[str, str, bool, int, Tuple[int, ...]], bool]:
+    """Cross-verify all unique 64-lane AMD LDS sites (loads, stores, and masked EXEC) in ONE batched `tilecert-oracle batch` call."""
     if not queries or not os.path.isfile(lean_oracle):
         return {}
     lines = [
-        f"amd_lds\t{arch}\t{width}\t" + ",".join(str(a) for a in addrs)
-        for arch, width, addrs in queries
+        f"amd_lds_masked\t{arch}\t{width}\t{'store' if is_store else 'load'}\t{mask}\t"
+        + ",".join(str(a) for a in addrs)
+        for arch, width, is_store, mask, addrs in queries
     ]
     try:
         r = subprocess.run(
@@ -648,13 +706,15 @@ def audit_amdgpu_kernel(
     if vgpr_spills > 0 or sgpr_spills > 0:
         warnings.append(f"Metadata reports register spills (vgpr_spills={vgpr_spills}, sgpr_spills={sgpr_spills})")
 
-    # Track 64-bit AMDGPU EXEC mask (default: all 64 lanes active) and saved EXEC masks in s[a:b]
+    # Track 64-bit AMDGPU EXEC mask, saved EXEC masks, and 64-bit SGPR predicate masks (vcc, s[a:b])
     full_exec = (1 << 64) - 1
     exec_mask: int = full_exec
     saved_exec: Dict[str, int] = {}
+    sgpr_masks: Dict[str, int] = {}
+    loop_pcs = _compute_amd_loop_pcs(lines)
     cycle_bytes = ARCH_SPECS[eff_arch]["cycle_bytes"]
     lds_cache: Dict[Tuple[str, bool, int, Tuple[int, ...]], Tuple[int, int, Optional[Tuple[int, int, int, int]]]] = {}
-    pending_lean: List[Tuple[AmdLdsSiteReport, Tuple[str, str, Tuple[int, ...]]]] = []
+    pending_lean: List[Tuple[AmdLdsSiteReport, Tuple[str, str, bool, int, Tuple[int, ...]]]] = []
 
     def record_lds_site(pc: int, opcode: str, width: str, is_store: bool, addrs: List[int], offset: int) -> None:
         nonlocal lds_sites_total, lds_sites_sliced, lds_sites_verified_bcf
@@ -723,10 +783,13 @@ def audit_amdgpu_kernel(
             lean_verified=False,
             witness=wit_str,
             sample_addrs=eff_addrs[:8],
+            active_mask=exec_mask,
+            active_lanes=exec_mask.bit_count(),
+            in_loop=(pc in loop_pcs),
         )
         lds_reports.append(rep_obj)
-        if use_lean and lean_oracle_path and not is_store and exec_mask == full_exec:
-            pending_lean.append((rep_obj, (eff_arch, width, norm_addrs)))
+        if use_lean and lean_oracle_path:
+            pending_lean.append((rep_obj, (eff_arch, width, is_store, exec_mask, norm_addrs)))
 
     for pc, raw in enumerate(lines):
         clean = _strip_comments_and_objdump_prefix(raw)
@@ -839,22 +902,68 @@ def audit_amdgpu_kernel(
                 _invalidate_reg_range(ops[0], regs)
             continue
 
-        # ---- EXEC mask tracking (handles predicated / single-lane LDS reductions cleanly) ----
+        # ---- 64-bit Vector Compare & EXEC mask tracking (`v_cmp_*`, `v_cmpx_*`, `s_and_saveexec_b64`) ----
+        cm = _AMD_CMP_RE.match(opcode)
+        if cm:
+            kind_cmp, cmp_op, cmp_ty = cm.group(1), cm.group(2), cm.group(3)
+            signed = cmp_ty.startswith("i")
+            ops_c = _split_operands(ops_tail)
+            # Forms:
+            #   v_cmp_lt_u32_e32 vcc, v0, 16       (3 ops: dst_mask, src0, src1)
+            #   v_cmp_lt_u32_e64 s[0:1], v0, 16    (3 ops: dst_mask, src0, src1)
+            #   v_cmpx_lt_u32_e32 v0, 16           (2 ops: src0, src1 -> updates exec)
+            #   v_cmpx_lt_u32_e64 vcc, v0, 16      (3 ops: dst_mask, src0, src1 -> updates exec & dst)
+            if len(ops_c) >= 3:
+                dst_m = ops_c[0].strip()
+                a_v = _eval_operand(ops_c[1], regs)
+                b_v = _eval_operand(ops_c[2], regs)
+            elif len(ops_c) == 2:
+                dst_m = "exec" if kind_cmp == "cmpx" else "vcc"
+                a_v = _eval_operand(ops_c[0], regs)
+                b_v = _eval_operand(ops_c[1], regs)
+            else:
+                dst_m, a_v, b_v = "vcc", None, None
+
+            if a_v is not None and b_v is not None:
+                bitmask = _eval_amd_cmp64(cmp_op, a_v, b_v, signed)
+                if kind_cmp == "cmpx":
+                    exec_mask &= bitmask
+                    if dst_m != "exec":
+                        sgpr_masks[dst_m] = bitmask
+                else:
+                    sgpr_masks[dst_m] = bitmask
+            else:
+                if dst_m != "exec":
+                    sgpr_masks.pop(dst_m, None)
+            continue
+
         if opcode == "s_mov_b64":
             ops_e = _split_operands(ops_tail)
             if len(ops_e) >= 2:
                 d_tok, s_tok = ops_e[0].strip(), ops_e[1].strip()
                 if s_tok == "exec":
                     saved_exec[d_tok] = exec_mask
+                    sgpr_masks[d_tok] = exec_mask
                 elif d_tok == "exec":
                     if s_tok in saved_exec:
                         exec_mask = saved_exec[s_tok]
+                    elif s_tok in sgpr_masks:
+                        exec_mask = sgpr_masks[s_tok]
                     else:
                         lit64 = _parse_int_lit(s_tok)
                         if lit64 is not None:
-                            exec_mask = (1 << 64) - 1 if s_tok.strip() == "-1" else lit64
+                            exec_mask = full_exec if s_tok.strip() == "-1" else (lit64 & full_exec)
                         else:
-                            exec_mask = (1 << 64) - 1
+                            exec_mask = full_exec
+                else:
+                    if s_tok in sgpr_masks:
+                        sgpr_masks[d_tok] = sgpr_masks[s_tok]
+                    else:
+                        lit64 = _parse_int_lit(s_tok)
+                        if lit64 is not None:
+                            sgpr_masks[d_tok] = full_exec if s_tok.strip() == "-1" else (lit64 & full_exec)
+                        else:
+                            sgpr_masks.pop(d_tok, None)
             continue
         if opcode == "s_mov_b32":
             ops_e = _split_operands(ops_tail)
@@ -866,18 +975,66 @@ def audit_amdgpu_kernel(
                     else:
                         exec_mask = (exec_mask & MASK32) | ((lit & MASK32) << 32)
                 continue
-        if opcode in ("s_and_saveexec_b64", "s_or_b64", "s_and_b64", "s_andn2_b64", "s_xor_b64"):
+        if opcode in ("s_and_saveexec_b64", "s_or_b64", "s_and_b64", "s_andn2_b64", "s_xor_b64", "s_not_b64"):
             ops_e = _split_operands(ops_tail)
+
+            def _lookup_mask64(tok: str) -> Optional[int]:
+                t = tok.strip()
+                if t == "exec":
+                    return exec_mask
+                if t in sgpr_masks:
+                    return sgpr_masks[t]
+                if t in saved_exec:
+                    return saved_exec[t]
+                lit = _parse_int_lit(t)
+                if lit is not None:
+                    return full_exec if t == "-1" else (lit & full_exec)
+                return None
+
             if opcode == "s_and_saveexec_b64" and len(ops_e) >= 2:
-                saved_exec[ops_e[0].strip()] = exec_mask
-                # Unknown dynamic predicate -> treat as predicated subset (skip false 64-lane store claims)
+                save_tok, pred_tok = ops_e[0].strip(), ops_e[1].strip()
+                saved_exec[save_tok] = exec_mask
+                sgpr_masks[save_tok] = exec_mask
+                pm = _lookup_mask64(pred_tok)
+                if pm is not None:
+                    exec_mask &= pm
                 continue
-            if len(ops_e) >= 3 and ops_e[0].strip() == "exec":
-                # Restoring exec via s_or_b64 exec, exec, s[a:b]
-                if opcode == "s_or_b64":
+            if opcode == "s_not_b64" and len(ops_e) >= 2:
+                d_tok = ops_e[0].strip()
+                v0 = _lookup_mask64(ops_e[1])
+                if v0 is not None:
+                    res = (~v0) & full_exec
+                    if d_tok == "exec":
+                        exec_mask = res
+                    else:
+                        sgpr_masks[d_tok] = res
+                elif d_tok != "exec":
+                    sgpr_masks.pop(d_tok, None)
+                continue
+            if len(ops_e) >= 3:
+                d_tok = ops_e[0].strip()
+                v0 = _lookup_mask64(ops_e[1])
+                v1 = _lookup_mask64(ops_e[2])
+                if v0 is not None and v1 is not None:
+                    if opcode == "s_and_b64":
+                        res = (v0 & v1) & full_exec
+                    elif opcode == "s_or_b64":
+                        res = (v0 | v1) & full_exec
+                    elif opcode == "s_xor_b64":
+                        res = (v0 ^ v1) & full_exec
+                    else:  # s_andn2_b64: src0 & ~src1
+                        res = (v0 & (~v1 & full_exec)) & full_exec
+                    if d_tok == "exec":
+                        exec_mask = res
+                    else:
+                        sgpr_masks[d_tok] = res
+                elif d_tok == "exec" and opcode == "s_or_b64":
+                    # Restore exec even if one operand wasn't tracked
                     for t_op in ops_e[1:]:
                         if t_op.strip() in saved_exec:
                             exec_mask |= saved_exec[t_op.strip()]
+                elif d_tok != "exec":
+                    sgpr_masks.pop(d_tok, None)
                 continue
 
         # ---- VALU / SALU 64-lane symbolic-concrete tracking ----
@@ -1247,6 +1404,12 @@ def audit_amdgpu_module(
     if "amdgpu_kernel" in text and "define " in text:
         return audit_amdgpu_llvm_ir(text, arch=arch)
     eff_arch = normalize_amd_arch(arch) if arch else detect_amd_arch_from_text(text)
+    if use_lean and not lean_oracle_path:
+        default_oracle = os.path.abspath(
+            os.path.join(os.path.dirname(__file__), "..", ".lake", "build", "bin", "tilecert-oracle")
+        )
+        if os.path.isfile(default_oracle):
+            lean_oracle_path = default_oracle
     kernels = _split_amdgpu_kernels(text)
     return [
         audit_amdgpu_kernel(

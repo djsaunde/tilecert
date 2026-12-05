@@ -791,20 +791,26 @@ private def cmdCheckPtxExprBatch : IO UInt32 := do
   for rawLine in content.splitOn "\n" do
     let line := rawLine.trimAscii.toString
     if line.isEmpty then continue
+    let evalBatchRow (wStr ivStr exprStr kindStr maskStr : String) : IO Unit := do
+      let kindOpt : Option AccessKind :=
+        match kindStr with | "load" => some .load | "store" => some .store | _ => none
+      match parseWidthOpt wStr, ivStr.toNat?, parsePtxSexpr exprStr, kindOpt, maskStr.toNat? with
+      | some w, some ivBound, .ok e, some kind, some mask =>
+          let bound := max 1 ivBound
+          let mut worstWay : Nat := 1
+          for k in [0:bound] do
+            let addr : Fin 32 → Nat := fun l =>
+              e.eval (fun v => if v == "l" || v == "tid" then l.val else if v == "k" then k else 0)
+            let (_, mw, _) := fastMaskedBankStats kind w mask addr
+            if mw > worstWay then worstWay := mw
+          IO.println s!"{if worstWay == 1 then "PASS" else "FAIL"}\t{worstWay}"
+      | _, _, _, _, _ =>
+          IO.println "ERROR\t0"
     match line.splitOn "\t" with
     | [wStr, ivStr, exprStr] =>
-        match parseWidthOpt wStr, ivStr.toNat?, parsePtxSexpr exprStr with
-        | some w, some ivBound, .ok e =>
-            let bound := max 1 ivBound
-            let mut worstWay : Nat := 1
-            for k in [0:bound] do
-              let addr : Fin 32 → Nat := fun l =>
-                e.eval (fun v => if v == "l" || v == "tid" then l.val else if v == "k" then k else 0)
-              let (_, mw, _) := fastBankStats w addr
-              if mw > worstWay then worstWay := mw
-            IO.println s!"{if worstWay == 1 then "PASS" else "FAIL"}\t{worstWay}"
-        | _, _, _ =>
-            IO.println "ERROR\t0"
+        evalBatchRow wStr ivStr exprStr "load" (toString fullWarpMask32)
+    | [wStr, ivStr, exprStr, kindStr, maskStr] =>
+        evalBatchRow wStr ivStr exprStr kindStr maskStr
     | _ =>
         IO.println "ERROR\t0"
   return 0
