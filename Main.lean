@@ -6,6 +6,8 @@ import TileCert.Hardware.BankModel
 import TileCert.Hardware.CoalesceModel
 import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.BlockScaledModel
+import TileCert.Hardware.AmdLdsModel
+import TileCert.Hardware.LinearLayout
 
 /-!
   CLI Oracle Bridge (`tilecert-oracle`)
@@ -300,6 +302,64 @@ private def evalCommand (parts : List String) : Except String String :=
           let psk := paddedSfKCols k sfv
           .ok s!"{off},{tot},{pmn},{psk}"
       | _, _, _, _, _, _, _ => .error s!"parse error: sf_offset {parts}"
+  | ["amd_lds", archStr, widthStr, addrsStr] =>
+      let archOpt : Option AmdGpuArch :=
+        match archStr with | "cdna3" => some .cdna3 | "cdna4" => some .cdna4 | _ => none
+      let wOpt : Option AmdLdsWidth :=
+        match widthStr with
+        | "b8" => some .b8 | "b16" => some .b16 | "b32" => some .b32
+        | "b64" => some .b64 | "b96" => some .b96 | "b128" => some .b128
+        | _ => none
+      let parseArr64 (s : String) : Option (Array Nat) := do
+        let ps := s.splitOn ","
+        if ps.length != 64 then none
+        let mut arr : Array Nat := #[]
+        for p in ps do
+          let n ← p.trimAscii.toString.toNat?
+          arr := arr.push n
+        return arr
+      match archOpt, wOpt, parseArr64 addrsStr with
+      | some arch, some w, some arr =>
+          if hsz : arr.size = 64 then
+            let addr : Fin 64 → Nat := fun l => arr[l.val]'(by omega)
+            let bcf := checkAmdLdsConflictFree arch w addr
+            let mw := amdLdsMaxWay arch w addr
+            let ex := amdLdsExcessWavefronts arch w addr
+            let witNone := (findFirstAmdLdsConflict arch w addr).isNone
+            if bcf != witNone then
+              .error s!"internal mismatch: amd_lds bcf={bcf} vs witNone={witNone}"
+            else
+              .ok s!"{if bcf then 1 else 0},{mw},{ex}"
+          else .error "internal size error"
+      | _, _, _ => .error s!"parse error: amd_lds {archStr} {widthStr}"
+  | ["amd_coalesce", bplStr, addrsStr] =>
+      let parseArr64 (s : String) : Option (Array Nat) := do
+        let ps := s.splitOn ","
+        if ps.length != 64 then none
+        let mut arr : Array Nat := #[]
+        for p in ps do
+          let n ← p.trimAscii.toString.toNat?
+          arr := arr.push n
+        return arr
+      match bplStr.toNat?, parseArr64 addrsStr with
+      | some bpl, some arr =>
+          if hsz : arr.size = 64 then
+            let addr : Fin 64 → Nat := fun l => arr[l.val]'(by omega)
+            .ok (toString (amdDistinctCacheLines64 bpl addr))
+          else .error "internal size error"
+      | _, _ => .error s!"parse error: amd_coalesce {bplStr}"
+  | ["gf2_ll", inStr, outStr, basesStr, xStr] =>
+      let parseBases (s : String) : Option (List Nat) :=
+        if s.isEmpty then some []
+        else (s.splitOn ",").mapM (fun t => t.trimAscii.toString.toNat?)
+      match inStr.toNat?, outStr.toNat?, parseBases basesStr, xStr.toNat? with
+      | some nbIn, some nbOut, some bs, some x =>
+          let L : GF2LinearLayout := { inBits := nbIn, outBits := nbOut, bases := bs }
+          let y := L.apply x
+          let rk := L.rank
+          let bij := if L.isBijective then 1 else 0
+          .ok s!"{y},{rk},{bij}"
+      | _, _, _, _ => .error s!"parse error: gf2_ll {parts}"
   | _ => .error s!"unknown command: {parts}"
 
 def main (args : List String) : IO UInt32 := do

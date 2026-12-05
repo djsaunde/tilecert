@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
 LEAN_CLI = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
+LEAN_ORACLE = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-oracle")
 
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
@@ -182,14 +183,24 @@ def _to_sarif(records: List[Dict[str, Any]]) -> Dict[str, Any]:
 def _print_audit_record(rec: Dict[str, Any], stream=sys.stdout) -> None:
     st = "PASS" if rec["ok"] else "FAIL"
     short = rec["name"][:46]
-    print(
-        f"  [{st}] {short:46s} arch={rec['arch']:8s} smem={rec['static_smem_bytes']:6d}B "
-        f"spills={rec['local_spill_ops']:3d} ldm={rec['ldmatrix_ops']:2d} stm={rec['stmatrix_ops']:2d} "
-        f"wgmma={rec['wgmma_ops']:3d} tc05={rec['tcgen05_mma_ops']:2d} tma={rec['tma_ops']:2d} "
-        f"tmem={str(rec['tmem_alloc_cols']):4s} sites={rec['smem_sites_sliced']}/{rec['smem_sites_total']} "
-        f"(bcf={rec['smem_sites_verified_bcf']},conf={rec['smem_sites_bank_conflicts']})",
-        file=stream,
-    )
+    if rec.get("backend") == "amdgpu":
+        print(
+            f"  [{st}] {short:46s} arch={rec['arch']:8s} lds={rec['static_lds_bytes']:6d}B "
+            f"scratch={rec['private_scratch_bytes']:4d}B ds_r={rec['ds_read_ops']:3d} ds_w={rec['ds_write_ops']:3d} "
+            f"ds_tr={rec['ds_transpose_ops']:2d} mfma={rec['mfma_ops']:3d} buf_lds={rec['buffer_lds_ops']:2d} "
+            f"sites={rec['lds_sites_sliced']}/{rec['lds_sites_total']} "
+            f"(bcf={rec['lds_sites_verified_bcf']},conf={rec['lds_sites_bank_conflicts']})",
+            file=stream,
+        )
+    else:
+        print(
+            f"  [{st}] {short:46s} arch={rec['arch']:8s} smem={rec['static_smem_bytes']:6d}B "
+            f"spills={rec['local_spill_ops']:3d} ldm={rec['ldmatrix_ops']:2d} stm={rec['stmatrix_ops']:2d} "
+            f"wgmma={rec['wgmma_ops']:3d} tc05={rec['tcgen05_mma_ops']:2d} tma={rec['tma_ops']:2d} "
+            f"tmem={str(rec['tmem_alloc_cols']):4s} sites={rec['smem_sites_sliced']}/{rec['smem_sites_total']} "
+            f"(bcf={rec['smem_sites_verified_bcf']},conf={rec['smem_sites_bank_conflicts']})",
+            file=stream,
+        )
     for e in rec["errors"]:
         print(f"      ERROR: {e}", file=stream)
     for w in rec["warnings"]:
@@ -217,7 +228,7 @@ def _audit_ptx_text(
 
 
 def _collect_artifact_files(paths: List[str]) -> List[str]:
-    exts = (".ptx", ".cubin", ".fatbin", ".o", ".so", ".a")
+    exts = (".ptx", ".cubin", ".fatbin", ".o", ".so", ".a", ".s", ".amdgpu.s", ".ll", ".hsaco", ".co")
     out: List[str] = []
     for p in paths:
         if os.path.isdir(p):
@@ -228,6 +239,13 @@ def _collect_artifact_files(paths: List[str]) -> List[str]:
         else:
             out.append(p)
     return out
+
+
+def _is_amd_arch(arch: Optional[str]) -> bool:
+    if not arch:
+        return False
+    a = arch.lower()
+    return any(tok in a for tok in ("gfx9", "cdna3", "cdna4", "mi300", "mi350"))
 
 
 def _audit_artifact_file(
@@ -241,6 +259,33 @@ def _audit_artifact_file(
         with open(path, "r", errors="replace") as f:
             txt = f.read()
         return _audit_ptx_text(txt, source=path, arch=arch, verify_smem_sites=verify_smem_sites, use_lean=use_lean), None
+
+    if path.endswith((".s", ".amdgpu.s", ".ll")):
+        from tilecert_amdgpu import amd_audit_to_dict, audit_amdgpu_module
+
+        with open(path, "r", errors="replace") as f:
+            txt = f.read()
+        audits = audit_amdgpu_module(
+            txt,
+            arch=arch,
+            use_lean=use_lean,
+            lean_oracle_path=LEAN_ORACLE,
+        )
+        return [amd_audit_to_dict(a, source=path) for a in audits], None
+
+    if path.endswith((".hsaco", ".co")) or _is_amd_arch(arch):
+        from tilecert_amdgpu import amd_audit_to_dict, audit_amdgpu_module, disassemble_hsaco
+
+        disasm, err = disassemble_hsaco(path)
+        if err:
+            return [], err
+        audits = audit_amdgpu_module(
+            disasm,
+            arch=arch,
+            use_lean=use_lean,
+            lean_oracle_path=LEAN_ORACLE,
+        )
+        return [amd_audit_to_dict(a, source=path) for a in audits], None
 
     if not cuobjdump:
         return [], f"cuobjdump not found (required to extract PTX from binary artifact {path})"
@@ -616,7 +661,7 @@ def _cmd_unified_check(argv: List[str]) -> int:
     """
     if not argv or argv[0] in ("-h", "--help"):
         print("Usage: tilecert check <target|flags>")
-        print("  tilecert check <file.ptx|.so|.cubin|.o|dir> [--arch sm_100a] [--lean] [--json F] [--sarif F] [--strict]")
+        print("  tilecert check <file.ptx|.so|.cubin|.o|.s|.hsaco|dir> [--arch sm_100a|gfx942|gfx950] [--lean] [--json F] [--sarif F] [--strict]")
         print("  tilecert check <file.cu> [--kernel K] [--arch sm_80] [--block 32,1,1] [-I dir] [-D def]")
         print("  tilecert check <file.cuh|.hpp|.py> [--arch sm90|sm100]")
         print("  tilecert check --layout \"<expr>\" [--arch sm90|sm100] [--width b32|b64|b128|b256|ldmatrix_x4]")
@@ -642,13 +687,77 @@ def _cmd_unified_check(argv: List[str]) -> int:
         print("ERROR: `tilecert check` requires a file/directory target or --layout / --tma / --2d / --ptx-expr", file=sys.stderr)
         return 2
 
-    if os.path.isdir(target) or target.endswith((".ptx", ".cubin", ".fatbin", ".o", ".so", ".a")) or ".so." in target:
+    if os.path.isdir(target) or target.endswith((".ptx", ".cubin", ".fatbin", ".o", ".so", ".a", ".s", ".amdgpu.s", ".ll", ".hsaco", ".co")) or ".so." in target:
         return _cmd_audit_ptx_or_binary(argv, prog="tilecert check")
     if target.endswith(".cu"):
         return _cmd_check_ptx(argv)
     if target.endswith((".cuh", ".hpp", ".h", ".py")):
         return _delegate_lean("scan", argv)
     return _cmd_audit_ptx_or_binary(argv, prog="tilecert check")
+
+
+def _cmd_optimize(argv: List[str]) -> int:
+    """
+    Verified GPU layout auto-rewriter (`tilecert optimize`):
+      - `--layout`, `--ptx-expr`, or `--rows/--cols`: delegates directly to `tilecert-lean optimize`
+        (can emit both verified C++20 CuTe headers via `--out-hpp` and kernel-checked Lean 4
+        equivalence certificates via `--out-lean`).
+      - `<file.ptx>`: scans every kernel via `audit_ptx_module`, finds bank-conflicting SMEM sites,
+        and synthesizes verified zero-conflict swizzle rewrites for each site.
+    """
+    if not argv or argv[0] in ("-h", "--help"):
+        print("Usage: tilecert optimize <target.ptx | flags>")
+        print("  tilecert optimize --layout \"<expr>\" [--arch sm90|sm100] [--width <w>] [--access-mode col|linear] [--out-hpp F] [--out-lean F]")
+        print("  tilecert optimize --rows R --cols C --elem-bytes E [--arch sm80|sm90|sm100] [--width b32|b64|b128|ldmatrix_x4] [--out-lean F]")
+        print("  tilecert optimize --ptx-expr \"<sexpr>\" [--arch sm90|sm100] [--width <w>] [--out-lean F]")
+        print("  tilecert optimize <file.ptx> [--arch sm_90a|sm_100a]")
+        return 0
+
+    if any(f in argv for f in ("--layout", "--ptx-expr", "--rows", "--cols")):
+        # Forward `--ptx-expr` as `--expr` only if needed; TileCertCLI accepts `--expr`
+        fwd = ["--expr" if a == "--ptx-expr" else a for a in argv]
+        return _delegate_lean("optimize", fwd)
+
+    target = _first_positional(argv)
+    if target is None or not os.path.isfile(target):
+        print("ERROR: `tilecert optimize` requires --layout / --ptx-expr / --rows --cols, or an existing .ptx file", file=sys.stderr)
+        return 2
+
+    arch_cli = "sm90"
+    for idx, a in enumerate(argv):
+        if a == "--arch" and idx + 1 < len(argv):
+            a_val = argv[idx + 1].lower().replace("_", "").rstrip("a")
+            if a_val in ("sm80", "sm89", "sm90", "sm100", "sm120"):
+                arch_cli = a_val
+
+    with open(target, "r", errors="replace") as f:
+        ptx_txt = f.read()
+    from tilecert_ptx import _width_name_from_bytes, audit_ptx_module
+
+    eff_arch = _detect_ptx_arch(ptx_txt)
+    audits = audit_ptx_module(ptx_txt, arch=eff_arch, verify_smem_sites=True)
+    fixed = 0
+    total_conf = 0
+    for a in audits:
+        conf_sites = [s for s in a.smem_site_reports if not s.bank_conflict_free]
+        if not conf_sites:
+            continue
+        print(f"[TileCert optimize] kernel={a.name} conflicting_sites={len(conf_sites)}")
+        for sr in conf_sites:
+            total_conf += 1
+            wname = _width_name_from_bytes(sr.access_bytes)
+            r = subprocess.run(
+                [LEAN_CLI, "optimize", "--expr", sr.sexpr, "--arch", arch_cli, "--width", wname],
+                text=True, capture_output=True,
+            )
+            diag = next((ln for ln in r.stdout.splitlines() if ln.startswith("DIAGNOSTIC=")), r.stdout.strip())
+            if r.returncode == 0:
+                fixed += 1
+                print(f"  [FIXED] pc={sr.pc} {sr.opcode} ({wname}): {diag}")
+            else:
+                print(f"  [OPEN ] pc={sr.pc} {sr.opcode} ({wname}): {diag}")
+    print(f"SUMMARY: conflicting_sites={total_conf} verified_rewrites={fixed}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -658,15 +767,18 @@ def main(argv: list[str] | None = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print("TileCert v0.1.0 — Lean 4 GPU Layout & NVPTX Verifier")
         print("\nCommands:")
-        print("  tilecert check     <target|flags>  Verify PTX/binaries, CUDA/headers, layouts, TMA, or 2D swizzles")
+        print("  tilecert check     <target|flags>  Verify PTX/binaries, CUDA/headers, layouts, TMA, SF, or 2D swizzles")
+        print("  tilecert optimize  <target|flags>  Synthesize & prove bank-conflict-free swizzle/padding rewrites")
         print("  tilecert export    --name N --layout \"...\" [-o out.hpp]  Export a verified C++20 CuTe header")
         print("  tilecert wrap-nvcc [--report-dir DIR] [--strict] [--] <nvcc args...>  Drop-in NVCC build interceptor")
-        print("\nRun `tilecert check --help` for all target and flag options.")
+        print("\nRun `tilecert check --help` or `tilecert optimize --help` for options.")
         return 0
 
     cmd, rest = argv[0], argv[1:]
     if cmd == "check":
         return _cmd_unified_check(rest)
+    if cmd == "optimize":
+        return _cmd_optimize(rest)
     if cmd == "wrap-nvcc":
         return _cmd_wrap_nvcc(rest)
     if cmd in lean_legacy_cmds:

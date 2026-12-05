@@ -1,0 +1,3439 @@
+{
+  "generated_at_epoch": 1796458158,
+  "total_elapsed_sec": 28.33,
+  "track1_aiter_co_sweep": {
+    "files_scanned": 220,
+    "files_disasm_errors": 6,
+    "kernels_audited": 226,
+    "kernels_clean": 74,
+    "kernels_with_errors": 152,
+    "kernels_with_warnings": 0,
+    "by_arch": {
+      "cdna3": {
+        "kernels": 95,
+        "lds_sites_total": 32140,
+        "lds_sites_sliced": 31584,
+        "bcf": 26405,
+        "conflicts": 5179,
+        "misaligned": 288,
+        "lds_overflow": 0,
+        "spills": 0
+      },
+      "cdna4": {
+        "kernels": 131,
+        "lds_sites_total": 41168,
+        "lds_sites_sliced": 32877,
+        "bcf": 17324,
+        "conflicts": 15553,
+        "misaligned": 297,
+        "lds_overflow": 0,
+        "spills": 0
+      }
+    },
+    "findings": [
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_fp8_blockscale_g1u1_novs_subGU_256.co",
+        "kernel": "fmoe_fp8_blockscale_g1u1_novs_subGU_256",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 328,
+        "lds_sites_total": 328,
+        "lds_bcf": 288,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_fp8_g1u1_multix_subGU_512.co",
+        "kernel": "fmoe_fp8_g1u1_multix_subGU_512",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 266,
+        "lds_sites_total": 266,
+        "lds_bcf": 226,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=524 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=525 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=526 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=527 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=528 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_int8_g1u0_smf.co",
+        "kernel": "fmoe_kernel_func",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 479,
+        "lds_sites_total": 527,
+        "lds_bcf": 447,
+        "lds_conflicts": 32,
+        "lds_misaligned": 32,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS natural alignment violation at pc=3881 `ds_read_b64` (b64, requires 8B): lane 1 addr=4 (mod 8 = 4)",
+          "LDS 2-way load bank conflict on cdna3 at pc=3881 `ds_read_b64` (b64): phase=0 lane=1 vs lane=2 on LDS bank 2 (addr 4 vs 136)",
+          "LDS natural alignment violation at pc=3882 `ds_read_b64` (b64, requires 8B): lane 1 addr=132 (mod 8 = 4)",
+          "LDS 2-way load bank conflict on cdna3 at pc=3882 `ds_read_b64` (b64): phase=0 lane=1 vs lane=2 on LDS bank 2 (addr 132 vs 264)",
+          "LDS natural alignment violation at pc=3885 `ds_read_b64` (b64, requires 8B): lane 1 addr=260 (mod 8 = 4)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_int8_g1u1_smf_subGU_256.co",
+        "kernel": "fmoe_int8_g1u1_smf_subGU_256",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 455,
+        "lds_sites_total": 503,
+        "lds_bcf": 423,
+        "lds_conflicts": 32,
+        "lds_misaligned": 32,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS natural alignment violation at pc=3430 `ds_read_b64` (b64, requires 8B): lane 1 addr=4 (mod 8 = 4)",
+          "LDS 2-way load bank conflict on cdna3 at pc=3430 `ds_read_b64` (b64): phase=0 lane=1 vs lane=2 on LDS bank 2 (addr 4 vs 136)",
+          "LDS natural alignment violation at pc=3431 `ds_read_b64` (b64, requires 8B): lane 1 addr=132 (mod 8 = 4)",
+          "LDS 2-way load bank conflict on cdna3 at pc=3431 `ds_read_b64` (b64): phase=0 lane=1 vs lane=2 on LDS bank 2 (addr 132 vs 264)",
+          "LDS natural alignment violation at pc=3441 `ds_read_b64` (b64, requires 8B): lane 1 addr=260 (mod 8 = 4)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_128x64_bshuffle_splitk.co",
+        "kernel": "_ZN5aiter43bf16gemm_fp32bf16_tn_128x64_bshuffle_splitkE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 336,
+        "lds_sites_total": 336,
+        "lds_bcf": 128,
+        "lds_conflicts": 208,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=499 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=500 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=501 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=502 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=503 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_160x64_bshuffle_splitk_clean.co",
+        "kernel": "_ZN5aiter49bf16gemm_fp32bf16_tn_160x64_bshuffle_splitk_cleanE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 420,
+        "lds_sites_total": 420,
+        "lds_bcf": 160,
+        "lds_conflicts": 260,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=615 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=616 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=617 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=618 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=619 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_32x64_splitk_clean.co",
+        "kernel": "_ZN5aiter39bf16gemm_fp32bf16_tn_32x64_splitk_cleanE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 110,
+        "lds_sites_total": 110,
+        "lds_bcf": 32,
+        "lds_conflicts": 78,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=461 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=462 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=463 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=464 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=465 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 12672 vs 12800)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_48x64_splitk_clean.co",
+        "kernel": "_ZN5aiter39bf16gemm_fp32bf16_tn_48x64_splitk_cleanE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 152,
+        "lds_sites_total": 152,
+        "lds_bcf": 48,
+        "lds_conflicts": 104,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=491 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=492 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=493 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=494 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=495 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_64x64_pf3_splitk.co",
+        "kernel": "_ZN5aiter37bf16gemm_fp32bf16_tn_64x64_pf3_splitkE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 194,
+        "lds_sites_total": 194,
+        "lds_bcf": 64,
+        "lds_conflicts": 130,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=472 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=473 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=474 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=475 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=476 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/bf16gemm/bf16gemm_fp32bf16_tn_96x64_bshuffle_splitk.co",
+        "kernel": "_ZN5aiter42bf16gemm_fp32bf16_tn_96x64_bshuffle_splitkE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 252,
+        "lds_sites_total": 252,
+        "lds_bcf": 96,
+        "lds_conflicts": 156,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=443 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=444 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=445 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=446 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=447 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v3_bwd/bwd_hd128_bf16_a16_rtna.co",
+        "kernel": "_ZN5aiter28fmha_bwd_hd128_bf16_a16_rtnaE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 516,
+        "lds_sites_total": 516,
+        "lds_bcf": 428,
+        "lds_conflicts": 88,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=617 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=618 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=619 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2176 vs 2304)",
+          "LDS 2-way load bank conflict on cdna3 at pc=620 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2688 vs 2816)",
+          "LDS 2-way load bank conflict on cdna3 at pc=733 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v3_bwd/bwd_hd128_bf16_causal_a32_rtz_psskddv.co",
+        "kernel": "_ZN5aiter42fmha_bwd_hd128_bf16_causal_a32_rtz_psskddvE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 526,
+        "lds_sites_total": 526,
+        "lds_bcf": 438,
+        "lds_conflicts": 88,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=1081 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=1082 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=1083 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2176 vs 2304)",
+          "LDS 2-way load bank conflict on cdna3 at pc=1084 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2688 vs 2816)",
+          "LDS 2-way load bank conflict on cdna3 at pc=1269 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v3_bwd/bwd_hd128_fp16_causal_br_a32_pssk_group.co",
+        "kernel": "_ZN5aiter44fmha_bwd_hd128_fp16_causal_br_a32_pssk_groupE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 526,
+        "lds_sites_total": 526,
+        "lds_bcf": 438,
+        "lds_conflicts": 88,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=847 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=848 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=849 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2176 vs 2304)",
+          "LDS 2-way load bank conflict on cdna3 at pc=850 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2688 vs 2816)",
+          "LDS 2-way load bank conflict on cdna3 at pc=971 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v3_bwd/bwd_hd192_bf16_a32_rtne_psskddv.co",
+        "kernel": "_ZN5aiter36fmha_bwd_hd192_bf16_a32_rtne_psskddvE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 458,
+        "lds_sites_total": 458,
+        "lds_bcf": 378,
+        "lds_conflicts": 80,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=740 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=741 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=742 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2176 vs 2304)",
+          "LDS 2-way load bank conflict on cdna3 at pc=743 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2688 vs 2816)",
+          "LDS 2-way load bank conflict on cdna3 at pc=744 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4352 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v3_bwd/bwd_hd192_dq_convert_bf16_rtna.co",
+        "kernel": "_ZN5aiter35fmha_bwd_hd192_dq_convert_bf16_rtnaE",
+        "arch": "cdna3",
+        "static_lds_bytes": 40960,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 48,
+        "lds_sites_total": 48,
+        "lds_bcf": 24,
+        "lds_conflicts": 24,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=148 `ds_read_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=149 `ds_read_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=199 `ds_read_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=200 `ds_read_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=256 `ds_read_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 256)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v3_bwd/bwd_hd64_bf16_causal_a16_rtne.co",
+        "kernel": "_ZN5aiter34fmha_bwd_hd64_bf16_causal_a16_rtneE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 418,
+        "lds_sites_total": 418,
+        "lds_bcf": 342,
+        "lds_conflicts": 76,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=597 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=598 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=671 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=672 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=745 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v4_fwd/MI300/fwd_hd128_bf16.co",
+        "kernel": "_ZN5aiter19fmha_fwd_hd128_bf16E",
+        "arch": "cdna3",
+        "static_lds_bytes": 34048,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 540,
+        "lds_sites_total": 540,
+        "lds_bcf": 524,
+        "lds_conflicts": 16,
+        "lds_misaligned": 0,
+        "worst_way": 8,
+        "sample_errors": [
+          "LDS 8-way load bank conflict on cdna3 at pc=3705 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 512)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3706 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 256 vs 768)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3707 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 576)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3708 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 320 vs 832)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3709 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 128 vs 640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v4_fwd/MI300/fwd_hd128_bf16_sparse_256x64.co",
+        "kernel": "_ZN5aiter33fmha_fwd_hd128_bf16_sparse_gfx942E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 540,
+        "lds_sites_total": 553,
+        "lds_bcf": 524,
+        "lds_conflicts": 16,
+        "lds_misaligned": 0,
+        "worst_way": 8,
+        "sample_errors": [
+          "LDS 8-way load bank conflict on cdna3 at pc=3805 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 512)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3806 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 256 vs 768)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3807 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 576)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3808 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 320 vs 832)",
+          "LDS 8-way load bank conflict on cdna3 at pc=3809 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 128 vs 640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v4_fwd/MI300/fwd_hd128_bf16fp8_sol_256x64.co",
+        "kernel": "_ZN5aiter33fmha_fwd_hd128_bf16fp8_sol_gfx942E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 357,
+        "lds_sites_total": 371,
+        "lds_bcf": 325,
+        "lds_conflicts": 32,
+        "lds_misaligned": 0,
+        "worst_way": 8,
+        "sample_errors": [
+          "LDS 8-way load bank conflict on cdna3 at pc=6946 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 512)",
+          "LDS 8-way load bank conflict on cdna3 at pc=6947 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 256 vs 768)",
+          "LDS 8-way load bank conflict on cdna3 at pc=6948 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 576)",
+          "LDS 8-way load bank conflict on cdna3 at pc=6949 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 320 vs 832)",
+          "LDS 8-way load bank conflict on cdna3 at pc=6950 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 128 vs 640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v4_fwd/MI300/fwd_hd128_fp8.co",
+        "kernel": "_ZN5aiter18fmha_fwd_hd128_fp8E",
+        "arch": "cdna3",
+        "static_lds_bytes": 34048,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 540,
+        "lds_sites_total": 540,
+        "lds_bcf": 524,
+        "lds_conflicts": 16,
+        "lds_misaligned": 0,
+        "worst_way": 8,
+        "sample_errors": [
+          "LDS 8-way load bank conflict on cdna3 at pc=4307 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 512)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4308 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 256 vs 768)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4309 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 576)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4310 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 320 vs 832)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4311 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 128 vs 640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmha_v4_fwd/MI300/fwd_hd128_fp8_sparse_256x64.co",
+        "kernel": "_ZN5aiter25fmha_fwd_hd128_fp8_sparseE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 540,
+        "lds_sites_total": 553,
+        "lds_bcf": 524,
+        "lds_conflicts": 16,
+        "lds_misaligned": 0,
+        "worst_way": 8,
+        "sample_errors": [
+          "LDS 8-way load bank conflict on cdna3 at pc=4355 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 512)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4356 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 256 vs 768)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4357 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 576)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4358 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 320 vs 832)",
+          "LDS 8-way load bank conflict on cdna3 at pc=4359 `ds_read_b64` (b64): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 128 vs 640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/fmoe_fp8_blockscale_g1u1_novs_subGU_256.co",
+        "kernel": "_ZN5aiter39fmoe_fp8_blockscale_g1u1_novs_subGU_256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 312,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/fmoe_fp8_blockscale_g1u1_novs_subGU_256_ps.co",
+        "kernel": "_ZN5aiter42fmoe_fp8_blockscale_g1u1_novs_subGU_256_psE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 312,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=553 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=554 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/fmoe_fp8_blockscale_g1u1_subGU_256.co",
+        "kernel": "_ZN5aiter34fmoe_fp8_blockscale_g1u1_subGU_256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 312,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/gelu/fmoe_bf16_blockscaleFp8_g1u1_gelu_1tg_32x256.co",
+        "kernel": "_ZN5aiter44fmoe_bf16_blockscaleFp8_g1u1_gelu_1tg_32x256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 312,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/gelu/fmoe_bf16_pertokenFp8_g1u1_vs_multix_gelu_1tg_ps_32x256.co",
+        "kernel": "_ZN5aiter55fmoe_bf16_pertokenFp8_g1u1_vs_multix_gelu_1tg_ps_32x256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 218,
+        "lds_sites_total": 218,
+        "lds_bcf": 178,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=513 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=514 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=515 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=516 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=517 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/gelu/fmoe_bf16_pertokenInt8_g1u1_multix_gelu_1tg_32x192.co",
+        "kernel": "_ZN5aiter50fmoe_bf16_pertokenInt8_g1u1_multix_gelu_1tg_32x192E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 206,
+        "lds_sites_total": 206,
+        "lds_bcf": 166,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=419 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=421 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=422 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=423 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/gelu/fmoe_fp16_pertokenFp8_g1u1_gelu_1tg_32x192.co",
+        "kernel": "_ZN5aiter42fmoe_fp16_pertokenFp8_g1u1_gelu_1tg_32x192E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 206,
+        "lds_sites_total": 206,
+        "lds_bcf": 166,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=376 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=377 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=378 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=379 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=380 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/gelu/fmoe_fp16_pertokenFp8_g1u1_vs_tkw1_gelu_1tg_ps_32x320.co",
+        "kernel": "_ZN5aiter53fmoe_fp16_pertokenFp8_g1u1_vs_tkw1_gelu_1tg_ps_32x320E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 230,
+        "lds_sites_total": 230,
+        "lds_bcf": 190,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=491 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=492 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=493 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=494 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=495 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/gelu/fmoe_fp16_pertokenInt8_g1u1_tkw1_gelu_1tg_32x256.co",
+        "kernel": "_ZN5aiter48fmoe_fp16_pertokenInt8_g1u1_tkw1_gelu_1tg_32x256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 218,
+        "lds_sites_total": 218,
+        "lds_bcf": 178,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=397 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=398 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=399 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=401 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/silu/fmoe_bf16_a16_blockscaleFp8_g1u1_vs_silu_1tg_16x128_flat_pf3.co",
+        "kernel": "_ZN5aiter60fmoe_bf16_a16_blockscaleFp8_g1u1_vs_silu_1tg_16x128_flat_pf3E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 260,
+        "lds_sites_total": 260,
+        "lds_bcf": 224,
+        "lds_conflicts": 36,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way store bank conflict on cdna3 at pc=572 `ds_write_b32` (b32): phase=0 lane=0 vs lane=2 on LDS bank 0 (addr 4224 vs 4352)",
+          "LDS 4-way store bank conflict on cdna3 at pc=710 `ds_write_b32` (b32): phase=0 lane=0 vs lane=2 on LDS bank 0 (addr 9472 vs 9600)",
+          "LDS 2-way load bank conflict on cdna3 at pc=713 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=714 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=715 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/silu/fmoe_bf16_pertokenFp8_g1u1_vs_silu_1tg_32x384.co",
+        "kernel": "_ZN5aiter45fmoe_bf16_pertokenFp8_g1u1_vs_silu_1tg_32x384E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 322,
+        "lds_sites_total": 322,
+        "lds_bcf": 282,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=439 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=440 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=441 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=442 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=443 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/silu/fmoe_bf16_pertokenInt8_g1u1_multix_silu_1tg_ps_32x320.co",
+        "kernel": "_ZN5aiter53fmoe_bf16_pertokenInt8_g1u1_multix_silu_1tg_ps_32x320E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 230,
+        "lds_sites_total": 230,
+        "lds_bcf": 190,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=534 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=535 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=536 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=537 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=538 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/silu/fmoe_fp16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256.co",
+        "kernel": "_ZN5aiter50fmoe_fp16_blockscaleFp8_g1u1_vs_silu_1tg_ps_32x256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 312,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=553 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=554 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/silu/fmoe_fp16_pertokenFp8_g1u1_vs_tkw1_silu_1tg_ps_32x128.co",
+        "kernel": "_ZN5aiter53fmoe_fp16_pertokenFp8_g1u1_vs_tkw1_silu_1tg_ps_32x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 194,
+        "lds_sites_total": 194,
+        "lds_bcf": 154,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=428 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=429 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=430 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=431 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=432 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/silu/fmoe_fp16_pertokenInt8_g1u1_smf_silu_1tg_32x320.co",
+        "kernel": "_ZN5aiter47fmoe_fp16_pertokenInt8_g1u1_smf_silu_1tg_32x320E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 467,
+        "lds_sites_total": 515,
+        "lds_bcf": 435,
+        "lds_conflicts": 32,
+        "lds_misaligned": 32,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS natural alignment violation at pc=3780 `ds_read_b64` (b64, requires 8B): lane 1 addr=4 (mod 8 = 4)",
+          "LDS 2-way load bank conflict on cdna3 at pc=3780 `ds_read_b64` (b64): phase=0 lane=1 vs lane=2 on LDS bank 2 (addr 4 vs 136)",
+          "LDS natural alignment violation at pc=3781 `ds_read_b64` (b64, requires 8B): lane 1 addr=132 (mod 8 = 4)",
+          "LDS 2-way load bank conflict on cdna3 at pc=3781 `ds_read_b64` (b64): phase=0 lane=1 vs lane=2 on LDS bank 2 (addr 132 vs 264)",
+          "LDS natural alignment violation at pc=3791 `ds_read_b64` (b64, requires 8B): lane 1 addr=260 (mod 8 = 4)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/situv2/fmoe_bf16_pertokenMXfp4Fp8_g1u1_novs_situv2_32x192.co",
+        "kernel": "_ZN5aiter50fmoe_bf16_pertokenMXfp4Fp8_g1u1_novs_situv2_32x192E",
+        "arch": "cdna3",
+        "static_lds_bytes": 55552,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 360,
+        "lds_sites_total": 360,
+        "lds_bcf": 320,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=444 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=445 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=446 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=447 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=448 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe/situv2/fmoe_bf16_pertokenMXfp4Fp8_g1u1_novs_situv2_32x256.co",
+        "kernel": "_ZN5aiter50fmoe_bf16_pertokenMXfp4Fp8_g1u1_novs_situv2_32x256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 55552,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 372,
+        "lds_sites_total": 372,
+        "lds_bcf": 332,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=461 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=462 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=463 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=464 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=465 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_112x128_pf2.co",
+        "kernel": "_ZN5aiter56fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_112x128_pf2E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 700,
+        "lds_sites_total": 700,
+        "lds_bcf": 630,
+        "lds_conflicts": 70,
+        "lds_misaligned": 112,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=564 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=565 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=566 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=567 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=568 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_80x128_pf3.co",
+        "kernel": "_ZN5aiter55fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_80x128_pf3E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 580,
+        "lds_sites_total": 580,
+        "lds_bcf": 450,
+        "lds_conflicts": 130,
+        "lds_misaligned": 80,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=478 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=479 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_doweight_g1u1_32x512_pf2.co",
+        "kernel": "_ZN5aiter53fmoe_stage1_bf16_pertokenFp8_doweight_g1u1_32x512_pf2E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 500,
+        "lds_sites_total": 500,
+        "lds_bcf": 480,
+        "lds_conflicts": 20,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=442 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=443 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=444 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=445 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4224 vs 4352)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_g1u1_112x64_pf3.co",
+        "kernel": "_ZN5aiter44fmoe_stage1_bf16_pertokenFp8_g1u1_112x64_pf3E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 392,
+        "lds_sites_total": 392,
+        "lds_bcf": 210,
+        "lds_conflicts": 182,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=492 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=493 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=494 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=495 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=496 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_g1u1_48x256_pf2.co",
+        "kernel": "_ZN5aiter44fmoe_stage1_bf16_pertokenFp8_g1u1_48x256_pf2E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 390,
+        "lds_sites_total": 390,
+        "lds_bcf": 360,
+        "lds_conflicts": 30,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=412 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=413 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=414 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=415 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=416 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fmoe_2stages/fmoe_stage1_bf16_pertokenInt8_g1u1_16x128_4tg_pf3.co",
+        "kernel": "_ZN5aiter49fmoe_stage1_bf16_pertokenInt8_g1u1_16x128_4tg_pf3E",
+        "arch": "cdna3",
+        "static_lds_bytes": 6656,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 86,
+        "lds_sites_total": 86,
+        "lds_bcf": 60,
+        "lds_conflicts": 26,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=271 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=272 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=310 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2176 vs 2304)",
+          "LDS 2-way load bank conflict on cdna3 at pc=311 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 2240 vs 2368)",
+          "LDS 2-way load bank conflict on cdna3 at pc=361 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4352 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_128x128.co",
+        "kernel": "_ZN5aiter43fp8gemm_bf16_blockscale_BpreShuffle_128x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 160,
+        "lds_sites_total": 160,
+        "lds_bcf": 48,
+        "lds_conflicts": 112,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=558 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=559 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_32x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_32x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 40,
+        "lds_sites_total": 40,
+        "lds_bcf": 12,
+        "lds_conflicts": 28,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=393 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=394 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=395 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=396 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=434 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4224 vs 4352)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_48x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_48x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 60,
+        "lds_sites_total": 60,
+        "lds_bcf": 18,
+        "lds_conflicts": 42,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=421 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=422 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=423 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=424 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_64x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_64x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 80,
+        "lds_sites_total": 80,
+        "lds_bcf": 24,
+        "lds_conflicts": 56,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=447 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=448 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=449 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=450 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=451 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_80x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_80x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 100,
+        "lds_sites_total": 100,
+        "lds_bcf": 30,
+        "lds_conflicts": 70,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=474 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=475 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=476 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=477 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=478 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_96x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_96x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 120,
+        "lds_sites_total": 120,
+        "lds_bcf": 36,
+        "lds_conflicts": 84,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=501 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=502 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=503 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=504 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=505 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_112x256.co",
+        "kernel": "_ZN5aiter42I8gemm_bf16_perTokenI8_BpreShuffle_112x256E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 20,
+        "lds_sites_total": 76,
+        "lds_bcf": 0,
+        "lds_conflicts": 20,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=267 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=269 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=271 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=273 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=275 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_128x128.co",
+        "kernel": "_ZN5aiter42I8gemm_bf16_perTokenI8_BpreShuffle_128x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 160,
+        "lds_sites_total": 160,
+        "lds_bcf": 48,
+        "lds_conflicts": 112,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=488 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=489 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=490 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=491 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=492 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_16x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_16x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 20,
+        "lds_sites_total": 20,
+        "lds_bcf": 6,
+        "lds_conflicts": 14,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=327 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=328 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=365 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2176 vs 2304)",
+          "LDS 2-way load bank conflict on cdna3 at pc=370 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 2240 vs 2368)",
+          "LDS 2-way load bank conflict on cdna3 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4352 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_32x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_32x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 40,
+        "lds_sites_total": 40,
+        "lds_bcf": 12,
+        "lds_conflicts": 28,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=350 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=351 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=352 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=353 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=391 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4224 vs 4352)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_64x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_64x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 80,
+        "lds_sites_total": 80,
+        "lds_bcf": 24,
+        "lds_conflicts": 56,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=396 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=397 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=398 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=399 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_80x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_80x128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 100,
+        "lds_sites_total": 100,
+        "lds_bcf": 30,
+        "lds_conflicts": 70,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=419 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=421 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)",
+          "LDS 2-way load bank conflict on cdna3 at pc=422 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 704)",
+          "LDS 2-way load bank conflict on cdna3 at pc=423 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mhc_seam/mhc_seam_v3_b2.co",
+        "kernel": "_ZN5aiter14mhc_seam_v3_b2E",
+        "arch": "cdna3",
+        "static_lds_bytes": 49408,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 94,
+        "lds_sites_total": 94,
+        "lds_bcf": 92,
+        "lds_conflicts": 2,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna3 at pc=931 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 24 (addr 32992 vs 33120)",
+          "LDS 2-way store bank conflict on cdna3 at pc=1653 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 8 (addr 41248 vs 41376)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mhc_seam/mhc_seam_v3_b2_stnt.co",
+        "kernel": "_ZN5aiter19mhc_seam_v3_b2_stntE",
+        "arch": "cdna3",
+        "static_lds_bytes": 49408,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 94,
+        "lds_sites_total": 94,
+        "lds_bcf": 92,
+        "lds_conflicts": 2,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna3 at pc=931 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 24 (addr 32992 vs 33120)",
+          "LDS 2-way store bank conflict on cdna3 at pc=1653 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 8 (addr 41248 vs 41376)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mla/MLA_A16W16_1TG_4W_32mx1_16nx1_Coex0_Msk1_QH16.co",
+        "kernel": "_ZN5aiter39mla_a16w16_qh16_m32x1_n16x1_coex0_mask1E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 257,
+        "lds_sites_total": 281,
+        "lds_bcf": 148,
+        "lds_conflicts": 109,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 128)",
+          "LDS 2-way load bank conflict on cdna3 at pc=485 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 192)",
+          "LDS 2-way load bank conflict on cdna3 at pc=486 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 256 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=487 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 320 vs 448)",
+          "LDS 2-way load bank conflict on cdna3 at pc=488 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mla/mla_a16w16_qh16_m16x4_n16x1_coex0_mask1_lse_ps.co",
+        "kernel": "_ZN5aiter46mla_a16w16_qh16_m16x4_n16x1_coex0_mask1_lse_psE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 510,
+        "lds_sites_total": 510,
+        "lds_bcf": 296,
+        "lds_conflicts": 214,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=287 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 1280)",
+          "LDS 2-way load bank conflict on cdna3 at pc=288 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 1344)",
+          "LDS 2-way load bank conflict on cdna3 at pc=289 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 1408)",
+          "LDS 2-way load bank conflict on cdna3 at pc=290 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 1472)",
+          "LDS 2-way load bank conflict on cdna3 at pc=291 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 256 vs 1536)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mla/mla_a16w8_qh16_m16x4_n16x1_coex0_mask1_ps_page64_ds32.co",
+        "kernel": "_ZN5aiter53mla_a16w8_qh16_m16x4_n16x1_coex0_mask1_ps_page64_ds32E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 933,
+        "lds_sites_total": 1101,
+        "lds_bcf": 471,
+        "lds_conflicts": 462,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=292 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 1280)",
+          "LDS 2-way load bank conflict on cdna3 at pc=293 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 1344)",
+          "LDS 2-way load bank conflict on cdna3 at pc=294 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 1408)",
+          "LDS 2-way load bank conflict on cdna3 at pc=295 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 1472)",
+          "LDS 2-way load bank conflict on cdna3 at pc=296 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 256 vs 1536)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mla/mla_a8w8_qh16_qseqlen2_gqaratio16.co",
+        "kernel": "_ZN5aiter33mla_a8w8_qh16_qseqlen2_gqaratio16E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 547,
+        "lds_sites_total": 611,
+        "lds_bcf": 321,
+        "lds_conflicts": 226,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=361 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 768)",
+          "LDS 2-way load bank conflict on cdna3 at pc=362 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 832)",
+          "LDS 2-way load bank conflict on cdna3 at pc=363 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 896)",
+          "LDS 2-way load bank conflict on cdna3 at pc=364 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 960)",
+          "LDS 2-way load bank conflict on cdna3 at pc=365 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 256 vs 1024)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mla/mla_a8w8_qh64_qseqlen1_gqaratio64_lse_v3_ps.co",
+        "kernel": "_ZN5aiter43mla_a8w8_qh64_qseqlen1_gqaratio64_lse_v3_psE",
+        "arch": "cdna3",
+        "static_lds_bytes": 58624,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 644,
+        "lds_sites_total": 644,
+        "lds_bcf": 420,
+        "lds_conflicts": 224,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=323 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 768)",
+          "LDS 2-way load bank conflict on cdna3 at pc=324 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 832)",
+          "LDS 2-way load bank conflict on cdna3 at pc=325 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 896)",
+          "LDS 2-way load bank conflict on cdna3 at pc=326 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 960)",
+          "LDS 2-way load bank conflict on cdna3 at pc=327 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 256 vs 1024)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/mla/mla_dec_stage1_bf16_a16w16_subQ128_mqa128.co",
+        "kernel": "_ZN5aiter41mla_dec_stage1_bf16_a16w16_subQ128_mqa128E",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 740,
+        "lds_sites_total": 740,
+        "lds_bcf": 422,
+        "lds_conflicts": 318,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=259 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 1280)",
+          "LDS 2-way load bank conflict on cdna3 at pc=260 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 1344)",
+          "LDS 2-way load bank conflict on cdna3 at pc=261 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 1408)",
+          "LDS 2-way load bank conflict on cdna3 at pc=262 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 1472)",
+          "LDS 2-way load bank conflict on cdna3 at pc=263 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 256 vs 1536)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/pa/pa_bf16_noquant_gqa16_1tg_4w.co",
+        "kernel": "_ZN5aiter28pa_bf16_noquant_gqa16_1tg_4wE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 249,
+        "lds_sites_total": 249,
+        "lds_bcf": 245,
+        "lds_conflicts": 4,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=412 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna3 at pc=413 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna3 at pc=414 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 128 vs 384)",
+          "LDS 2-way load bank conflict on cdna3 at pc=415 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 192 vs 448)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/pa/pa_bf16_perblockFp8_blk256_1tg_4w_qlen16_msk1_ps.co",
+        "kernel": "_ZN5aiter44PA_A16W8_BLK256_1TG_4W_16mx1_64nx4_MTP_PS_PBE",
+        "arch": "cdna3",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 190,
+        "lds_sites_total": 190,
+        "lds_bcf": 160,
+        "lds_conflicts": 30,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna3 at pc=427 `ds_write_b32` (b32): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1280 vs 1920)",
+          "LDS 2-way load bank conflict on cdna3 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 2560 vs 2688)",
+          "LDS 2-way load bank conflict on cdna3 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 2624 vs 2752)",
+          "LDS 2-way store bank conflict on cdna3 at pc=709 `ds_write_b32` (b32): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 2560 vs 2688)",
+          "LDS 2-way store bank conflict on cdna3 at pc=710 `ds_write_b32` (b32): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 3584 vs 3712)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/topk_per_row_decode/asm_top_k_per_row_decode.co",
+        "kernel": "_ZN5aiter10DecodeTopKL19topk_per_row_decodeILi1024ELb0ELi4EEEvPKfPKiPiiii",
+        "arch": "cdna3",
+        "static_lds_bytes": 33104,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 458,
+        "lds_sites_total": 496,
+        "lds_bcf": 419,
+        "lds_conflicts": 39,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna3 at pc=241 `ds_write2_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 33088 vs 33088)",
+          "LDS 32-way store bank conflict on cdna3 at pc=241 `ds_write2_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 18 (addr 33096 vs 33096)",
+          "LDS 2-way load bank conflict on cdna3 at pc=614 `ds_read_b32` (b32): phase=0 lane=0 vs lane=31 on LDS bank 30 (addr 536870904 vs 120)",
+          "LDS 32-way store bank conflict on cdna3 at pc=647 `ds_write_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 19 (addr 33100 vs 33100)",
+          "LDS 32-way store bank conflict on cdna3 at pc=649 `ds_write2_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 17 (addr 33092 vs 33092)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx942/topk_per_row_prefill/asm_top_k_per_row_prefill.co",
+        "kernel": "_ZN5aiter11PrefillTopKL10topKPerRowILi1024ELi2048ELi2048ELi512EEEvPvPKfPKiS6_PiPfii",
+        "arch": "cdna3",
+        "static_lds_bytes": 12688,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 503,
+        "lds_sites_total": 511,
+        "lds_bcf": 392,
+        "lds_conflicts": 111,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna3 at pc=88 `ds_write2_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 12672 vs 12672)",
+          "LDS 32-way store bank conflict on cdna3 at pc=88 `ds_write2_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 2 (addr 12680 vs 12680)",
+          "LDS 2-way load bank conflict on cdna3 at pc=402 `ds_read_b32` (b32): phase=0 lane=0 vs lane=31 on LDS bank 30 (addr 536879096 vs 8312)",
+          "LDS 32-way store bank conflict on cdna3 at pc=432 `ds_write_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 3 (addr 12684 vs 12684)",
+          "LDS 32-way store bank conflict on cdna3 at pc=434 `ds_write2_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 1 (addr 12676 vs 12676)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f8_block_scale_mi350_x128.co",
+        "kernel": "f8_block_scale_mi350_x128",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 656,
+        "lds_sites_total": 656,
+        "lds_bcf": 0,
+        "lds_conflicts": 656,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=611 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=612 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=613 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=614 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=615 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f8_block_scale_mi350_x32.co",
+        "kernel": "f8_block_scale_mi350_x32",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 164,
+        "lds_sites_total": 164,
+        "lds_bcf": 0,
+        "lds_conflicts": 164,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=314 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=315 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=316 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=317 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=380 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 4224 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f8_block_scale_mi350_x64.co",
+        "kernel": "f8_block_scale_mi350_x64",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 328,
+        "lds_sites_total": 328,
+        "lds_bcf": 0,
+        "lds_conflicts": 328,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=413 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=414 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=415 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=416 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=417 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f8_block_scale_mi350_x96.co",
+        "kernel": "f8_block_scale_mi350_x96",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 492,
+        "lds_sites_total": 492,
+        "lds_bcf": 0,
+        "lds_conflicts": 492,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=512 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=513 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=514 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=515 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=516 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/bf16gemm/bf16gemm_bf16_tn_256x256.co",
+        "kernel": "_ZN5aiter24bf16gemm_bf16_tn_256x256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 120,
+        "lds_sites_total": 184,
+        "lds_bcf": 0,
+        "lds_conflicts": 120,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=586 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 67584 vs 67840)",
+          "LDS 2-way load bank conflict on cdna4 at pc=587 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 67648 vs 67904)",
+          "LDS 2-way load bank conflict on cdna4 at pc=588 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 68096 vs 68352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=589 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 68160 vs 68416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=590 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 71808 vs 72064)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/bf16gemm/bf16gemm_fp32bf16_tn_160x64_bshuffle_splitk.co",
+        "kernel": "_ZN5aiter43bf16gemm_fp32bf16_tn_160x64_bshuffle_splitkE",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 420,
+        "lds_sites_total": 420,
+        "lds_bcf": 100,
+        "lds_conflicts": 320,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=558 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=559 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/bf16gemm/bf16gemm_fp32bf16_tn_32x64_pf3_splitk.co",
+        "kernel": "_ZN5aiter37bf16gemm_fp32bf16_tn_32x64_pf3_splitkE",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 110,
+        "lds_sites_total": 110,
+        "lds_bcf": 20,
+        "lds_conflicts": 90,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=416 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=417 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=418 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=419 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 32 (addr 12672 vs 12928)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/bf16gemm/bf16gemm_fp32bf16_tn_48x64_pf3_splitk.co",
+        "kernel": "_ZN5aiter37bf16gemm_fp32bf16_tn_48x64_pf3_splitkE",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 152,
+        "lds_sites_total": 152,
+        "lds_bcf": 30,
+        "lds_conflicts": 122,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=444 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=445 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=446 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=447 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=448 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/bf16gemm/bf16gemm_fp32bf16_tn_64x64_pf3_splitk.co",
+        "kernel": "_ZN5aiter37bf16gemm_fp32bf16_tn_64x64_pf3_splitkE",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 194,
+        "lds_sites_total": 194,
+        "lds_bcf": 40,
+        "lds_conflicts": 154,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=472 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=473 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=474 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=475 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=476 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/bf16gemm/bf16gemm_fp32bf16_tn_96x64_bshuffle_splitk.co",
+        "kernel": "_ZN5aiter42bf16gemm_fp32bf16_tn_96x64_bshuffle_splitkE",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 252,
+        "lds_sites_total": 252,
+        "lds_bcf": 60,
+        "lds_conflicts": 192,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=443 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=444 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=445 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=446 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=447 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4f6gemm/f4f6gemm_bf16_per1x32Fp4Fp6_m32_s0_a5_nt.co",
+        "kernel": "_ZN5aiter40f4f6gemm_bf16_per1x32Fp4Fp6_m32_s0_a5_ntE",
+        "arch": "cdna4",
+        "static_lds_bytes": 129024,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 28,
+        "lds_sites_total": 28,
+        "lds_bcf": 20,
+        "lds_conflicts": 8,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=448 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 32768 vs 33280)",
+          "LDS 2-way load bank conflict on cdna4 at pc=450 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 33792 vs 34304)",
+          "LDS 2-way load bank conflict on cdna4 at pc=452 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 34816 vs 35328)",
+          "LDS 2-way load bank conflict on cdna4 at pc=467 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 35840 vs 36352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=491 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 33024 vs 33536)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4gemm/f4gemm_bf16_per1x32Fp4_BpreShuffle_128x128.co",
+        "kernel": "_ZN5aiter42f4gemm_bf16_per1x32Fp4_BpreShuffle_128x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 170,
+        "lds_sites_total": 170,
+        "lds_bcf": 34,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=386 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4096 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=387 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=388 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4608 vs 4864)",
+          "LDS 2-way load bank conflict on cdna4 at pc=389 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4672 vs 4928)",
+          "LDS 2-way load bank conflict on cdna4 at pc=391 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4gemm/f4gemm_bf16_per1x32Fp4_BpreShuffle_160x384.co",
+        "kernel": "_ZN5aiter42f4gemm_bf16_per1x32Fp4_BpreShuffle_160x384E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 110,
+        "lds_sites_total": 110,
+        "lds_bcf": 22,
+        "lds_conflicts": 88,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4096 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=558 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=559 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4608 vs 4864)",
+          "LDS 2-way load bank conflict on cdna4 at pc=560 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4672 vs 4928)",
+          "LDS 2-way load bank conflict on cdna4 at pc=562 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4gemm/f4gemm_bf16_per1x32Fp4_BpreShuffle_256x256.co",
+        "kernel": "_ZN5aiter42f4gemm_bf16_per1x32Fp4_BpreShuffle_256x256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 180,
+        "lds_sites_total": 180,
+        "lds_bcf": 36,
+        "lds_conflicts": 144,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=618 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4096 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=619 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=620 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4608 vs 4864)",
+          "LDS 2-way load bank conflict on cdna4 at pc=621 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4672 vs 4928)",
+          "LDS 2-way load bank conflict on cdna4 at pc=622 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4gemm/f4gemm_bf16_per1x32Fp4_BpreShuffle_32x512.co",
+        "kernel": "_ZN5aiter41f4gemm_bf16_per1x32Fp4_BpreShuffle_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 50,
+        "lds_sites_total": 50,
+        "lds_bcf": 10,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=320 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4096 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=321 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=322 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4608 vs 4864)",
+          "LDS 2-way load bank conflict on cdna4 at pc=323 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4672 vs 4928)",
+          "LDS 2-way load bank conflict on cdna4 at pc=325 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4gemm/f4gemm_bf16_per1x32Fp4_BpreShuffle_64x256.co",
+        "kernel": "_ZN5aiter41f4gemm_bf16_per1x32Fp4_BpreShuffle_64x256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 90,
+        "lds_sites_total": 90,
+        "lds_bcf": 18,
+        "lds_conflicts": 72,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=332 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4096 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=333 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=334 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4608 vs 4864)",
+          "LDS 2-way load bank conflict on cdna4 at pc=335 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4672 vs 4928)",
+          "LDS 2-way load bank conflict on cdna4 at pc=337 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f4gemm/f4gemm_bf16_per1x32Fp4_BpreShuffle_96x128.co",
+        "kernel": "_ZN5aiter41f4gemm_bf16_per1x32Fp4_BpreShuffle_96x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 130,
+        "lds_sites_total": 130,
+        "lds_bcf": 26,
+        "lds_conflicts": 104,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=385 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4096 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=386 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=387 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4608 vs 4864)",
+          "LDS 2-way load bank conflict on cdna4 at pc=388 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4672 vs 4928)",
+          "LDS 2-way load bank conflict on cdna4 at pc=390 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f6f4gemm/f6f4gemm_bf16_per1x32Fp6Fp4_m32_s3_a4_t.co",
+        "kernel": "_ZN5aiter39f6f4gemm_bf16_per1x32Fp6Fp4_m32_s3_a4_tE",
+        "arch": "cdna4",
+        "static_lds_bytes": 129024,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 28,
+        "lds_sites_total": 28,
+        "lds_bcf": 20,
+        "lds_conflicts": 8,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=867 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 16384 vs 16896)",
+          "LDS 2-way load bank conflict on cdna4 at pc=886 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 17408 vs 17920)",
+          "LDS 2-way load bank conflict on cdna4 at pc=901 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 18432 vs 18944)",
+          "LDS 2-way load bank conflict on cdna4 at pc=908 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 19456 vs 19968)",
+          "LDS 2-way load bank conflict on cdna4 at pc=933 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 16640 vs 17152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/f6gemm/f6gemm_bf16_per1x32Fp6_dmabig.co",
+        "kernel": "_ZN5aiter29f6gemm_bf16_per1x32Fp6_dmabigE",
+        "arch": "cdna4",
+        "static_lds_bytes": 153600,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 36,
+        "lds_sites_total": 36,
+        "lds_bcf": 32,
+        "lds_conflicts": 4,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=863 `ds_read_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 0 (addr 49152 vs 49408)",
+          "LDS 2-way load bank conflict on cdna4 at pc=864 `ds_read_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 1 (addr 49156 vs 49412)",
+          "LDS 2-way load bank conflict on cdna4 at pc=865 `ds_read_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 0 (addr 50176 vs 50432)",
+          "LDS 2-way load bank conflict on cdna4 at pc=866 `ds_read_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 1 (addr 50180 vs 50436)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_bwd/bwd_hd128_bf16_a16_psskddv.co",
+        "kernel": "_ZN5aiter31fmha_bwd_hd128_bf16_a16_psskddvE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 270,
+        "lds_sites_total": 414,
+        "lds_bcf": 50,
+        "lds_conflicts": 220,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=580 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=581 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)",
+          "LDS 2-way load bank conflict on cdna4 at pc=582 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 2048 vs 2304)",
+          "LDS 2-way load bank conflict on cdna4 at pc=583 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 3072 vs 3328)",
+          "LDS 2-way load bank conflict on cdna4 at pc=636 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 16384 vs 16640)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_bwd/bwd_hd192_bf16_causal_a32_rtna_psskddv_group.co",
+        "kernel": "_ZN5aiter59fmha_bwd_hd192_bf16_causal_a32_rtna_psskddv_group_recompileE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 458,
+        "lds_sites_total": 458,
+        "lds_bcf": 84,
+        "lds_conflicts": 374,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna4 at pc=680 `ds_write_b32` (b32): phase=0 lane=1 vs lane=32 on LDS bank 4 (addr 26128 vs 27152)",
+          "LDS 2-way store bank conflict on cdna4 at pc=681 `ds_write_b32` (b32): phase=0 lane=1 vs lane=32 on LDS bank 6 (addr 26136 vs 27160)",
+          "LDS 2-way store bank conflict on cdna4 at pc=682 `ds_write_b32` (b32): phase=0 lane=1 vs lane=32 on LDS bank 12 (addr 28208 vs 29232)",
+          "LDS 2-way store bank conflict on cdna4 at pc=683 `ds_write_b32` (b32): phase=0 lane=1 vs lane=32 on LDS bank 14 (addr 28216 vs 29240)",
+          "LDS 2-way store bank conflict on cdna4 at pc=684 `ds_write_b32` (b32): phase=0 lane=1 vs lane=32 on LDS bank 20 (addr 30288 vs 31312)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_bwd/bwd_hd64_bf16_causal_a32_rtz_pssk.co",
+        "kernel": "_ZN5aiter48fmha_bwd_hd64_bf16_causal_a32_rtz_pssk_recompileE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 428,
+        "lds_sites_total": 428,
+        "lds_bcf": 112,
+        "lds_conflicts": 316,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna4 at pc=650 `ds_write_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 0 (addr 8704 vs 9216)",
+          "LDS 2-way store bank conflict on cdna4 at pc=651 `ds_write_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 8 (addr 9760 vs 10272)",
+          "LDS 2-way store bank conflict on cdna4 at pc=652 `ds_write_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 32 (addr 10880 vs 11392)",
+          "LDS 2-way store bank conflict on cdna4 at pc=653 `ds_write_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 40 (addr 11936 vs 12448)",
+          "LDS 2-way store bank conflict on cdna4 at pc=654 `ds_write_b32` (b32): phase=0 lane=0 vs lane=32 on LDS bank 0 (addr 13056 vs 13568)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_fwd/fwd_hd128_bf16.co",
+        "kernel": "_ZN5aiter19fmha_fwd_hd128_bf16E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 112,
+        "lds_sites_total": 112,
+        "lds_bcf": 16,
+        "lds_conflicts": 96,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=418 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=419 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=421 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 544 vs 800)",
+          "LDS 2-way load bank conflict on cdna4 at pc=422 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_fwd/fwd_hd128_bf16_causal_paged_ps128.co",
+        "kernel": "bf16_fmha_prefill_gfx950_hd128_ps128",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 112,
+        "lds_sites_total": 112,
+        "lds_bcf": 16,
+        "lds_conflicts": 96,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=541 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=542 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=543 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=544 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 544 vs 800)",
+          "LDS 2-way load bank conflict on cdna4 at pc=545 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_fwd/fwd_hd128_fp8_causal_group.co",
+        "kernel": "_ZN5aiter37fmha_fwd_hd128_fp8_causal_group_gfx950E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 168,
+        "lds_sites_total": 168,
+        "lds_bcf": 0,
+        "lds_conflicts": 168,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=423 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=424 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=425 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=426 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 24 (addr 4192 vs 4448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=437 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 33280 vs 33536)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_fwd/fwd_hd192_hd128_bf16_causal.co",
+        "kernel": "_ZN5aiter32fmha_fwd_hd192_hd128_bf16_causalE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 288,
+        "lds_sites_total": 288,
+        "lds_bcf": 24,
+        "lds_conflicts": 264,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=865 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=866 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=867 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=868 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 24 (addr 96 vs 352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=869 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_fwd/fwd_hd256_bf16_group.co",
+        "kernel": "_ZN5aiter35fmha_fwd_hd256_bf16_group_gfx950E",
+        "arch": "cdna4",
+        "static_lds_bytes": 133120,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 32,
+        "lds_sites_total": 96,
+        "lds_bcf": 0,
+        "lds_conflicts": 32,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna4 at pc=825 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 16640)",
+          "LDS 2-way store bank conflict on cdna4 at pc=826 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 66560 vs 83200)",
+          "LDS 2-way store bank conflict on cdna4 at pc=828 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 256 vs 16896)",
+          "LDS 2-way store bank conflict on cdna4 at pc=829 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 66816 vs 83456)",
+          "LDS 2-way store bank conflict on cdna4 at pc=831 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 17152)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v3_fwd/fwd_hd256_fp8_causal_group.co",
+        "kernel": "_ZN5aiter38fmha_fwd_hd256_fp8_causal_group_gfx950E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 152,
+        "lds_sites_total": 152,
+        "lds_bcf": 0,
+        "lds_conflicts": 152,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=451 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=452 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=453 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=454 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 24 (addr 4192 vs 4448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=455 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8576)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v4_fwd/fwd_hd128_bf16.co",
+        "kernel": "_ZN5aiter19fmha_fwd_hd128_bf16E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 192,
+        "lds_sites_total": 192,
+        "lds_bcf": 16,
+        "lds_conflicts": 176,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=499 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=500 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=501 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=502 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 544 vs 800)",
+          "LDS 2-way load bank conflict on cdna4 at pc=503 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v4_fwd/fwd_hd128_bf16fp8_sparse_64x64.co",
+        "kernel": "_ZN5aiter42fmha_fwd_hd128_bf16fp8_64x64_sparse_gfx950E",
+        "arch": "cdna4",
+        "static_lds_bytes": 33152,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 112,
+        "lds_sites_total": 112,
+        "lds_bcf": 0,
+        "lds_conflicts": 112,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=472 `ds_read_b64` (b64): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 16640 vs 16896)",
+          "LDS 4-way load bank conflict on cdna4 at pc=473 `ds_read_b64` (b64): phase=0 lane=0 vs lane=8 on LDS bank 2 (addr 16648 vs 16904)",
+          "LDS 4-way load bank conflict on cdna4 at pc=474 `ds_read_b64` (b64): phase=0 lane=0 vs lane=8 on LDS bank 8 (addr 16672 vs 16928)",
+          "LDS 4-way load bank conflict on cdna4 at pc=475 `ds_read_b64` (b64): phase=0 lane=0 vs lane=8 on LDS bank 10 (addr 16680 vs 16936)",
+          "LDS 4-way load bank conflict on cdna4 at pc=476 `ds_read_b64` (b64): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 16704 vs 16960)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v4_fwd/fwd_hd128_fp8_sparse_256x128.co",
+        "kernel": "_ZN5aiter32fmha_fwd_hd128_fp8_sparse_gfx950E",
+        "arch": "cdna4",
+        "static_lds_bytes": 113924,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 184,
+        "lds_sites_total": 195,
+        "lds_bcf": 0,
+        "lds_conflicts": 184,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=415 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=416 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=417 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=418 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 24 (addr 4192 vs 4448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=605 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmha_v4_fwd/fwd_hd128_mxfp8_sol_256x128.co",
+        "kernel": "_ZN5aiter31fmha_fwd_hd128_mxfp8_sol_gfx950E",
+        "arch": "cdna4",
+        "static_lds_bytes": 149760,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 540,
+        "lds_sites_total": 658,
+        "lds_bcf": 4,
+        "lds_conflicts": 536,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=470 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=471 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 2-way load bank conflict on cdna4 at pc=472 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 4160 vs 4416)",
+          "LDS 2-way load bank conflict on cdna4 at pc=473 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 24 (addr 4192 vs 4448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=520 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/fmoe_fp8_blockscale_g1u1_novs_subGU_256.co",
+        "kernel": "_ZN5aiter39fmoe_fp8_blockscale_g1u1_novs_subGU_256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 216,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/fmoe_fp8_blockscale_g1u1_subGU_256.co",
+        "kernel": "_ZN5aiter34fmoe_fp8_blockscale_g1u1_subGU_256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 352,
+        "lds_sites_total": 352,
+        "lds_bcf": 216,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=480 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=481 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/gelu/fmoe_bf16_blockscaleBf16_g1u1_flat_vs_gelu_1x128.co",
+        "kernel": "_ZN5aiter48fmoe_bf16_blockscaleBf16_g1u1_flat_vs_gelu_1x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 260,
+        "lds_sites_total": 260,
+        "lds_bcf": 157,
+        "lds_conflicts": 103,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way store bank conflict on cdna4 at pc=577 `ds_write_b32` (b32): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4352 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=581 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=582 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=583 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=584 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/gelu/fmoe_bf16_pertokenFp8_g1u1_vs_multix_gelu_1tg_32x384.co",
+        "kernel": "_ZN5aiter52fmoe_bf16_pertokenFp8_g1u1_vs_multix_gelu_1tg_32x384E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 242,
+        "lds_sites_total": 242,
+        "lds_bcf": 122,
+        "lds_conflicts": 120,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=485 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=486 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/gelu/fmoe_bf16_pertokenInt8_g1u1_gelu_1tg_ps_32x512.co",
+        "kernel": "_ZN5aiter46fmoe_bf16_pertokenInt8_g1u1_gelu_1tg_ps_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 266,
+        "lds_sites_total": 266,
+        "lds_bcf": 130,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=554 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=558 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/gelu/fmoe_bf16_pertokenMXfp4_g1u1_vs_gelu_1tg_32x512.co",
+        "kernel": "_ZN5aiter47fmoe_bf16_pertokenMXfp4_g1u1_vs_gelu_1tg_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 276,
+        "lds_sites_total": 276,
+        "lds_bcf": 144,
+        "lds_conflicts": 132,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=488 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=489 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=490 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=491 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=749 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 4224 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/gelu/fmoe_fp16_pertokenFp8_g1u1_vs_multix_gelu_1tg_32x384.co",
+        "kernel": "_ZN5aiter52fmoe_fp16_pertokenFp8_g1u1_vs_multix_gelu_1tg_32x384E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 242,
+        "lds_sites_total": 242,
+        "lds_bcf": 122,
+        "lds_conflicts": 120,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=482 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=483 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=484 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=485 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=486 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/gelu/fmoe_fp16_pertokenInt8_g1u1_gelu_1tg_ps_32x512.co",
+        "kernel": "_ZN5aiter46fmoe_fp16_pertokenInt8_g1u1_gelu_1tg_ps_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 266,
+        "lds_sites_total": 266,
+        "lds_bcf": 130,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=554 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=558 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/silu/fmoe_bf16_blockscaleBf16_g1u1_flat_vs_silu_1x128.co",
+        "kernel": "_ZN5aiter48fmoe_bf16_blockscaleBf16_g1u1_flat_vs_silu_1x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 260,
+        "lds_sites_total": 260,
+        "lds_bcf": 157,
+        "lds_conflicts": 103,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way store bank conflict on cdna4 at pc=577 `ds_write_b32` (b32): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 4352 vs 4352)",
+          "LDS 2-way load bank conflict on cdna4 at pc=581 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=582 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=583 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=584 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/silu/fmoe_bf16_pertokenFp8_g1u1_vs_silu_1tg_32x256.co",
+        "kernel": "_ZN5aiter45fmoe_bf16_pertokenFp8_g1u1_vs_silu_1tg_32x256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 298,
+        "lds_sites_total": 298,
+        "lds_bcf": 162,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=397 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=398 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=399 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=401 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/silu/fmoe_bf16_pertokenInt8_g1u1_multix_silu_1tg_ps_32x512.co",
+        "kernel": "_ZN5aiter53fmoe_bf16_pertokenInt8_g1u1_multix_silu_1tg_ps_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 266,
+        "lds_sites_total": 266,
+        "lds_bcf": 130,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=597 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=598 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=599 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=600 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=601 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/silu/fmoe_bf16_pertokenMXfp4_g1u1_silu_1tg_ps_32x512.co",
+        "kernel": "_ZN5aiter47fmoe_bf16_pertokenMXfp4_g1u1_silu_1tg_ps_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 276,
+        "lds_sites_total": 276,
+        "lds_bcf": 144,
+        "lds_conflicts": 132,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=561 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=562 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=563 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=564 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=822 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 4224 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/silu/fmoe_fp16_pertokenFp8_g1u1_vs_silu_1tg_32x256.co",
+        "kernel": "_ZN5aiter45fmoe_fp16_pertokenFp8_g1u1_vs_silu_1tg_32x256E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 298,
+        "lds_sites_total": 298,
+        "lds_bcf": 162,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=397 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=398 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=399 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=401 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/silu/fmoe_fp16_pertokenInt8_g1u1_multix_silu_1tg_ps_32x512.co",
+        "kernel": "_ZN5aiter53fmoe_fp16_pertokenInt8_g1u1_multix_silu_1tg_ps_32x512E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 266,
+        "lds_sites_total": 266,
+        "lds_bcf": 130,
+        "lds_conflicts": 136,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=597 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=598 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=599 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=600 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 4-way load bank conflict on cdna4 at pc=601 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/situv2/fmoe_bf16_pertokenMXfp4_g1u1_emsort_vs_situv2_16x128.co",
+        "kernel": "_ZN5aiter52fmoe_bf16_pertokenMXfp4_g1u1_emsort_vs_situv2_16x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 35840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 313,
+        "lds_sites_total": 375,
+        "lds_bcf": 189,
+        "lds_conflicts": 124,
+        "lds_misaligned": 0,
+        "worst_way": 64,
+        "sample_errors": [
+          "LDS 2-way store bank conflict on cdna4 at pc=60 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 8192 vs 8448)",
+          "LDS 2-way store bank conflict on cdna4 at pc=61 `ds_write_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 4 (addr 8208 vs 8464)",
+          "LDS 64-way store bank conflict on cdna4 at pc=851 `ds_write_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 4096 vs 4096)",
+          "LDS 4-way store bank conflict on cdna4 at pc=1323 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 2176 vs 2177)",
+          "LDS 2-way load bank conflict on cdna4 at pc=1388 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/situv2/fmoe_bf16_pertokenMXfp4_g1u1_flat_situv2_16x128.co",
+        "kernel": "_ZN5aiter47fmoe_bf16_pertokenMXfp4_g1u1_flat_situv2_16x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 52480,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 132,
+        "lds_sites_total": 182,
+        "lds_bcf": 42,
+        "lds_conflicts": 90,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna4 at pc=356 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 2176 vs 2176)",
+          "LDS 2-way store bank conflict on cdna4 at pc=363 `ds_write_b16` (b16): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 2)",
+          "LDS 2-way load bank conflict on cdna4 at pc=429 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=430 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 32-way store bank conflict on cdna4 at pc=495 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 8 (addr 4384 vs 4384)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/situv2/fmoe_bf16_pertokenMXfp4_g1u1_flat_situv2_16x192.co",
+        "kernel": "_ZN5aiter47fmoe_bf16_pertokenMXfp4_g1u1_flat_situv2_16x192E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 234,
+        "lds_sites_total": 264,
+        "lds_bcf": 200,
+        "lds_conflicts": 34,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna4 at pc=681 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 149632 vs 149632)",
+          "LDS 2-way store bank conflict on cdna4 at pc=686 `ds_write_b16` (b16): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 147456 vs 147458)",
+          "LDS 2-way load bank conflict on cdna4 at pc=698 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 147456 vs 147712)",
+          "LDS 2-way load bank conflict on cdna4 at pc=699 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 147520 vs 147776)",
+          "LDS 2-way load bank conflict on cdna4 at pc=796 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 40 (addr 149664 vs 149920)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/situv2/fmoe_bf16_pertokenMXfp4_g1u1_flat_situv2_16x32.co",
+        "kernel": "_ZN5aiter46fmoe_bf16_pertokenMXfp4_g1u1_flat_situv2_16x32E",
+        "arch": "cdna4",
+        "static_lds_bytes": 55040,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 77,
+        "lds_sites_total": 107,
+        "lds_bcf": 46,
+        "lds_conflicts": 31,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna4 at pc=538 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 2176 vs 2176)",
+          "LDS 2-way store bank conflict on cdna4 at pc=543 `ds_write_b16` (b16): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 2)",
+          "LDS 2-way load bank conflict on cdna4 at pc=554 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=604 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 40 (addr 2208 vs 2464)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/situv2/fmoe_bf16_pertokenMXfp4_g1u1_situv2_prefill_1tg_4w_256mx1_128nx1_ps_fp32gate_route.co",
+        "kernel": "fmoe_bf16_pertokenMXfp4_g1u1_situv2_prefill_1tg_4w_256mx1_128nx1_ps_fp32gate_route",
+        "arch": "cdna4",
+        "static_lds_bytes": 159744,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 3804,
+        "lds_sites_total": 6182,
+        "lds_bcf": 948,
+        "lds_conflicts": 2856,
+        "lds_misaligned": 24,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=710 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 1024)",
+          "LDS 2-way load bank conflict on cdna4 at pc=711 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 1088)",
+          "LDS 2-way load bank conflict on cdna4 at pc=712 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 2048 vs 3072)",
+          "LDS 2-way load bank conflict on cdna4 at pc=713 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 2112 vs 3136)",
+          "LDS 2-way load bank conflict on cdna4 at pc=729 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 4096 vs 5120)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/swiglu_oai/fmoe_bf16_pertokenMXfp4_g1u1_flat_novs_swiglu_oai_16x128.co",
+        "kernel": "_ZN5aiter56fmoe_bf16_pertokenMXfp4_g1u1_flat_novs_swiglu_oai_16x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 52480,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 58,
+        "lds_sites_total": 94,
+        "lds_bcf": 18,
+        "lds_conflicts": 40,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna4 at pc=348 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 2176 vs 2176)",
+          "LDS 2-way store bank conflict on cdna4 at pc=355 `ds_write_b16` (b16): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 2)",
+          "LDS 2-way load bank conflict on cdna4 at pc=408 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=409 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 32-way store bank conflict on cdna4 at pc=471 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 8 (addr 4384 vs 4384)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe/swiglu_oai/fmoe_bf16_pertokenMXfp4_g1u1_flat_vs_swiglu_oai_16x32.co",
+        "kernel": "_ZN5aiter53fmoe_bf16_pertokenMXfp4_g1u1_flat_vs_swiglu_oai_16x32E",
+        "arch": "cdna4",
+        "static_lds_bytes": 51200,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 93,
+        "lds_sites_total": 139,
+        "lds_bcf": 62,
+        "lds_conflicts": 31,
+        "lds_misaligned": 0,
+        "worst_way": 32,
+        "sample_errors": [
+          "LDS 32-way store bank conflict on cdna4 at pc=528 `ds_write_b8` (b8): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 2176 vs 2176)",
+          "LDS 2-way store bank conflict on cdna4 at pc=533 `ds_write_b16` (b16): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 2)",
+          "LDS 2-way load bank conflict on cdna4 at pc=544 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=545 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=594 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 40 (addr 2208 vs 2464)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_112x128_pf2.co",
+        "kernel": "_ZN5aiter56fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_112x128_pf2E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 700,
+        "lds_sites_total": 700,
+        "lds_bcf": 238,
+        "lds_conflicts": 462,
+        "lds_misaligned": 112,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=564 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=565 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=566 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=567 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=568 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_80x128_2tg_pf2.co",
+        "kernel": "_ZN5aiter59fmoe_stage1_bf16_pertokenFp8_blockscale_g1u1_80x128_2tg_pf2E",
+        "arch": "cdna4",
+        "static_lds_bytes": 21760,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 500,
+        "lds_sites_total": 500,
+        "lds_bcf": 170,
+        "lds_conflicts": 330,
+        "lds_misaligned": 80,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=468 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=469 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=470 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=471 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=472 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_doweight_g1u1_32x256_2tg_pf2.co",
+        "kernel": "_ZN5aiter57fmoe_stage1_bf16_pertokenFp8_doweight_g1u1_32x256_2tg_pf2E",
+        "arch": "cdna4",
+        "static_lds_bytes": 17408,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 260,
+        "lds_sites_total": 260,
+        "lds_bcf": 0,
+        "lds_conflicts": 260,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=362 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=363 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=364 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=365 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=432 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 32 (addr 4224 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_g1u1_112x128_pf3.co",
+        "kernel": "_ZN5aiter45fmoe_stage1_bf16_pertokenFp8_g1u1_112x128_pf3E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 602,
+        "lds_sites_total": 602,
+        "lds_bcf": 0,
+        "lds_conflicts": 602,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=553 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=554 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe_2stages/fmoe_stage1_bf16_pertokenFp8_g1u1_32x64_4tg_pf3.co",
+        "kernel": "_ZN5aiter47fmoe_stage1_bf16_pertokenFp8_g1u1_32x64_4tg_pf3E",
+        "arch": "cdna4",
+        "static_lds_bytes": 12800,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 112,
+        "lds_sites_total": 112,
+        "lds_bcf": 0,
+        "lds_conflicts": 112,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=297 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=298 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=299 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=300 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=340 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 32 (addr 4224 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fmoe_2stages/fmoe_stage1_bf16_pertokenInt8_g1u1_144x128_pf3.co",
+        "kernel": "_ZN5aiter46fmoe_stage1_bf16_pertokenInt8_g1u1_144x128_pf3E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 774,
+        "lds_sites_total": 774,
+        "lds_bcf": 0,
+        "lds_conflicts": 774,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=647 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=648 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=649 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=650 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=651 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_128x128.co",
+        "kernel": "_ZN5aiter43fp8gemm_bf16_blockscale_BpreShuffle_128x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 160,
+        "lds_sites_total": 160,
+        "lds_bcf": 32,
+        "lds_conflicts": 128,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=555 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=556 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=557 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=558 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=559 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_32x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_32x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 40,
+        "lds_sites_total": 40,
+        "lds_bcf": 8,
+        "lds_conflicts": 32,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=393 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=394 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=395 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=396 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=434 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 32 (addr 4224 vs 4480)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_48x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_48x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 60,
+        "lds_sites_total": 60,
+        "lds_bcf": 12,
+        "lds_conflicts": 48,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=421 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=422 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=423 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=424 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_64x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_64x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 80,
+        "lds_sites_total": 80,
+        "lds_bcf": 16,
+        "lds_conflicts": 64,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=447 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=448 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=449 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=450 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=451 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_80x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_80x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 100,
+        "lds_sites_total": 100,
+        "lds_bcf": 20,
+        "lds_conflicts": 80,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=474 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=475 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=476 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=477 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=478 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/fp8gemm_blockscale/fp8gemm_bf16_blockscale_BpreShuffle_96x128.co",
+        "kernel": "_ZN5aiter42fp8gemm_bf16_blockscale_BpreShuffle_96x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 120,
+        "lds_sites_total": 120,
+        "lds_bcf": 24,
+        "lds_conflicts": 96,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=501 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=502 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=503 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=504 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=505 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_128x128.co",
+        "kernel": "_ZN5aiter42I8gemm_bf16_perTokenI8_BpreShuffle_128x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 160,
+        "lds_sites_total": 160,
+        "lds_bcf": 32,
+        "lds_conflicts": 128,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=488 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=489 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=490 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=491 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=492 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_160x128.co",
+        "kernel": "_ZN5aiter42I8gemm_bf16_perTokenI8_BpreShuffle_160x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 200,
+        "lds_sites_total": 200,
+        "lds_bcf": 40,
+        "lds_conflicts": 160,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=534 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=535 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=536 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=537 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=538 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_16x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_16x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 20,
+        "lds_sites_total": 20,
+        "lds_bcf": 4,
+        "lds_conflicts": 16,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=327 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=328 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=365 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 32 (addr 2176 vs 2432)",
+          "LDS 2-way load bank conflict on cdna4 at pc=370 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 48 (addr 2240 vs 2496)",
+          "LDS 2-way load bank conflict on cdna4 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 4352 vs 4608)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_48x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_48x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 60,
+        "lds_sites_total": 60,
+        "lds_bcf": 12,
+        "lds_conflicts": 48,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=373 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=374 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=375 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=376 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=377 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_64x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_64x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 80,
+        "lds_sites_total": 80,
+        "lds_bcf": 16,
+        "lds_conflicts": 64,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=396 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=397 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=398 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=399 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=400 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/i8gemm/I8gemm_bf16_perTokenI8_BpreShuffle_80x128.co",
+        "kernel": "_ZN5aiter41I8gemm_bf16_perTokenI8_BpreShuffle_80x128E",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 100,
+        "lds_sites_total": 100,
+        "lds_bcf": 20,
+        "lds_conflicts": 80,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=419 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 2-way load bank conflict on cdna4 at pc=420 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 2-way load bank conflict on cdna4 at pc=421 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 512 vs 768)",
+          "LDS 2-way load bank conflict on cdna4 at pc=422 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 16 (addr 576 vs 832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=423 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 1024 vs 1280)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla/MLA_A16W16_1TG_4W_16mx4_32nx1_Coex0_Msk1_QH16.co",
+        "kernel": "_ZN5aiter39mla_a16w16_qh16_m16x4_n32x1_coex0_mask1E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 128,
+        "lds_sites_total": 650,
+        "lds_bcf": 64,
+        "lds_conflicts": 64,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=9686 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=9687 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 4-way load bank conflict on cdna4 at pc=9688 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=9689 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 24 (addr 96 vs 352)",
+          "LDS 4-way load bank conflict on cdna4 at pc=9691 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 128 vs 384)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla/mla_a16w16_qh32_qseqlen4_gqaratio32_msk0_lse_cprr_ps.co",
+        "kernel": "_ZN5aiter52mla_a16w16_qh32_qseqlen4_gqaratio32_msk0_lse_cprr_psE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 337,
+        "lds_sites_total": 805,
+        "lds_bcf": 209,
+        "lds_conflicts": 128,
+        "lds_misaligned": 81,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS natural alignment violation at pc=14938 `ds_read_b128` (b128, requires 16B): lane 0 addr=9249 (mod 16 = 1)",
+          "LDS natural alignment violation at pc=14943 `ds_read_b128` (b128, requires 16B): lane 0 addr=10273 (mod 16 = 1)",
+          "LDS natural alignment violation at pc=14948 `ds_read_b128` (b128, requires 16B): lane 0 addr=11297 (mod 16 = 1)",
+          "LDS natural alignment violation at pc=14953 `ds_read_b128` (b128, requires 16B): lane 0 addr=12321 (mod 16 = 1)",
+          "LDS natural alignment violation at pc=14958 `ds_read_b128` (b128, requires 16B): lane 0 addr=13345 (mod 16 = 1)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla/mla_a16w16_qh64_qseqlen1_gqaratio64_lse_v3_ps.co",
+        "kernel": "_ZN5aiter45mla_a16w16_qh64_qseqlen1_gqaratio64_lse_v3_psE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 128,
+        "lds_sites_total": 650,
+        "lds_bcf": 64,
+        "lds_conflicts": 64,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=10670 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=10671 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 8 (addr 32 vs 288)",
+          "LDS 4-way load bank conflict on cdna4 at pc=10672 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=10673 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 24 (addr 96 vs 352)",
+          "LDS 4-way load bank conflict on cdna4 at pc=10675 `ds_read_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 32 (addr 128 vs 384)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla/mla_a8w8_qh16_qseqlen4_gqaratio16_msk0_ps.co",
+        "kernel": "_ZN5aiter41mla_a8w8_qh16_qseqlen4_gqaratio16_msk0_psE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 47,
+        "lds_sites_total": 472,
+        "lds_bcf": 37,
+        "lds_conflicts": 10,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way store bank conflict on cdna4 at pc=918 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 0)",
+          "LDS 4-way store bank conflict on cdna4 at pc=1377 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 0)",
+          "LDS 4-way store bank conflict on cdna4 at pc=1836 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 0)",
+          "LDS 4-way store bank conflict on cdna4 at pc=2303 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 0)",
+          "LDS 4-way store bank conflict on cdna4 at pc=2762 `ds_write_b32` (b32): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 0 vs 0)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla/mla_a8w8_qh32_qseqlen4_gqaratio32_msk0_v2.co",
+        "kernel": "_ZN5aiter41mla_a8w8_qh32_qseqlen4_gqaratio32_msk0_v2E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 288,
+        "lds_sites_total": 306,
+        "lds_bcf": 0,
+        "lds_conflicts": 288,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=327 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 8192 vs 8448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=328 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 9216 vs 9472)",
+          "LDS 2-way load bank conflict on cdna4 at pc=329 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 10240 vs 10496)",
+          "LDS 2-way load bank conflict on cdna4 at pc=330 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 11264 vs 11520)",
+          "LDS 2-way load bank conflict on cdna4 at pc=331 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 12288 vs 12544)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla_v4/mla_a8w8_qh64_qseqlen1_gqaratio64_nm.co",
+        "kernel": "_ZN5aiter36mla_a8w8_qh64_qseqlen1_gqaratio64_nmE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 821,
+        "lds_sites_total": 2102,
+        "lds_bcf": 785,
+        "lds_conflicts": 36,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=362 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 8192 vs 8704)",
+          "LDS 2-way load bank conflict on cdna4 at pc=363 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 4 (addr 8208 vs 8720)",
+          "LDS 2-way load bank conflict on cdna4 at pc=364 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 8320 vs 8832)",
+          "LDS 2-way load bank conflict on cdna4 at pc=365 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 36 (addr 8336 vs 8848)",
+          "LDS 2-way load bank conflict on cdna4 at pc=366 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 8448 vs 8960)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/mla_v4/mla_a8w8_qh64_qseqlen1_gqaratio64_nm_ps.co",
+        "kernel": "_ZN5aiter39mla_a8w8_qh64_qseqlen1_gqaratio64_nm_psE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 564,
+        "lds_sites_total": 2235,
+        "lds_bcf": 519,
+        "lds_conflicts": 45,
+        "lds_misaligned": 0,
+        "worst_way": 64,
+        "sample_errors": [
+          "LDS 64-way store bank conflict on cdna4 at pc=39 `ds_write_b32` (b32): phase=0 lane=0 vs lane=1 on LDS bank 19 (addr 4172 vs 4172)",
+          "LDS 16-way store bank conflict on cdna4 at pc=784 `ds_write_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 4 (addr 16 vs 16)",
+          "LDS 16-way store bank conflict on cdna4 at pc=788 `ds_write_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 0 (addr 0 vs 0)",
+          "LDS 16-way store bank conflict on cdna4 at pc=793 `ds_write_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 12 (addr 48 vs 48)",
+          "LDS 16-way store bank conflict on cdna4 at pc=798 `ds_write_b128` (b128): phase=0 lane=0 vs lane=1 on LDS bank 8 (addr 32 vs 32)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/pa/pa_bf16_noquant_gqa16_1tg_4w.co",
+        "kernel": "_ZN5aiter28pa_bf16_noquant_gqa16_1tg_4wE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 249,
+        "lds_sites_total": 249,
+        "lds_bcf": 147,
+        "lds_conflicts": 102,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=412 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=413 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=414 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=415 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=793 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 5248 vs 5504)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/pa/pa_bf16_perblockFp8_blk256_1tg_4w_qlen32_msk1_ps.co",
+        "kernel": "_ZN5aiter44PA_A16W8_BLK256_1TG_4W_32mx1_64nx4_MTP_PS_PBE",
+        "arch": "cdna4",
+        "static_lds_bytes": 65536,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 244,
+        "lds_sites_total": 244,
+        "lds_bcf": 238,
+        "lds_conflicts": 6,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=630 `ds_read_b128` (b128): phase=0 lane=1 vs lane=8 on LDS bank 32 (addr 4736 vs 5760)",
+          "LDS 2-way load bank conflict on cdna4 at pc=631 `ds_read_b128` (b128): phase=0 lane=1 vs lane=8 on LDS bank 48 (addr 4800 vs 5824)",
+          "LDS 2-way load bank conflict on cdna4 at pc=632 `ds_read_b128` (b128): phase=0 lane=1 vs lane=8 on LDS bank 32 (addr 7040 vs 8064)",
+          "LDS 2-way load bank conflict on cdna4 at pc=633 `ds_read_b128` (b128): phase=0 lane=1 vs lane=8 on LDS bank 48 (addr 7104 vs 8128)",
+          "LDS 2-way load bank conflict on cdna4 at pc=4314 `ds_read_b128` (b128): phase=0 lane=0 vs lane=8 on LDS bank 0 (addr 4608 vs 6912)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/pa/pa_bf16_pertokenFp8_gqa8_1tg_4w_mtp_msk0.co",
+        "kernel": "_ZN5aiter40pa_bf16_pertokenFp8_gqa8_1tg_4w_mtp_msk0E",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 1304,
+        "lds_sites_total": 1304,
+        "lds_bcf": 1100,
+        "lds_conflicts": 204,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=333 `ds_read_b64` (b64): phase=0 lane=1 vs lane=16 on LDS bank 2 (addr 264 vs 8)",
+          "LDS 2-way load bank conflict on cdna4 at pc=334 `ds_read_b64` (b64): phase=0 lane=1 vs lane=16 on LDS bank 34 (addr 392 vs 136)",
+          "LDS 2-way load bank conflict on cdna4 at pc=398 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 25088 vs 25344)",
+          "LDS 2-way load bank conflict on cdna4 at pc=399 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 25216 vs 25472)",
+          "LDS 2-way load bank conflict on cdna4 at pc=400 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 26112 vs 26368)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/pa/pa_bf16_pertokenInt8_gqa16_2tg_4w.co",
+        "kernel": "_ZN5aiter33pa_bf16_pertokenInt8_gqa16_2tg_4wE",
+        "arch": "cdna4",
+        "static_lds_bytes": 32768,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 324,
+        "lds_sites_total": 324,
+        "lds_bcf": 268,
+        "lds_conflicts": 56,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=316 `ds_read_b64` (b64): phase=0 lane=1 vs lane=16 on LDS bank 2 (addr 264 vs 8)",
+          "LDS 2-way load bank conflict on cdna4 at pc=317 `ds_read_b64` (b64): phase=0 lane=1 vs lane=16 on LDS bank 34 (addr 392 vs 136)",
+          "LDS 2-way load bank conflict on cdna4 at pc=390 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 6272 vs 6528)",
+          "LDS 2-way load bank conflict on cdna4 at pc=391 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 6400 vs 6656)",
+          "LDS 2-way load bank conflict on cdna4 at pc=392 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 7296 vs 7552)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/pa/pa_fp16_noquant_gqa8_1tg_4w_ps.co",
+        "kernel": "_ZN5aiter30pa_fp16_noquant_gqa8_1tg_4w_psE",
+        "arch": "cdna4",
+        "static_lds_bytes": 163840,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 233,
+        "lds_sites_total": 233,
+        "lds_bcf": 171,
+        "lds_conflicts": 62,
+        "lds_misaligned": 0,
+        "worst_way": 4,
+        "sample_errors": [
+          "LDS 4-way load bank conflict on cdna4 at pc=502 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 0 (addr 0 vs 256)",
+          "LDS 4-way load bank conflict on cdna4 at pc=503 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 16 (addr 64 vs 320)",
+          "LDS 4-way load bank conflict on cdna4 at pc=504 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 32 (addr 128 vs 384)",
+          "LDS 4-way load bank conflict on cdna4 at pc=505 `ds_read_b128` (b128): phase=0 lane=0 vs lane=4 on LDS bank 48 (addr 192 vs 448)",
+          "LDS 2-way load bank conflict on cdna4 at pc=815 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 5248 vs 5504)"
+        ],
+        "warnings": []
+      },
+      {
+        "source": "third_party/aiter/hsa/gfx950/pa/pa_fp16_pertokenFp8_gqa8_2tg_4w_ps.co",
+        "kernel": "_ZN5aiter34pa_fp16_pertokenFp8_gqa8_2tg_4w_psE",
+        "arch": "cdna4",
+        "static_lds_bytes": 32768,
+        "private_scratch_bytes": 0,
+        "lds_sites_sliced": 288,
+        "lds_sites_total": 288,
+        "lds_bcf": 256,
+        "lds_conflicts": 32,
+        "lds_misaligned": 0,
+        "worst_way": 2,
+        "sample_errors": [
+          "LDS 2-way load bank conflict on cdna4 at pc=403 `ds_read_b64` (b64): phase=0 lane=1 vs lane=16 on LDS bank 2 (addr 264 vs 8)",
+          "LDS 2-way load bank conflict on cdna4 at pc=404 `ds_read_b64` (b64): phase=0 lane=1 vs lane=16 on LDS bank 34 (addr 392 vs 136)",
+          "LDS 2-way load bank conflict on cdna4 at pc=476 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 6272 vs 6528)",
+          "LDS 2-way load bank conflict on cdna4 at pc=477 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 0 (addr 6400 vs 6656)",
+          "LDS 2-way load bank conflict on cdna4 at pc=478 `ds_read_b64` (b64): phase=0 lane=0 vs lane=16 on LDS bank 32 (addr 7296 vs 7552)"
+        ],
+        "warnings": []
+      }
+    ],
+    "elapsed_sec": 26.71
+  },
+  "track2_cute_scan_and_optimize": {
+    "headers_scanned": 107,
+    "layout_lines_seen": 0,
+    "scan_conflicts_by_repo": {
+      "third_party/cutlass/include/cute": [
+        "third_party/cutlass/include/cute/atom/mma_traits_sm100.hpp: [FAIL] line 73 (cpp) Layout_MN_SW128_32B_Atom_Bits: incompatible arch SM90: TMA swizzle mode SW128_32B (Swizzle<2,5,2>) requires SM100 (Blackwell)"
+      ]
+    },
+    "optimizer_benchmarks": [
+      {
+        "case": "sm90_unswizzled_128B_b128",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "8",
+        "opt_max_way": "1",
+        "swizzle": "Swizzle<3,4,3>",
+        "diagnostic": "synthesized canonical hardware swizzle Swizzle<3,4,3> (maxWay 8 -> 1, excess 28 -> 0)"
+      },
+      {
+        "case": "sm90_unswizzled_64B_b128",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "4",
+        "opt_max_way": "1",
+        "swizzle": "Swizzle<3,4,3>",
+        "diagnostic": "synthesized canonical hardware swizzle Swizzle<3,4,3> (maxWay 4 -> 1, excess 12 -> 0)"
+      },
+      {
+        "case": "sm90_fa_sw333_b128",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "2",
+        "opt_max_way": "1",
+        "swizzle": "Swizzle<3,4,3>",
+        "diagnostic": "synthesized canonical hardware swizzle Swizzle<3,4,3> (maxWay 2 -> 1, excess 4 -> 0)"
+      },
+      {
+        "case": "sm100_unswizzled_128B_b128",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "8",
+        "opt_max_way": "1",
+        "swizzle": "Swizzle<3,4,3>",
+        "diagnostic": "synthesized canonical hardware swizzle Swizzle<3,4,3> (maxWay 8 -> 1, excess 28 -> 0)"
+      },
+      {
+        "case": "sm90_unswizzled_ldmatrix_x4",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "8",
+        "opt_max_way": "1",
+        "swizzle": "Swizzle<3,4,3>",
+        "diagnostic": "synthesized canonical hardware swizzle Swizzle<3,4,3> (maxWay 8 -> 1, excess 28 -> 0)"
+      },
+      {
+        "case": "sm80_fp32_32x32_transpose",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "32",
+        "opt_max_way": "1",
+        "swizzle": "",
+        "diagnostic": "synthesized minimal row-stride padding +1 elems (rowBytes 128 -> 132, maxWay 32 -> 1, excess 31 -> 0)"
+      },
+      {
+        "case": "sm90_fp16_32x64_transpose",
+        "returncode": 0,
+        "status": "OPTIMIZED",
+        "orig_max_way": "32",
+        "opt_max_way": "1",
+        "swizzle": "",
+        "diagnostic": "synthesized minimal row-stride padding +2 elems (rowBytes 128 -> 132, maxWay 32 -> 1, excess 31 -> 0)"
+      }
+    ],
+    "elapsed_sec": 0.93
+  },
+  "track3_amd_layout_matrix": {
+    "triton_amd_rotating": {
+      "configs_checked": 204,
+      "non_bijective": [],
+      "cdna3_ok_cdna4_conflict": [
+        {
+          "rows": 16,
+          "cols": 128,
+          "vec": 8,
+          "perPhase": 1,
+          "maxPhase": 8,
+          "cdna3_way": 1,
+          "cdna4_way": 2
+        },
+        {
+          "rows": 32,
+          "cols": 128,
+          "vec": 8,
+          "perPhase": 1,
+          "maxPhase": 8,
+          "cdna3_way": 1,
+          "cdna4_way": 2
+        },
+        {
+          "rows": 64,
+          "cols": 128,
+          "vec": 8,
+          "perPhase": 1,
+          "maxPhase": 8,
+          "cdna3_way": 1,
+          "cdna4_way": 2
+        },
+        {
+          "rows": 128,
+          "cols": 128,
+          "vec": 8,
+          "perPhase": 1,
+          "maxPhase": 8,
+          "cdna3_way": 1,
+          "cdna4_way": 2
+        }
+      ]
+    },
+    "tilelang_cdna_2d": [
+      {
+        "rows": 16,
+        "cols": 32,
+        "ok": false,
+        "summary": "  COLLISION=(7,24)==(8,0)->256"
+      },
+      {
+        "rows": 16,
+        "cols": 64,
+        "ok": true,
+        "summary": "  COLLISION=NONE"
+      },
+      {
+        "rows": 32,
+        "cols": 32,
+        "ok": false,
+        "summary": "  COLLISION=(7,24)==(8,0)->256"
+      },
+      {
+        "rows": 32,
+        "cols": 64,
+        "ok": true,
+        "summary": "  COLLISION=NONE"
+      },
+      {
+        "rows": 64,
+        "cols": 32,
+        "ok": false,
+        "summary": "  COLLISION=(7,24)==(8,0)->256"
+      },
+      {
+        "rows": 64,
+        "cols": 64,
+        "ok": true,
+        "summary": "  COLLISION=NONE"
+      },
+      {
+        "rows": 64,
+        "cols": 128,
+        "ok": true,
+        "summary": "  COLLISION=NONE"
+      },
+      {
+        "rows": 32,
+        "cols": 48,
+        "ok": false,
+        "summary": "  COLLISION=(2,40)==(3,16)->152"
+      },
+      {
+        "rows": 64,
+        "cols": 96,
+        "ok": false,
+        "summary": "  COLLISION=(4,72)==(5,32)->488"
+      },
+      {
+        "rows": 128,
+        "cols": 64,
+        "ok": true,
+        "summary": "  COLLISION=NONE"
+      },
+      {
+        "rows": 128,
+        "cols": 128,
+        "ok": true,
+        "summary": "  COLLISION=NONE"
+      }
+    ],
+    "hipkittens_cdna3_st": [
+      {
+        "swizzle_bytes": 16,
+        "swizzle_repeat": 256,
+        "bijective": true,
+        "cdna3_b64_way": 1,
+        "cdna4_b64_way": 1
+      },
+      {
+        "swizzle_bytes": 32,
+        "swizzle_repeat": 512,
+        "bijective": true,
+        "cdna3_b64_way": 1,
+        "cdna4_b64_way": 1
+      },
+      {
+        "swizzle_bytes": 64,
+        "swizzle_repeat": 1024,
+        "bijective": true,
+        "cdna3_b64_way": 1,
+        "cdna4_b64_way": 1
+      },
+      {
+        "swizzle_bytes": 128,
+        "swizzle_repeat": 2048,
+        "bijective": true,
+        "cdna3_b64_way": 1,
+        "cdna4_b64_way": 1
+      }
+    ],
+    "elapsed_sec": 0.7
+  }
+}

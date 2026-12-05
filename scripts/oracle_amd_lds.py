@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""
+Differential Oracle for `TileCert/Hardware/AmdLdsModel.lean` (Issue #8):
+  - AMD CDNA3 (`gfx942` / MI300X): 64-lane wavefront, 32 LDS banks × 4B
+  - AMD CDNA4 (`gfx950` / MI350X): 64-lane wavefront, 64 LDS banks × 4B
+  - 64-byte global L1/L2 cache-line coalescing across 64-lane wavefronts
+
+Cross-checks 2,000+ structured & randomized 64-lane wavefront cases against `.lake/build/bin/tilecert-oracle`.
+"""
+
+from __future__ import annotations
+
+import random
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
+
+# (num_banks, {width: (num_phases, lanes_per_phase, words_per_lane, bytes)})
+ARCH_SPECS = {
+    "cdna3": (
+        32,
+        {
+            "b8":   (2, 32, 1, 1),
+            "b16":  (2, 32, 1, 2),
+            "b32":  (2, 32, 1, 4),
+            "b64":  (4, 16, 2, 8),
+            "b96":  (8,  8, 3, 12),
+            "b128": (8,  8, 4, 16),
+        },
+    ),
+    "cdna4": (
+        64,
+        {
+            "b8":   (1, 64, 1, 1),
+            "b16":  (1, 64, 1, 2),
+            "b32":  (1, 64, 1, 4),
+            "b64":  (2, 32, 2, 8),
+            "b96":  (4, 16, 3, 12),
+            "b128": (4, 16, 4, 16),
+        },
+    ),
+}
+
+
+def ref_amd_lds(arch: str, width: str, addrs: list[int]) -> tuple[int, int, int]:
+    num_banks, wmap = ARCH_SPECS[arch]
+    num_phases, lanes_per_phase, words_per_lane, _ = wmap[width]
+    max_way = 1
+    excess = 0
+    for p in range(num_phases):
+        bank_words: dict[int, set[int]] = defaultdict(set)
+        for k in range(lanes_per_phase):
+            lane = p * lanes_per_phase + k
+            base_w = addrs[lane] // 4
+            for j in range(words_per_lane):
+                w = base_w + j
+                bank_words[w % num_banks].add(w)
+        pmw = max((len(ws) for ws in bank_words.values()), default=1)
+        max_way = max(max_way, pmw)
+        excess += pmw - 1
+    bcf = 1 if max_way == 1 else 0
+    return bcf, max_way, excess
+
+
+def ref_amd_coalesce64(bpl: int, addrs: list[int]) -> int:
+    lines: set[int] = set()
+    for a in addrs:
+        for b in range(bpl):
+            lines.add((a + b) // 64)
+    return len(lines)
+
+
+def main() -> int:
+    if not ORACLE_BIN.exists():
+        print(f"ERROR: Lean oracle not found at {ORACLE_BIN}", file=sys.stderr)
+        return 2
+
+    rng = random.Random(20261205)
+    lds_cases: list[tuple[str, str, list[int]]] = []
+    for arch in ("cdna3", "cdna4"):
+        for w, (_, _, _, nbytes) in ARCH_SPECS[arch][1].items():
+            # Structured patterns: contiguous, broadcast, strided, XOR-swizzled, shifted
+            lds_cases.append((arch, w, [l * nbytes for l in range(64)]))
+            lds_cases.append((arch, w, [0 for _ in range(64)]))
+            lds_cases.append((arch, w, [l * 128 for l in range(64)]))
+            lds_cases.append((arch, w, [l * 256 for l in range(64)]))
+            lds_cases.append((arch, w, [(l % 32) * 8 for l in range(64)]))
+            lds_cases.append((arch, w, [((l * 16) ^ (((l * 16) & 0x700) >> 4)) for l in range(64)]))
+            # 120 randomized patterns per (arch, width)
+            for _ in range(120):
+                kind = rng.randrange(4)
+                if kind == 0:
+                    stride = rng.choice([1, 2, 4, 8, 12, 16, 24, 32, 64, 128, 132, 256, 260])
+                    base = rng.randrange(0, 1024)
+                    addrs = [base + l * stride for l in range(64)]
+                elif kind == 1:
+                    addrs = [rng.randrange(0, 512) * 4 for _ in range(64)]
+                elif kind == 2:
+                    mask = rng.choice([7, 15, 31, 63])
+                    stride = rng.choice([4, 8, 16, 32, 64, 128])
+                    addrs = [(l & mask) * stride for l in range(64)]
+                else:
+                    addrs = [rng.randrange(0, 2048) for _ in range(64)]
+                lds_cases.append((arch, w, addrs))
+
+    coal_cases: list[tuple[int, list[int]]] = []
+    for bpl in (1, 2, 4, 8, 16):
+        coal_cases.append((bpl, [l * bpl for l in range(64)]))
+        coal_cases.append((bpl, [l * bpl + 4 for l in range(64)]))
+        coal_cases.append((bpl, [l * bpl * 2 for l in range(64)]))
+        coal_cases.append((bpl, [0 for _ in range(64)]))
+        for _ in range(100):
+            stride = rng.choice([1, 2, 4, 8, 16, 32, 64, 128])
+            base = rng.randrange(0, 256)
+            coal_cases.append((bpl, [base + l * stride for l in range(64)]))
+
+    lines_in = []
+    for arch, w, addrs in lds_cases:
+        lines_in.append(f"amd_lds\t{arch}\t{w}\t" + ",".join(map(str, addrs)))
+    for bpl, addrs in coal_cases:
+        lines_in.append(f"amd_coalesce\t{bpl}\t" + ",".join(map(str, addrs)))
+
+    res = subprocess.run([str(ORACLE_BIN), "batch"], input="\n".join(lines_in) + "\n", text=True, capture_output=True)
+    if res.returncode != 0:
+        print(f"ERROR: Lean oracle failed:\n{res.stderr}", file=sys.stderr)
+        return 2
+
+    out_lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+    assert len(out_lines) == len(lds_cases) + len(coal_cases)
+
+    mism = 0
+    for i, (arch, w, addrs) in enumerate(lds_cases):
+        got = tuple(map(int, out_lines[i].split(",")))
+        exp = ref_amd_lds(arch, w, addrs)
+        if got != exp:
+            mism += 1
+            if mism <= 5:
+                print(f"LDS MISMATCH #{i} ({arch}, {w}): Lean={got} vs Ref={exp}", file=sys.stderr)
+
+    off = len(lds_cases)
+    for j, (bpl, addrs) in enumerate(coal_cases):
+        got = int(out_lines[off + j])
+        exp = ref_amd_coalesce64(bpl, addrs)
+        if got != exp:
+            mism += 1
+            if mism <= 5:
+                print(f"COALESCE MISMATCH #{j} (bpl={bpl}): Lean={got} vs Ref={exp}", file=sys.stderr)
+
+    if mism:
+        print(f"FAIL: {mism} mismatches", file=sys.stderr)
+        return 1
+
+    print(
+        f"PASS: {len(lds_cases) + len(coal_cases)}/{len(lds_cases) + len(coal_cases)} "
+        f"AMD CDNA3/CDNA4 checks matched 100% (lds={len(lds_cases)}, coalesce64={len(coal_cases)})."
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

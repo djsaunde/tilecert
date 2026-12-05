@@ -4,6 +4,7 @@ import TileCert.Hardware.BankModel
 import TileCert.Hardware.CoalesceModel
 import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.BlockScaledModel
+import TileCert.Hardware.OptimizerModel
 import TileCert.Hardware.BoundsModel
 import TileCert.Hardware.ConsistencyModel
 import TileCert.Bridge.Ast
@@ -199,6 +200,7 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
+  IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -230,6 +232,8 @@ private structure CliOpts where
   sfBatches : Nat := 1
   sfStrideK : Option Nat := none
   sfBufBytes : Option Nat := none
+  outHpp : Option String := none
+  outLean : Option String := none
   positional : List String := []
 
 private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
@@ -317,6 +321,8 @@ private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
       match v.toNat? with
       | some n => parseFlags rest { opts with sfBufBytes := some n }
       | none => .error s!"invalid --buf-bytes '{v}'"
+  | "--out-hpp" :: v :: rest => parseFlags rest { opts with outHpp := some v }
+  | "--out-lean" :: v :: rest => parseFlags rest { opts with outLean := some v }
   | flag :: rest =>
       if flag.startsWith "-" then .error s!"unknown flag '{flag}'"
       else parseFlags rest { opts with positional := opts.positional ++ [flag] }
@@ -671,12 +677,121 @@ private def cmdCheckSf (args : List String) : IO UInt32 := do
               IO.println s!"FAIL: {msg}"
               return 1
 
+private def emitOptimizeSummary (rep : OptimizeReport) (arch : GpuArch) (w : AccessWidth) : IO Unit := do
+  let status := if rep.verifiedBcf then "OPTIMIZED" else "UNRESOLVED"
+  IO.println s!"STATUS={status}"
+  IO.println s!"ARCH={archName arch}"
+  IO.println s!"WIDTH={widthName w}"
+  IO.println s!"ORIG_MAX_WAY={rep.origMaxWay}"
+  IO.println s!"ORIG_EXCESS={rep.origExcess}"
+  IO.println s!"NEW_MAX_WAY={rep.newMaxWay}"
+  IO.println s!"NEW_EXCESS={rep.newExcess}"
+  match rep.strategy with
+  | .keepOriginal =>
+      IO.println "STRATEGY=KEEP_ORIGINAL"
+  | .swizzle sw modeOpt =>
+      IO.println s!"STRATEGY=SWIZZLE"
+      IO.println s!"SWIZZLE={formatSwizzle sw}"
+      match modeOpt with
+      | some m => IO.println s!"TMA_MODE={tmaModeName m}"
+      | none   => IO.println "TMA_MODE=CUSTOM"
+  | .padStride pad newRowB =>
+      IO.println "STRATEGY=PAD_STRIDE"
+      IO.println s!"PAD_ELEMS={pad}"
+      IO.println s!"NEW_ROW_BYTES={newRowB}"
+  IO.println s!"DIAGNOSTIC={rep.diagnostic}"
+
+private def cmdOptimize (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let w := opts.width.getD .ldmatrix_x4
+      let certName := opts.name.getD "OptimizedLayout"
+      match opts.layout, opts.ptxExpr, opts.rows, opts.cols with
+      | some rawLayout, _, _, _ =>
+          match parseLayoutExpr rawLayout with
+          | .error e => IO.eprintln s!"PARSE_ERROR: {e}"; return 1
+          | .ok expr =>
+              let some L := expr.toSwizzledLayout? | do
+                IO.eprintln "ERROR: optimize --layout requires a full Layout or ComposedLayout"
+                return 1
+              let eb := opts.elemBytes.getD 1
+              let origSw? : Option Swizzle :=
+                if L.swizzle == identitySwizzle then none
+                else match toByteSwizzle L.swizzle opts.elemBytes with
+                     | .ok bsw => some bsw
+                     | .error _ => some L.swizzle
+              let unswL : SwizzledLayout := { L with swizzle := identitySwizzle }
+              let origAddr := buildWarpAddr unswL eb opts.accessMode
+              let rep := optimizeWarpSwizzle opts.arch w origAddr origSw?
+              emitOptimizeSummary rep opts.arch w
+              match rep.strategy with
+              | .swizzle newSw modeOpt =>
+                  let newL : SwizzledLayout := { L with swizzle := newSw }
+                  match opts.outHpp with
+                  | some hppPath =>
+                      let tmaStr := match modeOpt with | some m => tmaModeName m | none => "CUSTOM"
+                      let cert : ExportCert := {
+                        arch := archName opts.arch, swizzleValid := true,
+                        bankConflictFree := rep.verifiedBcf, accessWidth := widthName w,
+                        tmaMode := tmaStr, maxAlignmentBytes := newSw.maxAlignment
+                      }
+                      IO.FS.writeFile hppPath (exportHeader certName newL cert)
+                      IO.println s!"EXPORTED_HPP={hppPath}"
+                  | none => pure ()
+                  match opts.outLean with
+                  | some leanPath =>
+                      let bufB := max newSw.spanSize (L.inner.shape.size * eb)
+                      let bufAligned := ((bufB + newSw.spanSize - 1) / newSw.spanSize) * newSw.spanSize
+                      let addrList := (List.finRange 32).map (fun l => toString (origAddr l))
+                      let addrExpr := s!"(fun l => #[{String.intercalate ", " addrList}][l.val]!)"
+                      IO.FS.writeFile leanPath (emitOptimizedSwizzleLeanCert certName newSw w (widthName w) addrExpr bufAligned)
+                      IO.println s!"EXPORTED_LEAN={leanPath}"
+                  | none => pure ()
+              | _ => pure ()
+              return (if rep.verifiedBcf then 0 else 1)
+      | none, some ptxStr, _, _ =>
+          match parsePtxSexpr ptxStr with
+          | .error e => IO.eprintln s!"PARSE_ERROR: {e}"; return 1
+          | .ok e =>
+              let origAddr : Fin 32 → Nat := fun l => e.eval (fun v => if v == "l" || v == "tid" then l.val else 0)
+              let rep := optimizeWarpSwizzle opts.arch w origAddr none
+              emitOptimizeSummary rep opts.arch w
+              match rep.strategy, opts.outLean with
+              | .swizzle newSw _, some leanPath =>
+                  let maxA := (List.finRange 32).foldl (fun acc l => max acc (origAddr l)) 0 + w.bytesPerAccess
+                  let bufAligned := max newSw.spanSize (((maxA + newSw.spanSize - 1) / newSw.spanSize) * newSw.spanSize)
+                  let addrList := (List.finRange 32).map (fun l => toString (origAddr l))
+                  let addrExpr := s!"(fun l => #[{String.intercalate ", " addrList}][l.val]!)"
+                  IO.FS.writeFile leanPath (emitOptimizedSwizzleLeanCert certName newSw w (widthName w) addrExpr bufAligned)
+                  IO.println s!"EXPORTED_LEAN={leanPath}"
+              | _, _ => pure ()
+              return (if rep.verifiedBcf then 0 else 1)
+      | none, none, some rows, some cols =>
+          let eb := opts.elemBytes.getD 4
+          let rep := optimizeTile2DColumn opts.arch w rows cols eb
+          emitOptimizeSummary rep opts.arch w
+          match rep.strategy, opts.outLean with
+          | .swizzle newSw _, some leanPath =>
+              let rowBytes := cols * eb
+              let bufB := max newSw.spanSize (rows * rowBytes)
+              let bufAligned := ((bufB + newSw.spanSize - 1) / newSw.spanSize) * newSw.spanSize
+              let addrExpr := s!"(fun l => (l.val % {max 1 rows}) * {rowBytes})"
+              IO.FS.writeFile leanPath (emitOptimizedSwizzleLeanCert certName newSw w (widthName w) addrExpr bufAligned)
+              IO.println s!"EXPORTED_LEAN={leanPath}"
+          | _, _ => pure ()
+          return (if rep.verifiedBcf then 0 else 1)
+      | _, _, _, _ =>
+          IO.eprintln "ERROR: optimize requires --layout, --ptx-expr, or --rows R --cols C"
+          return 2
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "parse" :: rest          => cmdParse rest
   | "check" :: rest          => cmdCheck rest
   | "scan" :: rest           => cmdScan rest
   | "export" :: rest         => cmdExport rest
+  | "optimize" :: rest       => cmdOptimize rest
   | "check-2d" :: rest       => cmdCheck2D rest
   | "check-tma" :: rest      => cmdCheckTma rest
   | "check-ptx-expr" :: rest => cmdCheckPtxExpr rest

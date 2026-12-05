@@ -709,3 +709,74 @@ def test_unified_tilecert_check_cli(tmp_path):
     for args, exp_rc in cmds:
         r = subprocess.run([sys.executable, "-m", "tilecert.cli"] + args, cwd=REPO_ROOT, text=True, capture_output=True)
         assert r.returncode == exp_rc, f"args={args} rc={r.returncode} stdout={r.stdout} stderr={r.stderr}"
+
+
+def test_tilecert_optimize_end_to_end(tmp_path):
+    """Verified Layout Auto-Rewriter (`tilecert optimize`): emits & kernel-checks .lean + compiles .hpp."""
+    hpp_out = tmp_path / "opt_sw128.hpp"
+    lean_out = tmp_path / "opt_sw128.lean"
+
+    # 1. Optimize an 8-way conflicting unswizzled (8, 128) : (128, 1) SMEM tile for SM90 ldmatrix_x4
+    r1 = subprocess.run(
+        [
+            sys.executable, "-m", "tilecert.cli", "optimize",
+            "--layout", "Layout<(8,128),(128,1)>",
+            "--arch", "sm90", "--width", "ldmatrix_x4", "--access-mode", "col",
+            "--name", "Sm90OptTile",
+            "--out-hpp", str(hpp_out), "--out-lean", str(lean_out),
+        ],
+        cwd=REPO_ROOT, text=True, capture_output=True,
+    )
+    assert r1.returncode == 0, r1.stdout + r1.stderr
+    assert "STATUS=OPTIMIZED" in r1.stdout
+    assert "ORIG_MAX_WAY=8" in r1.stdout and "NEW_MAX_WAY=1" in r1.stdout
+    assert "SWIZZLE=Swizzle<3,4,3>" in r1.stdout
+    assert hpp_out.exists() and lean_out.exists()
+
+    # Kernel-check the emitted standalone Lean 4 equivalence certificate!
+    r_lean = subprocess.run(["lake", "env", "lean", str(lean_out)], cwd=REPO_ROOT, text=True, capture_output=True)
+    assert r_lean.returncode == 0, f"Emitted Lean cert failed:\n{r_lean.stdout}\n{r_lean.stderr}"
+
+    # Compile the emitted C++20 CuTe header cleanly against CUTLASS with -Wall -Werror!
+    cpp_check = tmp_path / "check_hpp.cpp"
+    cpp_check.write_text(f'#include "{hpp_out}"\nint main() {{ return 0; }}\n')
+    import nvidia.cuda_cccl as cccl
+    import nvidia.cuda_nvcc as nvcc
+    import nvidia.cuda_runtime as rt
+    cmd = [
+        "g++", "-std=c++20", "-O2", "-Wall", "-Werror",
+        "-I", os.path.join(REPO_ROOT, "third_party", "cutlass", "include"),
+        "-isystem", os.path.join(cccl.__path__[0], "include"),
+        "-isystem", os.path.join(rt.__path__[0], "include"),
+        "-isystem", os.path.join(nvcc.__path__[0], "include"),
+        str(cpp_check), "-o", str(tmp_path / "check_hpp"),
+    ]
+    r_cpp = subprocess.run(cmd, text=True, capture_output=True)
+    assert r_cpp.returncode == 0, f"Emitted C++20 header failed:\n{r_cpp.stderr}"
+
+    # 2. Optimize a 32-way conflicting FP32 32x32 transpose column access on SM80
+    r2 = subprocess.run(
+        [sys.executable, "-m", "tilecert.cli", "optimize", "--rows", "32", "--cols", "32", "--elem-bytes", "4", "--arch", "sm80", "--width", "b32"],
+        cwd=REPO_ROOT, text=True, capture_output=True,
+    )
+    assert r2.returncode == 0 and "ORIG_MAX_WAY=32" in r2.stdout and "NEW_MAX_WAY=1" in r2.stdout
+
+    # 3. Optimize a bank-conflicting PTX file directly!
+    conf_ptx = tmp_path / "conf.ptx"
+    conf_ptx.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry bad_col_load(.param .u32 p0) {
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    and.b32 %r2, %r1, 7;
+    shl.b32 %r3, %r2, 7;
+    ld.shared.v4.u32 {%r4, %r5, %r6, %r7}, [%r3];
+    ret;
+}
+""")
+    r3 = subprocess.run(
+        [sys.executable, "-m", "tilecert.cli", "optimize", str(conf_ptx), "--arch", "sm90"],
+        cwd=REPO_ROOT, text=True, capture_output=True,
+    )
+    assert r3.returncode == 0 and "verified_rewrites=1" in r3.stdout and "Swizzle<3,4,3>" in r3.stdout

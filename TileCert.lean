@@ -7,6 +7,9 @@ import TileCert.Hardware.CoalesceModel
 import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.TmemModel
 import TileCert.Hardware.BlockScaledModel
+import TileCert.Hardware.OptimizerModel
+import TileCert.Hardware.AmdLdsModel
+import TileCert.Hardware.LinearLayout
 import TileCert.Hardware.BoundsModel
 import TileCert.Hardware.ConsistencyModel
 import TileCert.Tactics.BankConflict

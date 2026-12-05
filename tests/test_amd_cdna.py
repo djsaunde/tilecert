@@ -1,0 +1,344 @@
+#!/usr/bin/env python3
+"""
+Tests for AMD CDNA3 (gfx942) / CDNA4 (gfx950) stack (#8-#10):
+  - AmdLdsModel (Lean 4) & tilecert_amdgpu.py bit-exact parity
+  - GF(2) LinearLayout & Triton AMDRotatingShared oracle parity
+  - AMDGPU `.s` / `llvm-objdump` `.hsaco` auditing, LDS conflicts, load vs store,
+    alignment traps, CDNA3 vs CDNA4 LDS capacity, global 64B coalescing, and SARIF 2.1.0
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import sys
+
+REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+SCRIPTS_DIR = os.path.join(REPO_ROOT, "scripts")
+LEAN_ORACLE = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-oracle")
+TILECERT_BIN = os.path.join(REPO_ROOT, ".venv", "bin", "tilecert")
+
+if SCRIPTS_DIR not in sys.path:
+    sys.path.insert(0, SCRIPTS_DIR)
+
+from tilecert_amdgpu import (  # noqa: E402
+    amd_distinct_cache_lines_64,
+    audit_amdgpu_module,
+    check_amd_lds_bank_conflicts,
+)
+
+
+def test_python_lean_amd_lds_parity():
+    assert os.path.isfile(LEAN_ORACLE), "Run `LEAN_NUM_THREADS=2 lake build` first"
+    load_cases = [
+        ("cdna3", "b32", [i * 4 for i in range(64)]),
+        ("cdna4", "b32", [i * 4 for i in range(64)]),
+        ("cdna3", "b128", [(i % 8) * 128 + (i // 8) * 16 for i in range(64)]),
+        ("cdna4", "b128", [(i % 16) * 256 + (i // 16) * 16 for i in range(64)]),
+        ("cdna3", "b32", [0] * 64),   # load broadcast = 1-way
+        ("cdna4", "b64", [(i % 32) * 8 + (i // 32) * 256 for i in range(64)]),
+    ]
+    reqs = "\n".join(
+        f"amd_lds\t{arch}\t{width}\t" + ",".join(str(a) for a in addrs)
+        for arch, width, addrs in load_cases
+    ) + "\n"
+    r = subprocess.run([LEAN_ORACLE, "batch"], input=reqs, text=True, capture_output=True, check=True)
+    lines = r.stdout.strip().splitlines()
+    assert len(lines) == len(load_cases)
+    for (arch, width, addrs), ln in zip(load_cases, lines):
+        py_mw, py_ex, py_wit = check_amd_lds_bank_conflicts(arch, width, addrs, is_store=False)
+        bcf, mw, ex = [int(x) for x in ln.split(",")]
+        assert (py_mw == 1 and py_wit is None) == (bcf == 1)
+        assert py_mw == mw
+        assert py_ex == ex
+
+    # Verify store conflict semantics (no write broadcast)
+    mw_s1, _, wit_s1 = check_amd_lds_bank_conflicts("cdna3", "b32", [0] * 64, is_store=True)
+    assert mw_s1 == 32 and wit_s1 is not None
+    mw_s2, _, wit_s2 = check_amd_lds_bank_conflicts("cdna4", "b8", list(range(64)), is_store=True)
+    assert mw_s2 == 4 and wit_s2 is not None
+
+    # Verify 64B global coalescing parity with Lean oracle
+    coal_cases = [
+        (4, [i * 4 for i in range(64)]),
+        (16, [i * 16 for i in range(64)]),
+        (4, [i * 64 for i in range(64)]),
+    ]
+    c_reqs = "\n".join(
+        f"amd_coalesce\t{eb}\t" + ",".join(str(a) for a in addrs)
+        for eb, addrs in coal_cases
+    ) + "\n"
+    rc = subprocess.run([LEAN_ORACLE, "batch"], input=c_reqs, text=True, capture_output=True, check=True)
+    for (eb, addrs), ln in zip(coal_cases, rc.stdout.strip().splitlines()):
+        assert amd_distinct_cache_lines_64(addrs, eb) == int(ln)
+
+
+def test_amdgpu_swizzled_b128_and_conflict_detection():
+    asm = r"""
+    .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
+    .text
+    .globl swizzled_b128_ok
+    .type swizzled_b128_ok,@function
+swizzled_b128_ok:
+    v_mbcnt_lo_u32_b32 v1, -1, 0
+    v_mbcnt_hi_u32_b32 v1, -1, v1
+    ; lane in v1 (0..63), row = lane & 7, col_vec = lane >> 3
+    ; swizzled byte addr = row * 128 + ((col_vec ^ row) * 16)
+    v_and_b32_e32 v2, 7, v1
+    v_lshrrev_b32_e32 v3, 3, v1
+    v_xor_b32_e32 v4, v3, v2
+    v_lshlrev_b32_e32 v5, 4, v4
+    v_lshl_add_u32 v6, v2, 7, v5
+    ds_read_b128 v[8:11], v6
+    v_mfma_f32_16x16x16_bf16 a[0:3], v[8:9], v[10:11], a[0:3]
+    s_endpgm
+.Lfunc_end0:
+
+    .globl unswizzled_b128_conflict
+    .type unswizzled_b128_conflict,@function
+unswizzled_b128_conflict:
+    ; lane in v0: row = lane & 7, col = 0 -> addr = row * 128 -> 8-way conflict on cdna3!
+    v_and_b32_e32 v2, 7, v0
+    v_lshlrev_b32_e32 v3, 7, v2
+    ds_read_b128 v[4:7], v3
+    s_endpgm
+.Lfunc_end1:
+
+    .amdhsa_kernel swizzled_b128_ok
+        .amdhsa_group_segment_fixed_size 16384
+        .amdhsa_private_segment_fixed_size 0
+        .amdhsa_next_free_vgpr 16
+        .amdhsa_next_free_sgpr 8
+    .end_amdhsa_kernel
+    .amdhsa_kernel unswizzled_b128_conflict
+        .amdhsa_group_segment_fixed_size 16384
+        .amdhsa_private_segment_fixed_size 0
+    .end_amdhsa_kernel
+"""
+    audits = audit_amdgpu_module(asm, use_lean=True, lean_oracle_path=LEAN_ORACLE)
+    assert len(audits) == 2
+
+    ok_k, bad_k = audits[0], audits[1]
+    assert ok_k.name == "swizzled_b128_ok"
+    assert ok_k.arch == "cdna3"
+    assert ok_k.ok, f"Expected clean swizzled kernel, got errors: {ok_k.errors}"
+    assert ok_k.lds_sites_verified_bcf == 1
+    assert ok_k.lds_site_reports[0].lean_verified is True
+    assert ok_k.mfma_ops == 1
+
+    assert bad_k.name == "unswizzled_b128_conflict"
+    assert not bad_k.ok
+    assert bad_k.lds_sites_bank_conflicts == 1
+    assert bad_k.lds_site_reports[0].max_way == 8
+    assert bad_k.lds_site_reports[0].lean_verified is True
+
+
+def test_amdgpu_cdna3_vs_cdna4_lds_capacity_and_store_and_alignment():
+    asm = r"""
+    .text
+    .globl big_lds_and_store_and_align
+    .type big_lds_and_store_and_align,@function
+big_lds_and_store_and_align:
+    ; Broadcast read at addr 0 -> conflict-free load
+    v_mov_b32_e32 v2, 0
+    ds_read_b32 v3, v2
+    ; Same-bank store at addr 0 -> bank conflict!
+    ds_write_b32 v2, v3
+    ; Misaligned b128 read at addr = lane * 16 + 4 -> alignment trap!
+    v_lshlrev_b32_e32 v4, 4, v0
+    ds_read_b128 v[8:11], v4 offset:4
+    ; CDNA4 transpose read + direct-to-LDS copy + global strided load
+    v_lshlrev_b32_e32 v5, 3, v0
+    ds_read_tr16_b64 v[12:13], v5
+    buffer_load_dwordx4 v0, s[0:3], 0 offen lds
+    v_lshlrev_b32_e32 v6, 6, v0
+    global_load_dword v7, v6, s[0:1]
+    s_endpgm
+.Lfunc_end0:
+    .amdhsa_kernel big_lds_and_store_and_align
+        .amdhsa_group_segment_fixed_size 98304
+        .amdhsa_private_segment_fixed_size 64
+    .end_amdhsa_kernel
+"""
+    a_cdna3 = audit_amdgpu_module(asm, arch="gfx942")[0]
+    a_cdna4 = audit_amdgpu_module(asm, arch="gfx950")[0]
+
+    # 96 KiB LDS exceeds CDNA3 64 KiB, fits in CDNA4 160 KiB
+    assert any("exceeds cdna3 CU limit" in e for e in a_cdna3.errors)
+    assert not any("exceeds cdna4 CU limit" in e for e in a_cdna4.errors)
+
+    # Load broadcast passes, store same-bank fails, misaligned b128 fails
+    assert a_cdna4.lds_site_reports[0].bank_conflict_free is True
+    assert a_cdna4.lds_site_reports[1].bank_conflict_free is False
+    assert a_cdna4.lds_site_reports[1].is_store is True
+    assert a_cdna4.lds_site_reports[2].aligned is False
+    assert a_cdna4.ds_transpose_ops == 1
+    assert a_cdna4.buffer_lds_ops == 1
+
+    # Scratch spill + uncoalesced global load warnings
+    assert any("private scratch" in w for w in a_cdna4.warnings)
+    assert any("Uncoalesced global access" in w for w in a_cdna4.warnings)
+    assert a_cdna4.global_site_reports[0].distinct_cache_lines_64 == 64
+
+
+def test_tilecert_cli_amdgpu_hsaco_and_sarif(tmp_path):
+    # Create a deterministic fake llvm-objdump script that returns AMDGPU disassembly
+    fake_objdump = tmp_path / "fake-llvm-objdump"
+    fake_objdump.write_text(
+        """#!/usr/bin/env bash
+cat <<'DISASM'
+test.hsaco: file format elf64-amdgpu
+
+Disassembly of section .text:
+
+0000000000001000 <cdna4_clean_gemm>:
+    v_lshlrev_b32_e32 v1, 2, v0             // 000000001000: 34020082
+    ds_read_b32 v2, v1                      // 000000001004: D8D80000 02000001
+    v_lshlrev_b32_e32 v3, 4, v0             // 00000000100C: 34060084
+    global_load_dwordx4 v[4:7], v3, s[0:1]  // 000000001010: DC748000 047F0003
+    s_endpgm                                // 000000001018: BF810000
+
+0000000000001100 <cdna4_conflict_gemm>:
+    v_and_b32_e32 v1, 15, v0                // 000000001100: 2602008F
+    v_lshlrev_b32_e32 v2, 8, v1             // 000000001104: 34040288
+    ds_read_b128 v[4:7], v2                 // 000000001108: D9FE0000 04000002
+    s_endpgm                                // 000000001110: BF810000
+DISASM
+"""
+    )
+    fake_objdump.chmod(fake_objdump.stat().st_mode | stat.S_IEXEC)
+
+    dummy_hsaco = tmp_path / "gemm.hsaco"
+    dummy_hsaco.write_bytes(b"\x7fELFdummy")
+    json_out = tmp_path / "amd.json"
+    sarif_out = tmp_path / "amd.sarif"
+
+    env = dict(os.environ)
+    env["TILECERT_LLVM_OBJDUMP"] = str(fake_objdump)
+    r = subprocess.run(
+        [
+            TILECERT_BIN,
+            "check",
+            str(dummy_hsaco),
+            "--arch", "gfx950",
+            "--lean",
+            "--json", str(json_out),
+            "--sarif", str(sarif_out),
+        ],
+        env=env, text=True, capture_output=True,
+    )
+    # One clean kernel, one 16-way conflicting kernel -> exit code 1
+    assert r.returncode == 1, f"stdout={r.stdout}\nstderr={r.stderr}"
+
+    recs = json.loads(json_out.read_text())
+    assert len(recs) == 2
+    assert recs[0]["name"] == "cdna4_clean_gemm" and recs[0]["ok"] is True
+    assert recs[0]["lds_site_reports"][0]["lean_verified"] is True
+    assert recs[0]["global_site_reports"][0]["coalesced"] is True
+    assert recs[1]["name"] == "cdna4_conflict_gemm" and recs[1]["ok"] is False
+    assert recs[1]["lds_site_reports"][0]["max_way"] == 16
+
+    sarif = json.loads(sarif_out.read_text())
+    assert sarif["version"] == "2.1.0"
+    assert len(sarif["runs"][0]["results"]) == 1
+    assert "16-way load bank conflict on cdna4" in sarif["runs"][0]["results"][0]["message"]["text"]
+
+
+def test_amdgpu_llvm_ir_auditing(tmp_path):
+    ll = tmp_path / "kernel.ll"
+    ll.write_text(
+        """target triple = "amdgcn-amd-amdhsa"
+@lds_buf = internal addrspace(3) global [49152 x half] undef, align 16
+
+define protected amdgpu_kernel void @mfma_ll_kernel(ptr addrspace(1) %out) #0 {
+entry:
+  %v = load <4 x i32>, ptr addrspace(3) @lds_buf, align 4
+  %acc = call <4 x float> @llvm.amdgcn.mfma.f32.16x16x16bf16.1k(<4 x i16> zeroinitializer, <4 x i16> zeroinitializer, <4 x float> zeroinitializer, i32 0, i32 0, i32 0)
+  store <4 x float> %acc, ptr addrspace(1) %out, align 16
+  ret void
+}
+attributes #0 = { "target-cpu"="gfx942" }
+"""
+    )
+    audits = audit_amdgpu_module(ll.read_text())
+    assert len(audits) == 1
+    a = audits[0]
+    assert a.name == "mfma_ll_kernel"
+    assert a.arch == "cdna3"
+    assert a.static_lds_bytes == 98304
+    assert a.mfma_ops == 1
+    assert any("exceeds cdna3 CU limit" in e for e in a.errors)
+    assert any("under-aligned access" in e for e in a.errors)
+
+
+def test_real_clang_hip_gfx942_compilation_and_tilecert_audit(tmp_path):
+    """Compile real HIP C++ kernels with local clang++ --offload-arch=gfx942 -O2 -S and audit via tilecert check --lean."""
+    import shutil
+
+    clang = shutil.which("clang++")
+    if not clang:
+        return
+
+    hip_src = tmp_path / "cdna3_lds_kernels.hip"
+    hip_src.write_text(
+        r"""
+#define __global__ __attribute__((global))
+#define __shared__ __attribute__((shared))
+
+typedef float float4 __attribute__((ext_vector_type(4)));
+
+extern "C" __global__ void cdna3_swizzled_b128(float4* out, const float4* in) {
+    __shared__ float4 smem[8 * 8];
+    unsigned lane = __builtin_amdgcn_workitem_id_x() & 63u;
+    unsigned row = lane & 7u;
+    unsigned col = lane >> 3u;
+    unsigned sw_col = col ^ row;
+    smem[row * 8u + sw_col] = in[lane];
+    __builtin_amdgcn_s_barrier();
+    out[lane] = smem[row * 8u + sw_col];
+}
+
+extern "C" __global__ void cdna3_conflicting_b128(float4* out, const float4* in) {
+    __shared__ float4 smem[8 * 8];
+    unsigned lane = __builtin_amdgcn_workitem_id_x() & 63u;
+    unsigned row = lane & 7u;
+    unsigned col = lane >> 3u;
+    smem[row * 8u + col] = in[lane];
+    __builtin_amdgcn_s_barrier();
+    out[lane] = smem[row * 8u + col];
+}
+"""
+    )
+    asm_out = tmp_path / "cdna3_lds_kernels.s"
+    rc = subprocess.run(
+        [
+            clang,
+            "-x", "hip",
+            "--offload-arch=gfx942",
+            "--cuda-device-only",
+            "-nogpulib", "-nogpuinc",
+            "-O2", "-S",
+            str(hip_src),
+            "-o", str(asm_out),
+        ],
+        text=True, capture_output=True,
+    )
+    assert rc.returncode == 0, f"clang++ HIP compile failed:\n{rc.stderr}"
+
+    json_out = tmp_path / "clang_hip.json"
+    r = subprocess.run(
+        [TILECERT_BIN, "check", str(asm_out), "--lean", "--json", str(json_out)],
+        text=True, capture_output=True,
+    )
+    # 1 clean swizzled kernel + 1 8-way conflicting kernel -> exit code 1
+    assert r.returncode == 1, f"stdout={r.stdout}\nstderr={r.stderr}"
+    recs = {rec["name"]: rec for rec in json.loads(json_out.read_text())}
+    assert "cdna3_swizzled_b128" in recs and "cdna3_conflicting_b128" in recs
+    assert recs["cdna3_swizzled_b128"]["ok"] is True
+    assert recs["cdna3_swizzled_b128"]["lds_sites_verified_bcf"] >= 1
+    assert recs["cdna3_conflicting_b128"]["ok"] is False
+    assert recs["cdna3_conflicting_b128"]["lds_sites_bank_conflicts"] >= 1
+
+
