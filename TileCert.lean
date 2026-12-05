@@ -6,6 +6,7 @@ import TileCert.Hardware.BankModel
 import TileCert.Hardware.CoalesceModel
 import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.TmemModel
+import TileCert.Hardware.BlockScaledModel
 import TileCert.Hardware.BoundsModel
 import TileCert.Hardware.ConsistencyModel
 import TileCert.Tactics.BankConflict

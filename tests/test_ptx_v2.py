@@ -699,6 +699,11 @@ def test_unified_tilecert_check_cli(tmp_path):
         (["check", "--tma", "SW128_32B", "--base", "1024", "--arch", "sm120"], 1),
         (["check", "--2d", "fi128", "--rows", "64", "--cols", "12"], 1),
         (["check", "--ptx-expr", "(mul l 32)", "--width", "b256"], 0),
+        (["check", "--sf", "nvfp4", "--mn", "128", "--k", "64"], 0),
+        (["check", "--sf", "nvfp4", "--mn", "128", "--k", "96"], 1),
+        (["check", "--sf", "mxfp4", "--mn", "256", "--k", "2880", "--stride-sfk", "90"], 1),
+        (["check", "--sf", "mxfp4", "--mn", "256", "--k", "2880", "--stride-sfk", "92", "--buf-bytes", "23552"], 0),
+        (["check", "--sf", "mxfp4", "--mn", "256", "--k", "2880", "--stride-sfk", "92", "--buf-bytes", "23040"], 1),
         (["check", str(ptx_f)], 0),
     ]
     for args, exp_rc in cmds:

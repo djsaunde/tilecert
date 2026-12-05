@@ -582,6 +582,7 @@ def _first_positional(argv: List[str]) -> Optional[str]:
         "--max-phase", "--swizzle", "--mode", "--base", "--ptx-expr", "--expr",
         "--read-expr", "--iv-bound", "--layout", "--kernel", "--compiler", "--std",
         "--block", "--smem", "-I", "--include", "-D", "--define", "--json", "--sarif",
+        "--sf", "--fmt", "--mn", "--k", "--batches", "--stride-sfk", "--buf-bytes",
     }
     i = 0
     while i < len(argv):
@@ -621,6 +622,7 @@ def _cmd_unified_check(argv: List[str]) -> int:
         print("  tilecert check --layout \"<expr>\" [--arch sm90|sm100] [--width b32|b64|b128|b256|ldmatrix_x4]")
         print("  tilecert check --tma <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes> [--arch sm90|sm100|sm120]")
         print("  tilecert check --2d <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L]")
+        print("  tilecert check --sf <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]")
         print("  tilecert check --ptx-expr \"<sexpr>\" [--width <w>] [--iv-bound N]")
         return 0
 
@@ -630,6 +632,8 @@ def _cmd_unified_check(argv: List[str]) -> int:
         return _delegate_lean("check-tma", _replace_flag(argv, "--tma", "--mode"))
     if "--2d" in argv:
         return _delegate_lean("check-2d", _replace_flag(argv, "--2d", "--kind"))
+    if "--sf" in argv:
+        return _delegate_lean("check-sf", _replace_flag(argv, "--sf", "--fmt"))
     if "--ptx-expr" in argv:
         return _delegate_lean("check-ptx-expr", _replace_flag(argv, "--ptx-expr", "--expr"))
 
@@ -649,7 +653,7 @@ def _cmd_unified_check(argv: List[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr"}
+    lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf"}
 
     if not argv or argv[0] in ("-h", "--help"):
         print("TileCert v0.1.0 — Lean 4 GPU Layout & NVPTX Verifier")

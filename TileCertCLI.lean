@@ -3,6 +3,7 @@ import TileCert.Swizzle
 import TileCert.Hardware.BankModel
 import TileCert.Hardware.CoalesceModel
 import TileCert.Hardware.DescriptorModel
+import TileCert.Hardware.BlockScaledModel
 import TileCert.Hardware.BoundsModel
 import TileCert.Hardware.ConsistencyModel
 import TileCert.Bridge.Ast
@@ -197,6 +198,7 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-2d --kind <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L] [--vec V] [--per-phase P] [--max-phase M] [--swizzle B,M,S]"
   IO.println "  tilecert-lean check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
+  IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -222,6 +224,12 @@ private structure CliOpts where
   ptxExpr : Option String := none
   readExpr : Option String := none
   ivBound : Nat := 1
+  sfFmt : Option String := none
+  sfMN : Option Nat := none
+  sfK : Option Nat := none
+  sfBatches : Nat := 1
+  sfStrideK : Option Nat := none
+  sfBufBytes : Option Nat := none
   positional : List String := []
 
 private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
@@ -288,6 +296,27 @@ private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
       match v.toNat? with
       | some n => parseFlags rest { opts with ivBound := max 1 n }
       | none => .error s!"invalid --iv-bound '{v}'"
+  | "--fmt" :: v :: rest => parseFlags rest { opts with sfFmt := some v }
+  | "--mn" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with sfMN := some n }
+      | none => .error s!"invalid --mn '{v}'"
+  | "--k" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with sfK := some n }
+      | none => .error s!"invalid --k '{v}'"
+  | "--batches" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with sfBatches := n }
+      | none => .error s!"invalid --batches '{v}'"
+  | "--stride-sfk" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with sfStrideK := some n }
+      | none => .error s!"invalid --stride-sfk '{v}'"
+  | "--buf-bytes" :: v :: rest =>
+      match v.toNat? with
+      | some n => parseFlags rest { opts with sfBufBytes := some n }
+      | none => .error s!"invalid --buf-bytes '{v}'"
   | flag :: rest =>
       if flag.startsWith "-" then .error s!"unknown flag '{flag}'"
       else parseFlags rest { opts with positional := opts.positional ++ [flag] }
@@ -614,6 +643,34 @@ private def cmdCheckPtxExpr (args : List String) : IO UInt32 := do
           IO.println s!"STATUS={if allOk then "PASS" else "FAIL"}"
           return (if allOk then 0 else 1)
 
+private def cmdCheckSf (args : List String) : IO UInt32 := do
+  match parseFlags args with
+  | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  | .ok opts =>
+      let some fmtStr := opts.sfFmt | do IO.eprintln "ERROR: missing --fmt (nvfp4|mxfp4|mxfp8)"; return 2
+      let some mn := opts.sfMN | do IO.eprintln "ERROR: missing --mn"; return 2
+      let some k := opts.sfK | do IO.eprintln "ERROR: missing --k"; return 2
+      let fmtOpt : Option BlkScaledFormat :=
+        match fmtStr.toLower with
+        | "nvfp4" => some .nvfp4
+        | "mxfp4" => some .mxfp4
+        | "mxfp8" => some .mxfp8
+        | _ => none
+      match fmtOpt with
+      | none => IO.eprintln s!"ERROR: unknown --fmt '{fmtStr}' (expected nvfp4, mxfp4, or mxfp8)"; return 2
+      | some fmt =>
+          let spec : BlkScaledSpec := {
+            fmt := fmt, mn := mn, k := k, batches := opts.sfBatches,
+            strideSfK := opts.sfStrideK, bufBytes := opts.sfBufBytes
+          }
+          match checkBlkScaledSpec spec with
+          | .ok msg =>
+              IO.println s!"PASS: {msg}"
+              return 0
+          | .error msg =>
+              IO.println s!"FAIL: {msg}"
+              return 1
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "parse" :: rest          => cmdParse rest
@@ -623,6 +680,7 @@ def main (args : List String) : IO UInt32 := do
   | "check-2d" :: rest       => cmdCheck2D rest
   | "check-tma" :: rest      => cmdCheckTma rest
   | "check-ptx-expr" :: rest => cmdCheckPtxExpr rest
+  | "check-sf" :: rest       => cmdCheckSf rest
   | ["--help"] | ["-h"] | [] => printUsage; return 0
   | cmd :: _ =>
       IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"

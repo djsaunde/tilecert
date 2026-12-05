@@ -5,6 +5,7 @@ import TileCert.F2Algebra
 import TileCert.Hardware.BankModel
 import TileCert.Hardware.CoalesceModel
 import TileCert.Hardware.DescriptorModel
+import TileCert.Hardware.BlockScaledModel
 
 /-!
   CLI Oracle Bridge (`tilecert-oracle`)
@@ -290,6 +291,15 @@ private def evalCommand (parts : List String) : Except String String :=
           else
             .error s!"internal mismatch: evalNat={rNat} vs evalBV64={rBV}"
       | _, _, _, _, _, _, _ => .error s!"parse error: composed {parts}"
+  | ["sf_offset", sfvStr, mnStr, kStr, lStr, mStr, kIdxStr, bStr] =>
+      match sfvStr.toNat?, mnStr.toNat?, kStr.toNat?, lStr.toNat?, mStr.toNat?, kIdxStr.toNat?, bStr.toNat? with
+      | some sfv, some mn, some k, some l, some m, some kIdx, some b =>
+          let off := sfOffsetKMajor mn k sfv m kIdx b
+          let tot := paddedSfTotalBytes mn k l sfv
+          let pmn := paddedSfMN mn
+          let psk := paddedSfKCols k sfv
+          .ok s!"{off},{tot},{pmn},{psk}"
+      | _, _, _, _, _, _, _ => .error s!"parse error: sf_offset {parts}"
   | _ => .error s!"unknown command: {parts}"
 
 def main (args : List String) : IO UInt32 := do
