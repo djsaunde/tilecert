@@ -21,3 +21,5 @@ import TileCert.Examples.PtxCertificates
 import TileCert.Bridge.Ast
 import TileCert.Bridge.Parser
 import TileCert.Bridge.CppExporter
+import TileCert.Isa.AmdIsa
+import TileCert.Isa.PtxIsa

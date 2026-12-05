@@ -380,4 +380,49 @@ exec_masked_cdna4:
     assert s_loop.active_lanes == 64 and not s_loop.bank_conflict_free and s_loop.max_way == 16 and s_loop.in_loop and s_loop.lean_verified
 
 
+def test_native_lean_audit_amdgpu_zero_python_tcb(tmp_path):
+    """Exercise compiled native `tilecert-lean audit-amdgpu` directly (zero Python in TCB)."""
+    lean_cli = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
+    assert os.path.isfile(lean_cli), "Build `tilecert-lean` first with `LEAN_NUM_THREADS=2 lake build`"
+    isa_file = tmp_path / "cdna4_masked_and_tr.s"
+    isa_file.write_text("""
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl\tclean_masked
+clean_masked:
+\tv_mov_b32_e32 v2, 0
+\tv_cmp_eq_u32_e32 vcc, 0, v0
+\ts_and_saveexec_b64 s[0:1], vcc
+\ts_cbranch_execz .LBB0_1
+\tds_write_b32 v2, v1
+.LBB0_1:
+\ts_or_b64 exec, exec, s[0:1]
+\tv_lshlrev_b32_e32 v3, 2, v0
+\tds_read_b32 v4, v3
+\ts_endpgm
+.Lfunc_end0:
+
+\t.globl\tbad_hot_loop
+bad_hot_loop:
+\tv_lshlrev_b32_e32 v4, 6, v0
+.LBB1_LOOP:
+\tds_write_b32 v4, v1
+\ts_cbranch_scc1 .LBB1_LOOP
+\ts_endpgm
+.Lfunc_end1:
+""")
+    r = subprocess.run([lean_cli, "audit-amdgpu", str(isa_file), "--json"], capture_output=True, text=True)
+    assert r.returncode == 1
+    data = json.loads(r.stdout)
+    assert data["verifier"] == "tilecert-lean" and data["isa"] == "amdgpu"
+    by_name = {k["name"]: k for k in data["kernels"]}
+    assert by_name["clean_masked"]["ok"] is True
+    assert by_name["clean_masked"]["lds_sites_verified_bcf"] == 2
+    assert by_name["clean_masked"]["masked_sites"] == 1
+    assert by_name["bad_hot_loop"]["ok"] is False
+    assert by_name["bad_hot_loop"]["lds_sites_hot_loop_conflicts"] == 1
+    assert by_name["bad_hot_loop"]["lds_site_reports"][0]["in_loop"] is True
+    assert by_name["bad_hot_loop"]["lds_site_reports"][0]["max_way"] == 16
+
+
+
 

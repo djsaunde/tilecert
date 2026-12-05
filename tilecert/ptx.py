@@ -2143,21 +2143,21 @@ class SymExpr:
         if self.op == "var":
             return int(env.get(self.args[0], 0))
         if self.op == "add":
-            return self.args[0].eval_env(env) + self.args[1].eval_env(env)
+            return (self.args[0].eval_env(env) + self.args[1].eval_env(env)) & 0xFFFFFFFF
         if self.op == "sub":
-            return max(0, self.args[0].eval_env(env) - self.args[1].eval_env(env))
+            return (self.args[0].eval_env(env) - self.args[1].eval_env(env)) & 0xFFFFFFFF
         if self.op == "mul":
-            return self.args[0].eval_env(env) * self.args[1].eval_env(env)
+            return (self.args[0].eval_env(env) * self.args[1].eval_env(env)) & 0xFFFFFFFF
         if self.op == "div":
-            d = self.args[1].eval_env(env)
-            return self.args[0].eval_env(env) // d if d != 0 else 0
+            d = self.args[1].eval_env(env) & 0xFFFFFFFF
+            return ((self.args[0].eval_env(env) & 0xFFFFFFFF) // d) if d != 0 else 0
         if self.op == "rem":
-            d = self.args[1].eval_env(env)
-            return self.args[0].eval_env(env) % d if d != 0 else 0
+            d = self.args[1].eval_env(env) & 0xFFFFFFFF
+            return ((self.args[0].eval_env(env) & 0xFFFFFFFF) % d) if d != 0 else 0
         if self.op == "shl":
-            return self.args[0].eval_env(env) << self.args[1].eval_env(env)
+            return ((self.args[0].eval_env(env) & 0xFFFFFFFF) << (self.args[1].eval_env(env) & 31)) & 0xFFFFFFFF
         if self.op == "shr":
-            return self.args[0].eval_env(env) >> self.args[1].eval_env(env)
+            return (self.args[0].eval_env(env) & 0xFFFFFFFF) >> (self.args[1].eval_env(env) & 31)
         if self.op == "and":
             return self.args[0].eval_env(env) & self.args[1].eval_env(env)
         if self.op == "or":
@@ -2547,7 +2547,10 @@ def extract_sym_expr_paths(
             raise RecursionError(f"Symbolic slice depth exceeded {max_depth} at {tok}")
         tok = tok.strip()
         if tok in var_map:
-            return [SymPathResult(expr=SymExpr("var", (var_map[tok],)))]
+            mapped = var_map[tok]
+            if mapped == "0":
+                return [SymPathResult(expr=SymExpr("const", (0,)))]
+            return [SymPathResult(expr=SymExpr("var", (mapped,)))]
         if tok in kernel.smem_decls:
             return [SymPathResult(expr=SymExpr("const", (kernel.smem_decls[tok].base_offset,)))]
         if tok.startswith("[") and tok.endswith("]"):

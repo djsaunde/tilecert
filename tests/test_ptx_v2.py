@@ -910,3 +910,65 @@ $L_HOT:
     assert s_hot.active_lanes == 32 and not s_hot.bank_conflict_free and s_hot.in_loop and s_hot.lean_verified
 
 
+def test_native_lean_audit_ptx_zero_python_tcb(tmp_path):
+    """Exercise compiled native `tilecert-lean audit-ptx` directly (zero Python in TCB):
+    checks elect.sync/setp masks, hot-loop tagging, exact UInt32 sub/mad wraparound, and TMEM OOB."""
+    import json
+    lean_cli = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
+    assert os.path.isfile(lean_cli), "Build `tilecert-lean` first with `LEAN_NUM_THREADS=2 lake build`"
+    ptx_file = tmp_path / "native_ptx_audit.ptx"
+    ptx_file.write_text(""".version 8.7
+.target sm_100a
+.address_size 64
+.visible .entry clean_u32_wrap_and_elect(.param .u32 n) {
+    .shared .align 128 .b8 smem[4096];
+    .reg .pred %p<4>;
+    .reg .b32 %r<12>;
+    mov.u32 %r0, %tid.x;
+    elect.sync _|%p1, 0xffffffff;
+    @%p1 st.shared.u32 [0], %r0;
+    // Exact 32-bit signed negative delta: (16*l + 16464) + (-14*l - 16464) = 2*l (conflict-free u16 load!)
+    shl.b32 %r1, %r0, 4;
+    add.s32 %r2, %r1, 16464;
+    mad.lo.s32 %r3, %r0, -14, -16464;
+    add.s32 %r4, %r2, %r3;
+    ld.shared.u16 %r5, [%r4];
+    ret;
+}
+
+.visible .entry bad_tmem_and_loop(.param .u32 n) {
+    .reg .pred %p<4>;
+    .reg .b32 %r<12>;
+    mov.u32 %r0, %tid.x;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r0], 64;
+    add.u32 %r1, %r0, 60;
+    tcgen05.st.sync.aligned.16x128b.x2.b32 [%r1], {%r2, %r3, %r4, %r5};
+    shl.b32 %r6, %r0, 6;
+    mov.u32 %r7, 0;
+$L_LOOP:
+    st.shared.u32 [%r6], %r0;
+    add.s32 %r7, %r7, 1;
+    setp.lt.u32 %p2, %r7, 8;
+    @%p2 bra $L_LOOP;
+    ret;
+}
+""")
+    r = subprocess.run([lean_cli, "audit-ptx", str(ptx_file), "--arch", "sm_100a", "--json"], capture_output=True, text=True)
+    assert r.returncode == 1
+    data = json.loads(r.stdout)
+    assert data["verifier"] == "tilecert-lean" and data["isa"] == "ptx"
+    by_name = {k["name"]: k for k in data["kernels"]}
+    k_ok = by_name["clean_u32_wrap_and_elect"]
+    assert k_ok["ok"] is True
+    assert k_ok["smem_sites_sliced"] == 2
+    assert k_ok["smem_sites_verified_bcf"] == 2
+    assert k_ok["smem_sites_bank_conflicts"] == 0
+    assert k_ok["masked_sites"] == 1
+    k_bad = by_name["bad_tmem_and_loop"]
+    assert k_bad["ok"] is False
+    assert any("TMEM per-instruction OOB" in e for e in k_bad["errors"])
+    assert k_bad["smem_sites_hot_loop_conflicts"] == 1
+    assert k_bad["smem_site_reports"][0]["in_loop"] is True
+
+
+

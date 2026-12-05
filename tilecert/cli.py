@@ -211,9 +211,25 @@ def _audit_ptx_text(
     verify_smem_sites: bool = True,
     use_lean: bool = False,
 ) -> List[Dict[str, Any]]:
+    eff_arch = arch or _detect_ptx_arch(ptx_text)
+    # Zero-Python TCB default: invoke native compiled `tilecert-lean audit-ptx` directly
+    if os.path.isfile(LEAN_CLI):
+        cmd = [LEAN_CLI, "audit-ptx", "-", "--arch", eff_arch, "--json"]
+        if not verify_smem_sites:
+            cmd.extend(["--max-sites", "0"])
+        res = subprocess.run(cmd, input=ptx_text, text=True, capture_output=True)
+        if res.returncode in (0, 1) and res.stdout.strip().startswith("{"):
+            data = json.loads(res.stdout)
+            out: List[Dict[str, Any]] = []
+            for k in data.get("kernels", []):
+                k["source"] = source
+                k["backend"] = "ptx"
+                k["verifier"] = "tilecert-lean"
+                out.append(k)
+            return out
+
     from tilecert.ptx import audit_ptx_module
 
-    eff_arch = arch or _detect_ptx_arch(ptx_text)
     audits = audit_ptx_module(
         ptx_text,
         arch=eff_arch,
@@ -222,6 +238,39 @@ def _audit_ptx_text(
         lean_cli_path=LEAN_CLI,
     )
     return [_audit_to_dict(a, source=source, arch=eff_arch) for a in audits]
+
+
+def _audit_amd_text(
+    asm_text: str,
+    source: str,
+    arch: Optional[str] = None,
+    use_lean: bool = False,
+) -> List[Dict[str, Any]]:
+    # Zero-Python TCB default: invoke native compiled `tilecert-lean audit-amdgpu` directly
+    if os.path.isfile(LEAN_CLI) and not source.endswith(".ll"):
+        cmd = [LEAN_CLI, "audit-amdgpu", "-", "--json"]
+        if arch:
+            cmd.extend(["--arch", arch])
+        res = subprocess.run(cmd, input=asm_text, text=True, capture_output=True)
+        if res.returncode in (0, 1) and res.stdout.strip().startswith("{"):
+            data = json.loads(res.stdout)
+            out: List[Dict[str, Any]] = []
+            for k in data.get("kernels", []):
+                k["source"] = source
+                k["backend"] = "amdgpu"
+                k["verifier"] = "tilecert-lean"
+                out.append(k)
+            return out
+
+    from tilecert.amdgpu import amd_audit_to_dict, audit_amdgpu_module
+
+    audits = audit_amdgpu_module(
+        asm_text,
+        arch=arch,
+        use_lean=use_lean,
+        lean_oracle_path=LEAN_ORACLE,
+    )
+    return [amd_audit_to_dict(a, source=source) for a in audits]
 
 
 def _collect_artifact_files(paths: List[str]) -> List[str]:
@@ -258,31 +307,17 @@ def _audit_artifact_file(
         return _audit_ptx_text(txt, source=path, arch=arch, verify_smem_sites=verify_smem_sites, use_lean=use_lean), None
 
     if path.endswith((".s", ".amdgpu.s", ".ll")):
-        from tilecert.amdgpu import amd_audit_to_dict, audit_amdgpu_module
-
         with open(path, "r", errors="replace") as f:
             txt = f.read()
-        audits = audit_amdgpu_module(
-            txt,
-            arch=arch,
-            use_lean=use_lean,
-            lean_oracle_path=LEAN_ORACLE,
-        )
-        return [amd_audit_to_dict(a, source=path) for a in audits], None
+        return _audit_amd_text(txt, source=path, arch=arch, use_lean=use_lean), None
 
     if path.endswith((".hsaco", ".co")) or _is_amd_arch(arch):
-        from tilecert.amdgpu import amd_audit_to_dict, audit_amdgpu_module, disassemble_hsaco
+        from tilecert.amdgpu import disassemble_hsaco
 
         disasm, err = disassemble_hsaco(path)
         if err:
             return [], err
-        audits = audit_amdgpu_module(
-            disasm,
-            arch=arch,
-            use_lean=use_lean,
-            lean_oracle_path=LEAN_ORACLE,
-        )
-        return [amd_audit_to_dict(a, source=path) for a in audits], None
+        return _audit_amd_text(disasm, source=path, arch=arch, use_lean=use_lean), None
 
     if not cuobjdump:
         return [], f"cuobjdump not found (required to extract PTX from binary artifact {path})"
@@ -759,7 +794,7 @@ def _cmd_optimize(argv: List[str]) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf"}
+    lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu"}
 
     if not argv or argv[0] in ("-h", "--help"):
         print("TileCert v0.1.0 — Lean 4 GPU Layout & NVPTX Verifier")

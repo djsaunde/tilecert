@@ -10,6 +10,8 @@ import TileCert.Hardware.ConsistencyModel
 import TileCert.Bridge.Ast
 import TileCert.Bridge.Parser
 import TileCert.Bridge.CppExporter
+import TileCert.Isa.AmdIsa
+import TileCert.Isa.PtxIsa
 
 /-!
   `tilecert-lean` — Real-Kernel CuTe / CUTLASS Layout Verifier & C++20 Exporter CLI
@@ -24,7 +26,7 @@ import TileCert.Bridge.CppExporter
                        --layout "<expr>" [-o <out.hpp>]
 -/
 
-open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge
+open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa
 
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
@@ -201,6 +203,8 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
+  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--hot-only]"
+  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--hot-only]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -815,6 +819,106 @@ private def cmdCheckPtxExprBatch : IO UInt32 := do
         IO.println "ERROR\t0"
   return 0
 
+private def parseAmdArchFlag? (s : String) : Option AmdGpuArch :=
+  let a := s.toLower
+  if a == "cdna4" || a == "gfx950" || a == "mi350" || a == "mi350x" || a == "mi355" then some .cdna4
+  else if a == "cdna3" || a == "gfx942" || a == "gfx940" || a == "gfx941" || a == "gfx90a" || a == "mi300" || a == "mi300x" then some .cdna3
+  else none
+
+private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
+  let mut filePath : Option String := none
+  let mut archOpt : Option AmdGpuArch := none
+  let mut jsonMode := false
+  let mut hotOnly := false
+  let mut rest := args
+  while !rest.isEmpty do
+    match rest with
+    | "--arch" :: v :: tl =>
+        match parseAmdArchFlag? v with
+        | some a => archOpt := some a; rest := tl
+        | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
+    | "--json" :: tl => jsonMode := true; rest := tl
+    | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | tok :: tl =>
+        if tok.startsWith "-" then
+          IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
+        else
+          filePath := some tok; rest := tl
+    | [] => break
+  let text ←
+    match filePath with
+    | some "-" | none => (← IO.getStdin).readToEnd
+    | some p => IO.FS.readFile p
+  let kernels := auditAmdAsmText text archOpt
+  if jsonMode then
+    IO.println (auditAmdResultsToJson kernels)
+  else
+    let mut totSites := 0
+    let mut totConf := 0
+    let mut totHot := 0
+    let mut totErr := 0
+    for k in kernels do
+      totSites := totSites + k.ldsSitesSliced
+      totConf := totConf + k.ldsSitesConf
+      totHot := totHot + k.ldsSitesHotConf
+      totErr := totErr + k.errors.size
+      let shownConf := if hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
+      let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
+      IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} masked={k.maskedSites}"
+      for e in k.errors do
+        IO.println s!"  ERROR: {e}"
+    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
+  let anyErr := kernels.any (fun k => !k.errors.isEmpty)
+  return (if anyErr then 1 else 0)
+
+private def cmdAuditPtx (args : List String) : IO UInt32 := do
+  let mut filePath : Option String := none
+  let mut arch : String := "sm_100a"
+  let mut maxSites : Nat := 64
+  let mut jsonMode := false
+  let mut hotOnly := false
+  let mut rest := args
+  while !rest.isEmpty do
+    match rest with
+    | "--arch" :: v :: tl => arch := v; rest := tl
+    | "--max-sites" :: v :: tl =>
+        match v.toNat? with
+        | some n => maxSites := n; rest := tl
+        | none => IO.eprintln s!"ERROR: invalid --max-sites '{v}'"; return 2
+    | "--json" :: tl => jsonMode := true; rest := tl
+    | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | tok :: tl =>
+        if tok.startsWith "-" then
+          IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
+        else
+          filePath := some tok; rest := tl
+    | [] => break
+  let text ←
+    match filePath with
+    | some "-" | none => (← IO.getStdin).readToEnd
+    | some p => IO.FS.readFile p
+  let kernels := auditPtxText text arch maxSites
+  if jsonMode then
+    IO.println (auditPtxResultsToJson kernels)
+  else
+    let mut totSites := 0
+    let mut totConf := 0
+    let mut totHot := 0
+    let mut totErr := 0
+    for k in kernels do
+      totSites := totSites + k.smemSitesSliced
+      totConf := totConf + k.smemSitesConf
+      totHot := totHot + k.smemSitesHotConf
+      totErr := totErr + k.errors.size
+      let shownConf := if hotOnly then k.smemSitesHotConf else k.smemSitesConf
+      let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
+      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} masked={k.maskedSites}"
+      for e in k.errors do
+        IO.println s!"  ERROR: {e}"
+    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
+  let anyErr := kernels.any (fun k => !k.errors.isEmpty)
+  return (if anyErr then 1 else 0)
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "parse" :: rest                 => cmdParse rest
@@ -827,6 +931,8 @@ def main (args : List String) : IO UInt32 := do
   | "check-ptx-expr" :: rest        => cmdCheckPtxExpr rest
   | "check-ptx-expr-batch" :: _     => cmdCheckPtxExprBatch
   | "check-sf" :: rest              => cmdCheckSf rest
+  | "audit-amdgpu" :: rest          => cmdAuditAmdGpu rest
+  | "audit-ptx" :: rest             => cmdAuditPtx rest
   | ["--help"] | ["-h"] | [] => printUsage; return 0
   | cmd :: _ =>
       IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"
