@@ -208,7 +208,7 @@ def _to_sarif(records: List[Dict[str, Any]]) -> Dict[str, Any]:
                 "tool": {
                     "driver": {
                         "name": "TileCert",
-                        "version": "0.1.0",
+                        "version": "0.2.0",
                         "informationUri": "https://github.com/djsaunde/tilecert",
                         "rules": [
                             {
@@ -869,7 +869,7 @@ def main(argv: list[str] | None = None) -> int:
     lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu"}
 
     if not argv or argv[0] in ("-h", "--help"):
-        print("TileCert v0.1.0 — Lean 4 GPU Layout & NVPTX Verifier")
+        print("TileCert v0.2.0 — Lean 4 GPU Layout & NVPTX Verifier")
         print("\nCommands:")
         print("  tilecert check     <target|flags>  Verify PTX/binaries, CUDA/headers, layouts, TMA, SF, or 2D swizzles")
         print("  tilecert optimize  <target|flags>  Synthesize & prove bank-conflict-free swizzle/padding rewrites")
