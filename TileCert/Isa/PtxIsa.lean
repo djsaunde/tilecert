@@ -23,6 +23,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import TileCert.Hardware.BankModel
 import TileCert.Hardware.TmemModel
+import TileCert.Isa.Common
 
 namespace TileCert.Isa
 
@@ -676,28 +677,6 @@ private def parseSmemDecl? (ln : String) : Option PtxSmemDecl := Id.run do
       | some c => return some { name := n, elemBytes := eb, count := c, totalBytes := eb * c, alignBytes := alignB, isExtern := false }
       | none => return none
   | _ => return none
-
-private def extractQuotedStrings (s : String) : List String := Id.run do
-  let cs := s.toList.toArray
-  let mut out : Array String := #[]
-  let mut i := 0
-  while i < cs.size do
-    if cs[i]! == '"' then
-      i := i + 1
-      let mut buf : Array Char := #[]
-      while i < cs.size && cs[i]! != '"' do
-        if cs[i]! == '\\' && i + 1 < cs.size then
-          buf := buf.push cs[i + 1]!
-          i := i + 2
-        else
-          buf := buf.push cs[i]!
-          i := i + 1
-      if i < cs.size && cs[i]! == '"' then
-        i := i + 1
-      out := out.push (String.ofList buf.toList)
-    else
-      i := i + 1
-  return out.toList
 
 private def parsePtxFileDirective? (ln : String) : Option (Nat × String) :=
   let s := trimS ln
@@ -3238,17 +3217,7 @@ def auditPtxText (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat
 
 /-! ### 7. JSON Serializer for Native CLI Output -/
 
-private def ptxJsonEscape (s : String) : String :=
-  String.ofList <| s.toList.flatMap fun c =>
-    match c with
-    | '"'  => ['\\', '"']
-    | '\\' => ['\\', '\\']
-    | '\n' => ['\\', 'n']
-    | '\r' => ['\\', 'r']
-    | '\t' => ['\\', 't']
-    | _    => [c]
-
-private def ptxJsonStr (s : String) : String := "\"" ++ ptxJsonEscape s ++ "\""
+private abbrev ptxJsonStr := jsonStr
 
 private def accessKindStr : AccessKind → String
   | .load   => "load"
@@ -3330,40 +3299,6 @@ def auditPtxResultsToJson (ks : Array PtxKernelResult) : String :=
     String.intercalate "," (ks.toList.map ptxKernelResultToJson) ++ "]}"
 
 /-! ### 8. Proof-Carrying Standalone Lean 4 Certificate Emitter (`--emit-cert`) -/
-
-private def sanitizeIdent (s : String) : String :=
-  let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
-  let base := String.ofList (cs.take 48)
-  if base.isEmpty then "kernel" else base
-
-private def sanitizeAssumeId (s : String) : String :=
-  let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
-  let trimmed := cs.dropWhile (fun c => c == '_')
-  let base := String.ofList (trimmed.take 40)
-  if base.isEmpty then "arg" else base
-
-private def freshAssumeId (used : Std.HashSet String) (rawName : String) : (String × Std.HashSet String) := Id.run do
-  let base := sanitizeAssumeId rawName
-  if !used.contains base then
-    return (base, used.insert base)
-  let mut idx := 2
-  while used.contains s!"{base}_{idx}" do
-    idx := idx + 1
-  let nm := s!"{base}_{idx}"
-  return (nm, used.insert nm)
-
-private def fmtUserAssumeBinders (constAssumes alignedAssumes : List (String × Nat)) : String := Id.run do
-  let mut used : Std.HashSet String := {}
-  let mut out := ""
-  for (nm, v) in constAssumes do
-    let (id, used') := freshAssumeId used nm
-    used := used'
-    out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} = {v})"
-  for (nm, al) in alignedAssumes do
-    let (id, used') := freshAssumeId used nm
-    used := used'
-    out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} % {al} = 0)"
-  return out
 
 private def accessWidthLeanCtor : AccessWidth → String
   | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32" | .b64 => ".b64"

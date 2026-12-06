@@ -1,0 +1,71 @@
+import Std.Data.HashSet
+
+/-!
+  Shared string, JSON, DWARF-quote, and certificate-identifier helpers across
+  `PtxIsa`, `AmdIsa`, `Ttgir`, and `TileCertCLI`.
+-/
+
+namespace TileCert.Isa
+
+@[inline] def trimStr (s : String) : String := s.trimAscii.toString
+
+def jsonEscape (s : String) : String :=
+  s.foldl (fun acc c =>
+    match c with
+    | '"'  => acc ++ "\\\""
+    | '\\' => acc ++ "\\\\"
+    | '\n' => acc ++ "\\n"
+    | '\r' => acc ++ "\\r"
+    | '\t' => acc ++ "\\t"
+    | _    => acc.push c) ""
+
+@[inline] def jsonStr (s : String) : String := "\"" ++ jsonEscape s ++ "\""
+
+def extractQuotedStrings (s : String) : List String := Id.run do
+  let cs := s.toList.toArray
+  let mut out : Array String := #[]
+  let mut i := 0
+  while i < cs.size do
+    if cs[i]! == '"' then
+      i := i + 1
+      let mut buf : Array Char := #[]
+      while i < cs.size && cs[i]! != '"' do
+        if cs[i]! == '\\' && i + 1 < cs.size then
+          buf := buf.push cs[i + 1]!
+          i := i + 2
+        else
+          buf := buf.push cs[i]!
+          i := i + 1
+      if i < cs.size && cs[i]! == '"' then
+        i := i + 1
+      out := out.push (String.ofList buf.toList)
+    else
+      i := i + 1
+  return out.toList
+
+def sanitizeIdent (s : String) (fallback : String := "kernel") (maxLen : Nat := 48) : String :=
+  let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
+  let base := String.ofList (cs.take maxLen)
+  if base.isEmpty then fallback else base
+
+def freshAssumeId (u : Std.HashSet String) (raw : String) : String × Std.HashSet String := Id.run do
+  let cs := (raw.toList.map fun c => if c.isAlphanum || c == '_' then c else '_').dropWhile (· == '_')
+  let base := let b := String.ofList (cs.take 40); if b.isEmpty then "arg" else b
+  if !u.contains base then return (base, u.insert base)
+  let mut k := 2
+  while u.contains s!"{base}_{k}" do k := k + 1
+  let nm := s!"{base}_{k}"
+  return (nm, u.insert nm)
+
+def fmtUserAssumeBinders (constAssumes alignedAssumes : List (String × Nat)) : String := Id.run do
+  let mut used : Std.HashSet String := {}
+  let mut out := ""
+  for (nm, v) in constAssumes do
+    let (id, u') := freshAssumeId used nm; used := u'
+    out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} = {v})"
+  for (nm, al) in alignedAssumes do
+    let (id, u') := freshAssumeId used nm; used := u'
+    out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} % {al} = 0)"
+  return out
+
+end TileCert.Isa

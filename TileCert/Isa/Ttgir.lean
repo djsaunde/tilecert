@@ -26,6 +26,7 @@ import TileCert.Hardware.BankModel
 import TileCert.Hardware.AmdLdsModel
 import TileCert.Hardware.LinearLayout
 import TileCert.Hardware.TmemModel
+import TileCert.Isa.Common
 
 namespace TileCert.Isa.Ttgir
 
@@ -430,8 +431,6 @@ theorem ttgir_tmem_bounds_verified :
   decide
 
 /-! ### 3. Native Lean 4 `.ttgir` MLIR Text Parser -/
-
-private def trimStr (s : String) : String := s.trimAscii.toString
 
 private def hasSubStr (s sub : String) : Bool :=
   (s.splitOn sub).length > 1
@@ -910,17 +909,7 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
 
 /-! ### 4. JSON Serializer & Standalone Lean 4 Certificate Emitter -/
 
-private def ttgJsonEscape (s : String) : String :=
-  String.ofList <| s.toList.flatMap fun c =>
-    match c with
-    | '"'  => ['\\', '"']
-    | '\\' => ['\\', '\\']
-    | '\n' => ['\\', 'n']
-    | '\r' => ['\\', 'r']
-    | '\t' => ['\\', 't']
-    | _    => [c]
-
-private def ttgJsonStr (s : String) : String := "\"" ++ ttgJsonEscape s ++ "\""
+private abbrev ttgJsonStr := TileCert.Isa.jsonStr
 
 private def natListJson (xs : List Nat) : String :=
   "[" ++ String.intercalate "," (xs.map toString) ++ "]"

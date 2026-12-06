@@ -22,6 +22,7 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
 import TileCert.Hardware.AmdLdsModel
+import TileCert.Isa.Common
 
 namespace TileCert.Isa
 
@@ -699,8 +700,6 @@ theorem checkAllSlicedSitesBcf_eq_true_iff (arch : AmdGpuArch) (st : AmdWaveStat
       | _ => simp
 
 /-! ### 4. Native Compiled AMDGPU Assembly / Disassembly Parser & Fast Auditor -/
-
-private def trimStr (s : String) : String := s.trimAscii.toString
 
 private def stripCommentsAndObjdump (line : String) : String :=
   let s := match line.splitOn "//" with | h :: _ => h | [] => line
@@ -1430,19 +1429,6 @@ private def parseDwarfLoc? (raw : String) : Option (Nat × Nat) :=
     | some fid, some lnum => some (fid, lnum)
     | _, _ => none
   else none
-
-private def extractQuotedStrings (s : String) : List String :=
-  let rec go (cs : List Char) (inQ : Bool) (cur : List Char) (acc : List String) : List String :=
-    match cs with
-    | [] => acc.reverse
-    | '\\' :: c :: rest =>
-        if inQ then go rest true (c :: cur) acc else go rest false cur acc
-    | '"' :: rest =>
-        if inQ then go rest false [] (String.ofList cur.reverse :: acc)
-        else go rest true [] acc
-    | c :: rest =>
-        if inQ then go rest true (c :: cur) acc else go rest false cur acc
-  go s.toList false [] []
 
 private def parseDwarfFileTable (lines : Array String) : Std.HashMap Nat String := Id.run do
   let mut tbl : Std.HashMap Nat String := {}
@@ -3130,18 +3116,6 @@ def auditAmdAsmText (text : String) (archOpt : Option AmdGpuArch := none)
 
 /-! ### 6. JSON Serializer for Native CLI Output -/
 
-private def jsonEscape (s : String) : String :=
-  String.ofList <| s.toList.flatMap fun c =>
-    match c with
-    | '"'  => ['\\', '"']
-    | '\\' => ['\\', '\\']
-    | '\n' => ['\\', 'n']
-    | '\r' => ['\\', 'r']
-    | '\t' => ['\\', 't']
-    | _    => [c]
-
-private def jsonStr (s : String) : String := "\"" ++ jsonEscape s ++ "\""
-
 private def jsonOptStr : Option String → String
   | some s => jsonStr s
   | none   => "null"
@@ -3249,10 +3223,7 @@ def auditAmdResultsToJson (ks : Array AmdKernelResult) : String :=
 
 /-! ### 7. Proof-Carrying Standalone Lean 4 Certificate Emitter (`--emit-cert`) -/
 
-private def sanitizeAmdIdent (s : String) : String :=
-  let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
-  let base := String.ofList (cs.take 48)
-  if base.isEmpty then "kernel" else base
+private abbrev sanitizeAmdIdent (s : String) : String := sanitizeIdent s
 
 private def amdArchLeanCtor : AmdGpuArch → String
   | .cdna3 => ".cdna3" | .cdna4 => ".cdna4"
@@ -3264,16 +3235,7 @@ private def amdWidthLeanCtor : AmdLdsWidth → String
   | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32"
   | .b64 => ".b64" | .b96 => ".b96" | .b128 => ".b128"
 
-/-- Format user `--assume` preconditions as explicit Lean 4 theorem binders
-    (using `_h_assume_*` for non-load-bearing hypotheses to avoid unused-variable warnings). -/
-def fmtAmdUserAssumeBinders (constAssumes alignedAssumes : List (String × Nat)) : String :=
-  let cParts := constAssumes.map fun (nm, v) =>
-    let id := sanitizeAmdIdent nm
-    s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} = {v})"
-  let aParts := alignedAssumes.map fun (nm, al) =>
-    let id := sanitizeAmdIdent nm
-    s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} % {al} = 0)"
-  String.intercalate "" (cParts ++ aParts)
+abbrev fmtAmdUserAssumeBinders := fmtUserAssumeBinders
 
 private def extractFirstCycleAligned (reqCycle : Nat) :
     List (String × Nat) → Option ((String × Nat) × List (String × Nat))

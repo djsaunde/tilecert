@@ -405,12 +405,6 @@ private def cmdCheck (args : List String) : IO UInt32 := do
               | _, _ => pure ()
               return (if res.passed then 0 else 1)
 
-private def sarifEsc (s : String) : String :=
-  let s1 := s.replace "\\" "\\\\"
-  let s2 := s1.replace "\"" "\\\""
-  let s3 := s2.replace "\n" "\\n"
-  s3.replace "\r" ""
-
 private structure SarifFinding where
   ruleId  : String
   level   : String  -- "error" | "warning" | "note"
@@ -420,10 +414,10 @@ private structure SarifFinding where
 
 private def emitSarifJson (findings : List SarifFinding) : String :=
   let resultsJson := findings.map fun f =>
-    "{\"ruleId\":\"" ++ sarifEsc f.ruleId ++
-    "\",\"level\":\"" ++ sarifEsc f.level ++
-    "\",\"message\":{\"text\":\"" ++ sarifEsc f.message ++
-    "\"},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":\"" ++ sarifEsc f.uri ++
+    "{\"ruleId\":\"" ++ jsonEscape f.ruleId ++
+    "\",\"level\":\"" ++ jsonEscape f.level ++
+    "\",\"message\":{\"text\":\"" ++ jsonEscape f.message ++
+    "\"},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":\"" ++ jsonEscape f.uri ++
     "\"},\"region\":{\"startLine\":" ++ toString (max 1 f.line) ++ "}}}]}"
   "{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"TileCert\",\"version\":\"0.1.0\",\"informationUri\":\"https://github.com/djsaunde/tilecert\",\"rules\":[" ++
   "{\"id\":\"tilecert/bank-conflict\",\"shortDescription\":{\"text\":\"Shared-memory / LDS bank conflict\"}}," ++
@@ -446,18 +440,18 @@ private def formatGf2XorExpr (g : AmdGf2Xor) : String :=
   let shifted := if g.outShift == 0 then core else s!"({core} << {g.outShift})"
   s!"off ^ ((({shifted}) & {g.colMask}) << {g.vecShift})  /* row = off >> {g.rowShift} */"
 
-private def detectAmdAffineStride? (addrs : Fin 64 → Nat) : Option (Nat × Nat) := Id.run do
-  let a0 := addrs ⟨0, by decide⟩
-  let a1 := addrs ⟨1, by decide⟩
+private def detectAffineStride? {n : Nat} (hn : 2 ≤ n := by decide) (addrs : Fin n → Nat) : Option (Nat × Nat) := Id.run do
+  let a0 := addrs ⟨0, by omega⟩
+  let a1 := addrs ⟨1, by omega⟩
   if a1 ≤ a0 then return none
   let stride := a1 - a0
-  for i in [2:64] do
-    if h : i < 64 then
+  for i in [2:n] do
+    if h : i < n then
       if addrs ⟨i, h⟩ != a0 + i * stride then return none
   return some (a0, stride)
 
 private def suggestAmdPadStride? (arch : AmdGpuArch) (w : AmdLdsWidth) (addrs : Fin 64 → Nat) : Option (Nat × Nat × Nat) := Id.run do
-  if let some (a0, stride) := detectAmdAffineStride? addrs then
+  if let some (a0, stride) := detectAffineStride? (by decide) addrs then
     for pad in [4, 8, 16] do
       let newAddr : Fin 64 → Nat := fun l => a0 + l.val * (stride + pad)
       if checkAmdLdsConflictFree arch w newAddr then
@@ -486,16 +480,6 @@ private inductive SuggestedPtxFix where
   | swizzle (sw : Swizzle) (origMaxWay newMaxWay origExcess newExcess : Nat)
   | padRowStride (base stride pad origMaxWay : Nat)
 
-private def detectAffineStride? (addrs : Fin 32 → Nat) : Option (Nat × Nat) := Id.run do
-  let a0 := addrs ⟨0, by decide⟩
-  let a1 := addrs ⟨1, by decide⟩
-  if a1 ≤ a0 then return none
-  let stride := a1 - a0
-  for i in [2:32] do
-    if h : i < 32 then
-      if addrs ⟨i, h⟩ != a0 + i * stride then return none
-  return some (a0, stride)
-
 private def suggestPtxFix? (archStr : String) (w : AccessWidth) (sampleAddrs : Array Nat) : Option SuggestedPtxFix := Id.run do
   if sampleAddrs.size < 32 then return none
   let addrs : Fin 32 → Nat := fun l => sampleAddrs[l.val]?.getD 0
@@ -508,7 +492,7 @@ private def suggestPtxFix? (archStr : String) (w : AccessWidth) (sampleAddrs : A
     match rep.strategy with
     | .swizzle sw _ => return some (.swizzle sw rep.origMaxWay rep.newMaxWay rep.origExcess rep.newExcess)
     | _ => pure ()
-  if let some (a0, stride) := detectAffineStride? addrs then
+  if let some (a0, stride) := detectAffineStride? (by decide) addrs then
     let origMw := warpMaxWay w addrs
     for pad in [4, 8, 16] do
       let newAddr : Fin 32 → Nat := fun l => a0 + l.val * (stride + pad)
@@ -525,19 +509,9 @@ private def formatSuggestedPtxFix : SuggestedPtxFix → String
 private def suggestPtxFixStr (archStr : String) (w : AccessWidth) (sampleAddrs : Array Nat) : Option String :=
   (suggestPtxFix? archStr w sampleAddrs).map formatSuggestedPtxFix
 
-private def jsonEscapeCli (s : String) : String :=
-  s.foldl (fun acc c =>
-    match c with
-    | '"'  => acc ++ "\\\""
-    | '\\' => acc ++ "\\\\"
-    | '\n' => acc ++ "\\n"
-    | '\r' => acc ++ "\\r"
-    | '\t' => acc ++ "\\t"
-    | _    => acc.push c) ""
-
 private def injectJsonFixes (baseJson : String) (fixes : List (String × Nat × String × String)) : String :=
   let fixObjs := fixes.map fun (kn, pc, op, fx) =>
-    s!"\{\"kernel\":\"{jsonEscapeCli kn}\",\"pc\":{pc},\"opcode\":\"{jsonEscapeCli op}\",\"fix\":\"{jsonEscapeCli fx}\"}"
+    s!"\{\"kernel\":\"{jsonEscape kn}\",\"pc\":{pc},\"opcode\":\"{jsonEscape op}\",\"fix\":\"{jsonEscape fx}\"}"
   let arr := "[" ++ String.intercalate "," fixObjs ++ "]"
   if baseJson.endsWith "}" then
     (baseJson.dropEnd 1).toString ++ s!",\"suggested_fixes\":{arr}}"
@@ -1153,48 +1127,6 @@ private def cmdOptimize (args : List String) : IO UInt32 := do
           IO.eprintln "ERROR: optimize requires --layout, --ptx-expr, or --rows R --cols C"
           return 2
 
-private def cmdCheckPtxExprBatch : IO UInt32 := do
-  let stdin ← IO.getStdin
-  let content ← stdin.readToEnd
-  for rawLine in content.splitOn "\n" do
-    let line := rawLine.trimAscii.toString
-    if line.isEmpty then continue
-    let evalBatchRow (wStr ivStr exprStr kindStr maskStr : String) : IO Unit := do
-      let kindOpt : Option AccessKind :=
-        match kindStr with | "load" => some .load | "store" => some .store | _ => none
-      match parseWidthOpt wStr, ivStr.toNat?, parsePtxSexpr exprStr, kindOpt, maskStr.toNat? with
-      | some w, some ivBound, .ok e, some kind, some mask =>
-          let bound := max 1 ivBound
-          let mut worstWay : Nat := 1
-          for k in [0:bound] do
-            let addr : Fin 32 → Nat := fun l =>
-              e.eval (fun v => if v == "l" || v == "tid" then l.val else if v == "k" then k else 0)
-            let (_, mw, _) := fastMaskedBankStats kind w mask addr
-            if mw > worstWay then worstWay := mw
-          IO.println s!"{if worstWay == 1 then "PASS" else "FAIL"}\t{worstWay}"
-      | _, _, _, _, _ =>
-          IO.println "ERROR\t0"
-    match line.splitOn "\t" with
-    | [wStr, ivStr, exprStr] =>
-        evalBatchRow wStr ivStr exprStr "load" (toString fullWarpMask32)
-    | [wStr, ivStr, exprStr, kindStr, maskStr] =>
-        evalBatchRow wStr ivStr exprStr kindStr maskStr
-    | _ =>
-        IO.println "ERROR\t0"
-  return 0
-
-private def parseJsonStringAfter (chunk key : String) : Option String :=
-  let tryPat (pat : String) : Option String :=
-    match chunk.splitOn pat with
-    | _ :: rest :: _ =>
-        match rest.splitOn "\"" with
-        | v :: _ => some v
-        | _ => none
-    | _ => none
-  match tryPat ("\"" ++ key ++ "\": \"") with
-  | some v => some v
-  | none => tryPat ("\"" ++ key ++ "\":\"")
-
 private def parseJsonNatAfter (chunk key : String) : Option Nat :=
   let tryPat (pat : String) : Option Nat :=
     match chunk.splitOn pat with
@@ -1327,58 +1259,92 @@ private def parseAssumeFlag? (spec : String) : Option CliAssume :=
           | _ => none
   | _ => none
 
-private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
-  let mut filePath : Option String := none
-  let mut archOpt : Option AmdGpuArch := none
-  let mut jsonMode := false
-  let mut sarifMode := false
-  let mut hotOnly := false
-  let mut strictMode := false
-  let mut suggestFix := false
-  let mut certOut : Option String := none
-  let mut maxCertSites : Nat := 32
-  let mut baselinePath : Option String := none
-  let mut constArgs : List (String × Nat) := []
-  let mut alignedArgs : List (String × Nat) := []
+private structure AuditOpts where
+  filePath     : Option String := none
+  archRaw      : Option String := none
+  maxSites     : Nat := 64
+  jsonMode     : Bool := false
+  sarifMode    : Bool := false
+  hotOnly      : Bool := false
+  strictMode   : Bool := false
+  suggestFix   : Bool := false
+  certOut      : Option String := none
+  maxCertSites : Nat := 32
+  baselinePath : Option String := none
+  constArgs    : List (String × Nat) := []
+  alignedArgs  : List (String × Nat) := []
+
+private def parseAuditOpts (args : List String) (allowPtxFlags : Bool) : Except String AuditOpts := Id.run do
+  let mut o : AuditOpts := {}
   let mut rest := args
   while !rest.isEmpty do
     match rest with
-    | "--arch" :: v :: tl =>
-        match parseAmdArchFlag? v with
-        | some a => archOpt := some a; rest := tl
-        | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
+    | "--arch" :: v :: tl => o := { o with archRaw := some v }; rest := tl
     | "--assume" :: v :: tl =>
         match parseAssumeFlag? v with
-        | some (.constVal nm val) => constArgs := constArgs ++ [(nm, val)]; rest := tl
-        | some (.aligned nm modB) => alignedArgs := alignedArgs ++ [(nm, modB)]; rest := tl
-        | none => IO.eprintln s!"ERROR: invalid --assume '{v}' (expected name=val or name%mod=0)"; return 2
-    | "--json" :: tl => jsonMode := true; rest := tl
-    | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
-    | "--format" :: "json" :: tl => jsonMode := true; rest := tl
-    | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
-    | "--hot-only" :: tl => hotOnly := true; rest := tl
-    | "--strict" :: tl => strictMode := true; rest := tl
-    | "--suggest-fix" :: tl => suggestFix := true; rest := tl
-    | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
-    | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
+        | some (.constVal nm val) => o := { o with constArgs := o.constArgs ++ [(nm, val)] }; rest := tl
+        | some (.aligned nm modB) => o := { o with alignedArgs := o.alignedArgs ++ [(nm, modB)] }; rest := tl
+        | none => return .error s!"invalid --assume '{v}' (expected name=val or name%mod=0)"
+    | "--json" :: tl => o := { o with jsonMode := true }; rest := tl
+    | "--format" :: "sarif" :: tl => o := { o with sarifMode := true }; rest := tl
+    | "--format" :: "json" :: tl => o := { o with jsonMode := true }; rest := tl
+    | "--format" :: v :: _ => return .error s!"unknown --format '{v}' (expected json|sarif)"
+    | "--hot-only" :: tl => o := { o with hotOnly := true }; rest := tl
+    | "--strict" :: tl => o := { o with strictMode := true }; rest := tl
+    | "--suggest-fix" :: tl => o := { o with suggestFix := true }; rest := tl
+    | "--emit-cert" :: v :: tl => o := { o with certOut := some v }; rest := tl
+    | "--baseline" :: v :: tl => o := { o with baselinePath := some v }; rest := tl
     | "--max-cert-sites" :: v :: tl =>
         match v.toNat? with
-        | some n => maxCertSites := n; rest := tl
-        | none => IO.eprintln s!"ERROR: invalid --max-cert-sites '{v}'"; return 2
+        | some n => o := { o with maxCertSites := n }; rest := tl
+        | none => return .error s!"invalid --max-cert-sites '{v}'"
+    | "--max-sites" :: v :: tl =>
+        if !allowPtxFlags then return .error "unknown flag '--max-sites'"
+        match v.toNat? with
+        | some n => o := { o with maxSites := n }; rest := tl
+        | none => return .error s!"invalid --max-sites '{v}'"
+    | "--align-arg" :: v :: tl =>
+        if !allowPtxFlags then return .error "unknown flag '--align-arg'"
+        match v.splitOn ":" with
+        | [nm, alStr] =>
+            match alStr.toNat? with
+            | some n => o := { o with alignedArgs := o.alignedArgs ++ [(nm, n)] }; rest := tl
+            | none => return .error s!"invalid --align-arg '{v}' (expected name:bytes)"
+        | _ => return .error s!"invalid --align-arg '{v}' (expected name:bytes)"
     | tok :: tl =>
-        if tok != "-" && tok.startsWith "-" then
-          IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
-        else
-          filePath := some tok; rest := tl
+        if tok != "-" && tok.startsWith "-" then return .error s!"unknown flag '{tok}'"
+        else o := { o with filePath := some tok }; rest := tl
     | [] => break
-  let defaultUri := filePath.getD "<stdin>"
-  let text ←
-    match filePath with
-    | some "-" | none => (← IO.getStdin).readToEnd
-    | some p => IO.FS.readFile p
-  let rawKernels := auditAmdAsmText text archOpt constArgs alignedArgs
+  return .ok o
+
+private def readAuditInput (filePath : Option String) : IO (String × String) :=
+  match filePath with
+  | some "-" | none => do return ("<stdin>", ← (← IO.getStdin).readToEnd)
+  | some p => do return (p, ← IO.FS.readFile p)
+
+private def finishAuditExit (o : AuditOpts) (curKeys : List String) (anyErr : Bool) : IO UInt32 := do
+  if let some bp := o.baselinePath then
+    let baseKeys := extractBaselineKeysFromJson (← IO.FS.readFile bp)
+    let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
+    if !o.jsonMode && !o.sarifMode then
+      IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
+    return (if newKeys.isEmpty then 0 else 1)
+  return (if anyErr then 1 else 0)
+
+private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
+  let o ← match parseAuditOpts args false with
+    | .ok o => pure o
+    | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  let archOpt ← match o.archRaw with
+    | none => pure none
+    | some v =>
+        match parseAmdArchFlag? v with
+        | some a => pure (some a)
+        | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
+  let (defaultUri, text) ← readAuditInput o.filePath
+  let rawKernels := auditAmdAsmText text archOpt o.constArgs o.alignedArgs
   let kernels :=
-    if !strictMode then rawKernels
+    if !o.strictMode then rawKernels
     else rawKernels.map fun k =>
       let errs1 :=
         if k.ldsSitesTotal > k.ldsSitesSliced then
@@ -1390,11 +1356,11 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
           errs1.push s!"strict mode: {k.unmodeledLdsOps} unmodeled ds_*/flat_* op(s) could touch LDS"
         else errs1
       { k with errors := errs2 }
-  if let some cp := certOut then
-    let baseCert := emitAmdLeanCert kernels maxCertSites
-    let finalCert := if suggestFix then appendAmdSuggestedFixCerts baseCert kernels hotOnly else baseCert
+  if let some cp := o.certOut then
+    let baseCert := emitAmdLeanCert kernels o.maxCertSites
+    let finalCert := if o.suggestFix then appendAmdSuggestedFixCerts baseCert kernels o.hotOnly else baseCert
     IO.FS.writeFile cp finalCert
-  if sarifMode then
+  if o.sarifMode then
     let mut findings : List SarifFinding := []
     for k in kernels do
       for s in k.sites do
@@ -1408,9 +1374,9 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
           findings := findings ++ [{ ruleId := "tilecert/alignment-trap", level := "error", message := s!"{k.name}: {s.opcode} misaligned LDS access", uri := uri, line := ln }]
         if s.writeCollision then
           findings := findings ++ [{ ruleId := "tilecert/write-race", level := "error", message := s!"{k.name}: {s.opcode} concurrent LDS write collision", uri := uri, line := ln }]
-        if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+        if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
           let fixSuffix :=
-            if suggestFix then
+            if o.suggestFix then
               match suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes with
               | some f => s!" | suggested fix: {f}"
               | none => ""
@@ -1419,13 +1385,13 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       for e in k.errors do
         findings := findings ++ [{ ruleId := "tilecert/bounds-violation", level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
     IO.println (emitSarifJson findings)
-  else if jsonMode then
+  else if o.jsonMode then
     let baseJson := auditAmdResultsToJson kernels
-    if suggestFix then
+    if o.suggestFix then
       let mut fixes : List (String × Nat × String × String) := []
       for k in kernels do
         for s in k.sites do
-          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
             if let some f := suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes then
               fixes := fixes ++ [(k.name, s.pc, s.opcode, f)]
       IO.println (injectJsonFixes baseJson fixes)
@@ -1441,92 +1407,31 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       totConf := totConf + k.ldsSitesConf
       totHot := totHot + k.ldsSitesHotConf
       totErr := totErr + k.errors.size
-      let shownConf := if hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
+      let shownConf := if o.hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
       let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
       IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
-      if suggestFix then
+      if o.suggestFix then
         for s in k.sites do
-          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
             match suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes with
             | some f => IO.println s!"  FIX pc={s.pc} ({s.opcode}): {f}"
             | none => pure ()
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
-    if let some cp := certOut then
+    if let some cp := o.certOut then
       IO.println s!"EMITTED_CERT={cp}"
-  if let some bp := baselinePath then
-    let baseTxt ← IO.FS.readFile bp
-    let baseKeys := extractBaselineKeysFromJson baseTxt
-    let curKeys := amdCurrentFindingKeys kernels
-    let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
-    if !jsonMode && !sarifMode then
-      IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
-    return (if newKeys.isEmpty then 0 else 1)
-  let anyErr := kernels.any (fun k => !k.errors.isEmpty)
-  return (if anyErr then 1 else 0)
+  finishAuditExit o (amdCurrentFindingKeys kernels) (kernels.any (fun k => !k.errors.isEmpty))
 
 private def cmdAuditPtx (args : List String) : IO UInt32 := do
-  let mut filePath : Option String := none
-  let mut arch : String := "sm_100a"
-  let mut maxSites : Nat := 64
-  let mut jsonMode := false
-  let mut sarifMode := false
-  let mut hotOnly := false
-  let mut strictMode := false
-  let mut suggestFix := false
-  let mut certOut : Option String := none
-  let mut maxCertSites : Nat := 32
-  let mut baselinePath : Option String := none
-  let mut alignedArgs : List (String × Nat) := []
-  let mut constArgs : List (String × Nat) := []
-  let mut rest := args
-  while !rest.isEmpty do
-    match rest with
-    | "--arch" :: v :: tl => arch := v; rest := tl
-    | "--assume" :: v :: tl =>
-        match parseAssumeFlag? v with
-        | some (.constVal nm val) => constArgs := constArgs ++ [(nm, val)]; rest := tl
-        | some (.aligned nm modB) => alignedArgs := alignedArgs ++ [(nm, modB)]; rest := tl
-        | none => IO.eprintln s!"ERROR: invalid --assume '{v}' (expected name=val or name%mod=0)"; return 2
-    | "--max-sites" :: v :: tl =>
-        match v.toNat? with
-        | some n => maxSites := n; rest := tl
-        | none => IO.eprintln s!"ERROR: invalid --max-sites '{v}'"; return 2
-    | "--json" :: tl => jsonMode := true; rest := tl
-    | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
-    | "--format" :: "json" :: tl => jsonMode := true; rest := tl
-    | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
-    | "--hot-only" :: tl => hotOnly := true; rest := tl
-    | "--strict" :: tl => strictMode := true; rest := tl
-    | "--suggest-fix" :: tl => suggestFix := true; rest := tl
-    | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
-    | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
-    | "--align-arg" :: v :: tl =>
-        match v.splitOn ":" with
-        | [nm, alStr] =>
-            match alStr.toNat? with
-            | some n => alignedArgs := alignedArgs ++ [(nm, n)]; rest := tl
-            | none => IO.eprintln s!"ERROR: invalid --align-arg '{v}' (expected name:bytes)"; return 2
-        | _ => IO.eprintln s!"ERROR: invalid --align-arg '{v}' (expected name:bytes)"; return 2
-    | "--max-cert-sites" :: v :: tl =>
-        match v.toNat? with
-        | some n => maxCertSites := n; rest := tl
-        | none => IO.eprintln s!"ERROR: invalid --max-cert-sites '{v}'"; return 2
-    | tok :: tl =>
-        if tok != "-" && tok.startsWith "-" then
-          IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
-        else
-          filePath := some tok; rest := tl
-    | [] => break
-  let defaultUri := filePath.getD "<stdin>"
-  let text ←
-    match filePath with
-    | some "-" | none => (← IO.getStdin).readToEnd
-    | some p => IO.FS.readFile p
-  let rawKernels := auditPtxText text arch maxSites alignedArgs constArgs
+  let o ← match parseAuditOpts args true with
+    | .ok o => pure o
+    | .error e => IO.eprintln s!"ERROR: {e}"; return 2
+  let arch := o.archRaw.getD "sm_100a"
+  let (defaultUri, text) ← readAuditInput o.filePath
+  let rawKernels := auditPtxText text arch o.maxSites o.alignedArgs o.constArgs
   let kernels :=
-    if !strictMode then rawKernels
+    if !o.strictMode then rawKernels
     else rawKernels.map fun k =>
       let errs1 :=
         if k.smemSitesTotal > k.smemSitesSliced then
@@ -1538,11 +1443,11 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
           errs1.push s!"strict mode: {k.unresolvedGenericMemOps} unresolved generic ld/st/atom/red op(s) could alias SMEM"
         else errs1
       { k with errors := errs2 }
-  if let some cp := certOut then
-    let baseCert := emitPtxLeanCert kernels maxCertSites
-    let finalCert := if suggestFix then appendPtxSuggestedFixCerts baseCert kernels hotOnly else baseCert
+  if let some cp := o.certOut then
+    let baseCert := emitPtxLeanCert kernels o.maxCertSites
+    let finalCert := if o.suggestFix then appendPtxSuggestedFixCerts baseCert kernels o.hotOnly else baseCert
     IO.FS.writeFile cp finalCert
-  if sarifMode then
+  if o.sarifMode then
     let mut findings : List SarifFinding := []
     for k in kernels do
       for s in k.sites do
@@ -1556,9 +1461,9 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
           findings := findings ++ [{ ruleId := "tilecert/alignment-trap", level := "error", message := s!"{k.name}: {s.opcode} misaligned shared-memory access", uri := uri, line := ln }]
         if s.writeRace then
           findings := findings ++ [{ ruleId := "tilecert/write-race", level := "error", message := s!"{k.name}: {s.opcode} concurrent shared-memory write race", uri := uri, line := ln }]
-        if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+        if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
           let fixSuffix :=
-            if suggestFix then
+            if o.suggestFix then
               match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
               | some f => s!" | suggested fix: {f}"
               | none => ""
@@ -1568,13 +1473,13 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         let rid := if (e.splitOn "TMEM").length > 1 || (e.splitOn "tmem").length > 1 || (e.splitOn "cta_group").length > 1 then "tilecert/tmem-error" else "tilecert/bounds-violation"
         findings := findings ++ [{ ruleId := rid, level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
     IO.println (emitSarifJson findings)
-  else if jsonMode then
+  else if o.jsonMode then
     let baseJson := auditPtxResultsToJson kernels
-    if suggestFix then
+    if o.suggestFix then
       let mut fixes : List (String × Nat × String × String) := []
       for k in kernels do
         for s in k.sites do
-          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
             if let some f := suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs then
               fixes := fixes ++ [(k.name, s.pc, s.opcode, f)]
       IO.println (injectJsonFixes baseJson fixes)
@@ -1590,30 +1495,21 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       totConf := totConf + k.smemSitesConf
       totHot := totHot + k.smemSitesHotConf
       totErr := totErr + k.errors.size
-      let shownConf := if hotOnly then k.smemSitesHotConf else k.smemSitesConf
+      let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
       let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
       IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
-      if suggestFix then
+      if o.suggestFix then
         for s in k.sites do
-          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
             match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
             | some f => IO.println s!"  FIX pc={s.pc} ({s.opcode}): {f}"
             | none => pure ()
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
-    if let some cp := certOut then
+    if let some cp := o.certOut then
       IO.println s!"EMITTED_CERT={cp}"
-  if let some bp := baselinePath then
-    let baseTxt ← IO.FS.readFile bp
-    let baseKeys := extractBaselineKeysFromJson baseTxt
-    let curKeys := ptxCurrentFindingKeys kernels
-    let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
-    if !jsonMode && !sarifMode then
-      IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
-    return (if newKeys.isEmpty then 0 else 1)
-  let anyErr := kernels.any (fun k => !k.errors.isEmpty)
-  return (if anyErr then 1 else 0)
+  finishAuditExit o (ptxCurrentFindingKeys kernels) (kernels.any (fun k => !k.errors.isEmpty))
 
 private def cmdAuditTtgir (args : List String) : IO UInt32 := do
   let mut filePath : Option String := none
@@ -1718,7 +1614,6 @@ def main (args : List String) : IO UInt32 := do
   | "check-2d" :: rest              => cmdCheck2D rest
   | "check-tma" :: rest             => cmdCheckTma rest
   | "check-ptx-expr" :: rest        => cmdCheckPtxExpr rest
-  | "check-ptx-expr-batch" :: _     => cmdCheckPtxExprBatch
   | "check-sf" :: rest              => cmdCheckSf rest
   | "audit-amdgpu" :: rest          => cmdAuditAmdGpu rest
   | "audit-ptx" :: rest             => cmdAuditPtx rest

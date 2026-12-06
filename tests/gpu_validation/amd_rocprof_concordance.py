@@ -415,7 +415,7 @@ def build_model_specs() -> List[Dict[str, Any]]:
 
 def query_lean_predictions(arch_norm: str) -> Dict[str, Dict[str, Any]]:
     """Query compiled Lean 4 `tilecert-oracle` for exact hardware-model predictions,
-    falling back to the bit-identical `tilecert.amdgpu` model on GPU-only hosts without Lean."""
+    falling back to `scripts/oracle_amd_lds.py` on GPU-only hosts without Lean."""
     specs = build_model_specs()
     lds_specs = [sp for sp in specs if sp["kind"] in ("lds", "lds_dual")]
     preds: Dict[str, Dict[str, Any]] = {}
@@ -449,27 +449,9 @@ def query_lean_predictions(arch_norm: str) -> Dict[str, Dict[str, Any]]:
                 "pred_excess_wf": excess,
             }
     else:
-        sys.path.insert(0, REPO_ROOT)
-        from tilecert.amdgpu import check_amd_lds_bank_conflicts, check_amd_lds_dual_bank_conflicts
-
-        for sp in lds_specs:
-            if sp["kind"] == "lds_dual":
-                mw, ex, wit = check_amd_lds_dual_bank_conflicts(
-                    arch_norm, sp["width"], sp["addrs0"], sp["addrs1"], is_store=sp["is_store"], exec_mask=sp["mask"]
-                )
-            else:
-                mw, ex, wit = check_amd_lds_bank_conflicts(
-                    arch_norm, sp["width"], sp["addrs"], is_store=sp["is_store"], exec_mask=sp["mask"]
-                )
-            preds[sp["name"]] = {
-                "kind": "lds",
-                "width": sp["width"],
-                "is_store": sp["is_store"],
-                "active_lanes": bin(sp["mask"]).count("1"),
-                "lean_bcf": (mw == 1 and wit is None),
-                "pred_max_way": mw,
-                "pred_excess_wf": ex,
-            }
+        raise FileNotFoundError(
+            f"Compiled Lean oracle not found at {LEAN_ORACLE}. Run `LEAN_NUM_THREADS=2 lake build` first."
+        )
     for sp in specs:
         if sp["kind"] == "gmem":
             eb = sp["elem_bytes"]

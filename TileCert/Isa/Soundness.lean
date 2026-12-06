@@ -686,6 +686,83 @@ theorem maskedAmdDualLdsConflictFree_of_emptyMask64 (arch : AmdGpuArch) (kind : 
   rw [hz]
   exact maskedAmdDualLdsConflictFree_empty arch kind w addr0 addr1
 
+private theorem abs_exact_eq {n : Nat} {v : Fin n → UInt32} {d : Option (Fin n → UInt32)} {base : UInt32}
+    (h : (AbsLaneVal.exact v).Concretizes base d) : d = some v := by
+  cases d with
+  | none => exact False.elim h
+  | some dv => exact congrArg some (funext h)
+
+private theorem abs_shifted_eq {n : Nat} {v : Fin n → UInt32} {d : Option (Fin n → UInt32)} {base : UInt32}
+    (h : (AbsLaneVal.shifted v).Concretizes base d) : d = some (fun l => v l + base) := by
+  cases d with
+  | none => exact False.elim h
+  | some dv => exact congrArg some (funext h)
+
+private theorem abs_band_shifted_exact {n : Nat} (alignBits : Nat) (va vb : Fin n → UInt32) (base : UInt32)
+    (hbits : alignBits ≤ 32) (halign : base.toNat % 2 ^ alignBits = 0) :
+    (if allLtPow2 alignBits vb then AbsLaneVal.exact (fun l => va l &&& vb l) else .top).Concretizes base
+      (some (fun l => (va l + base) &&& vb l)) := by
+  by_cases hm : allLtPow2 alignBits vb = true
+  · simp only [hm, ite_true]
+    have hlt := (allLtPow2_eq_true_iff alignBits vb).mp hm
+    exact fun l => uint32_and_add_aligned (va l) (vb l) base alignBits hbits halign (hlt l)
+  · simp [hm, AbsLaneVal.Concretizes]
+
+private theorem abs_band_exact_shifted {n : Nat} (alignBits : Nat) (va vb : Fin n → UInt32) (base : UInt32)
+    (hbits : alignBits ≤ 32) (halign : base.toNat % 2 ^ alignBits = 0) :
+    (if allLtPow2 alignBits va then AbsLaneVal.exact (fun l => va l &&& vb l) else .top).Concretizes base
+      (some (fun l => va l &&& (vb l + base))) := by
+  have h := abs_band_shifted_exact alignBits vb va base hbits halign
+  by_cases hm : allLtPow2 alignBits va = true
+  · simp only [hm, ite_true] at h ⊢
+    intro l; dsimp only [AbsLaneVal.Concretizes] at h ⊢
+    rw [uint32_and_comm (va l), uint32_and_comm (va l) (vb l)]; exact h l
+  · simp [hm, AbsLaneVal.Concretizes]
+
+private theorem abs_bxor_shifted_exact {n : Nat} (alignBits : Nat) (va vb : Fin n → UInt32) (base : UInt32)
+    (hbits : alignBits ≤ 32) (halign : base.toNat % 2 ^ alignBits = 0) :
+    (if allLtPow2 alignBits va && allLtPow2 alignBits vb then AbsLaneVal.shifted (fun l => va l ^^^ vb l) else .top).Concretizes base
+      (some (fun l => (va l + base) ^^^ vb l)) := by
+  by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
+  · simp only [hm, ite_true]; rw [Bool.and_eq_true] at hm
+    exact fun l => uint32_xor_add_aligned (va l) (vb l) base alignBits hbits halign
+      ((allLtPow2_eq_true_iff alignBits va).mp hm.1 l) ((allLtPow2_eq_true_iff alignBits vb).mp hm.2 l)
+  · simp [hm, AbsLaneVal.Concretizes]
+
+private theorem abs_bxor_exact_shifted {n : Nat} (alignBits : Nat) (va vb : Fin n → UInt32) (base : UInt32)
+    (hbits : alignBits ≤ 32) (halign : base.toNat % 2 ^ alignBits = 0) :
+    (if allLtPow2 alignBits va && allLtPow2 alignBits vb then AbsLaneVal.shifted (fun l => va l ^^^ vb l) else .top).Concretizes base
+      (some (fun l => va l ^^^ (vb l + base))) := by
+  by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
+  · simp only [hm, ite_true]; rw [Bool.and_eq_true] at hm
+    intro l; dsimp only [AbsLaneVal.Concretizes]
+    rw [uint32_xor_comm (va l), uint32_xor_comm (va l) (vb l)]
+    exact uint32_xor_add_aligned (vb l) (va l) base alignBits hbits halign
+      ((allLtPow2_eq_true_iff alignBits vb).mp hm.2 l) ((allLtPow2_eq_true_iff alignBits va).mp hm.1 l)
+  · simp [hm, AbsLaneVal.Concretizes]
+
+private theorem abs_bor_shifted_exact {n : Nat} (alignBits : Nat) (va vb : Fin n → UInt32) (base : UInt32)
+    (hbits : alignBits ≤ 32) (halign : base.toNat % 2 ^ alignBits = 0) :
+    (if allLtPow2 alignBits va && allLtPow2 alignBits vb then AbsLaneVal.shifted (fun l => va l ||| vb l) else .top).Concretizes base
+      (some (fun l => (va l + base) ||| vb l)) := by
+  by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
+  · simp only [hm, ite_true]; rw [Bool.and_eq_true] at hm
+    exact fun l => uint32_or_add_aligned (va l) (vb l) base alignBits hbits halign
+      ((allLtPow2_eq_true_iff alignBits va).mp hm.1 l) ((allLtPow2_eq_true_iff alignBits vb).mp hm.2 l)
+  · simp [hm, AbsLaneVal.Concretizes]
+
+private theorem abs_bor_exact_shifted {n : Nat} (alignBits : Nat) (va vb : Fin n → UInt32) (base : UInt32)
+    (hbits : alignBits ≤ 32) (halign : base.toNat % 2 ^ alignBits = 0) :
+    (if allLtPow2 alignBits va && allLtPow2 alignBits vb then AbsLaneVal.shifted (fun l => va l ||| vb l) else .top).Concretizes base
+      (some (fun l => va l ||| (vb l + base))) := by
+  by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
+  · simp only [hm, ite_true]; rw [Bool.and_eq_true] at hm
+    intro l; dsimp only [AbsLaneVal.Concretizes]
+    rw [uint32_or_comm (va l), uint32_or_comm (va l) (vb l)]
+    exact uint32_or_add_aligned (vb l) (va l) base alignBits hbits halign
+      ((allLtPow2_eq_true_iff alignBits vb).mp hm.2 l) ((allLtPow2_eq_true_iff alignBits va).mp hm.1 l)
+  · simp [hm, AbsLaneVal.Concretizes]
+
 /-! ### 3. Abstract Interpreter & End-to-End Soundness for `PtxInstr` -/
 
 /-- Concretization for abstract PTX predicates (`none` over-approximates any predicate mask). -/
@@ -693,6 +770,12 @@ def AbsPredConcretizes : Option Nat → Option Nat → Prop
   | some m, some m' => m' = m
   | some _, none    => False
   | none,   _       => True
+
+private theorem abs_pred_some_eq {m : Nat} {dm : Option Nat}
+    (h : AbsPredConcretizes (some m) dm) : dm = some m := by
+  cases dm with
+  | none => exact False.elim h
+  | some m' => exact congrArg some h
 
 /-- Abstract transfer function for binary NVPTX ALU instructions over `AbsLaneVal 32`. -/
 def evalAbsPtxBinOp (alignBits : Nat) (op : PtxBinOp) (a b : AbsLaneVal 32) : AbsLaneVal 32 :=
@@ -735,120 +818,36 @@ theorem evalAbsPtxBinOp_sound (alignBits : Nat) (op : PtxBinOp)
   cases a with
   | top => cases b <;> simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
   | exact va =>
-      cases da with
-      | none => exact False.elim ha
-      | some d1 =>
-          cases b with
-          | top => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
-          | exact vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  intro l
-                  dsimp only [evalAbsPtxBinOp]
-                  rw [ha l, hb l]
-          | shifted vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  cases op with
-                  | add =>
-                      intro l
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      rw [ha l, hb l, uint32_add_assoc]
-                  | band =>
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      by_cases hm : allLtPow2 alignBits va = true
-                      · simp only [hm, ite_true]
-                        have hlt := (allLtPow2_eq_true_iff alignBits va).mp hm
-                        intro l; dsimp only
-                        rw [ha l, hb l, uint32_and_comm (va l), uint32_and_comm (va l) (vb l)]
-                        exact uint32_and_add_aligned (vb l) (va l) base alignBits hbits halign (hlt l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bxor =>
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l, uint32_xor_comm (va l), uint32_xor_comm (va l) (vb l)]
-                        exact uint32_xor_add_aligned (vb l) (va l) base alignBits hbits halign (hltb l) (hlta l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bor =>
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l, uint32_or_comm (va l), uint32_or_comm (va l) (vb l)]
-                        exact uint32_or_add_aligned (vb l) (va l) base alignBits hbits halign (hltb l) (hlta l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | _ => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
+      rcases abs_exact_eq ha with rfl
+      cases b with
+      | top => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
+      | exact vb => rcases abs_exact_eq hb with rfl; exact fun _ => rfl
+      | shifted vb =>
+          rcases abs_shifted_eq hb with rfl
+          cases op with
+          | add => exact fun l => (uint32_add_assoc (va l) (vb l) base).symm
+          | band => exact abs_band_exact_shifted alignBits va vb base hbits halign
+          | bxor => exact abs_bxor_exact_shifted alignBits va vb base hbits halign
+          | bor => exact abs_bor_exact_shifted alignBits va vb base hbits halign
+          | _ => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
   | shifted va =>
-      cases da with
-      | none => exact False.elim ha
-      | some d1 =>
-          cases b with
-          | top => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
-          | exact vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  cases op with
-                  | add =>
-                      intro l
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      rw [ha l, hb l, uint32_add_assoc, uint32_add_comm base (vb l), ← uint32_add_assoc]
-                  | sub =>
-                      intro l
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      rw [ha l, hb l, uint32_add_sub_comm]
-                  | band =>
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      by_cases hm : allLtPow2 alignBits vb = true
-                      · simp only [hm, ite_true]
-                        have hlt := (allLtPow2_eq_true_iff alignBits vb).mp hm
-                        intro l; dsimp only
-                        rw [ha l, hb l]
-                        exact uint32_and_add_aligned (va l) (vb l) base alignBits hbits halign (hlt l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bxor =>
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l]
-                        exact uint32_xor_add_aligned (va l) (vb l) base alignBits hbits halign (hlta l) (hltb l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bor =>
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l]
-                        exact uint32_or_add_aligned (va l) (vb l) base alignBits hbits halign (hlta l) (hltb l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | _ => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
-          | shifted vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  cases op with
-                  | sub =>
-                      intro l
-                      dsimp only [evalAbsPtxBinOp, evalPtxBinOp]
-                      rw [ha l, hb l, uint32_add_sub_add_right]
-                  | _ => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
+      rcases abs_shifted_eq ha with rfl
+      cases b with
+      | top => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
+      | exact vb =>
+          rcases abs_exact_eq hb with rfl
+          cases op with
+          | add => exact fun l => by dsimp only [evalAbsPtxBinOp, evalPtxBinOp]; rw [uint32_add_assoc, uint32_add_comm base (vb l), ← uint32_add_assoc]
+          | sub => exact fun l => uint32_add_sub_comm (va l) (vb l) base
+          | band => exact abs_band_shifted_exact alignBits va vb base hbits halign
+          | bxor => exact abs_bxor_shifted_exact alignBits va vb base hbits halign
+          | bor => exact abs_bor_shifted_exact alignBits va vb base hbits halign
+          | _ => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
+      | shifted vb =>
+          rcases abs_shifted_eq hb with rfl
+          cases op with
+          | sub => exact fun l => uint32_add_sub_add_right (va l) (vb l) base
+          | _ => simp [evalAbsPtxBinOp, AbsLaneVal.Concretizes]
 
 /-- Abstract 32-lane NVPTX warp state parameterized by alignment `2 ^ alignBits` (default `7` = 128B). -/
 structure AbsPtxState where
@@ -1051,57 +1050,25 @@ theorem stepAbsPtxInstr_sound (abs : AbsPtxState) (dyn : PtxWarpState)
       have hc := abs.evalOperand_sound dyn base c hrel
       dsimp only [stepAbsPtxInstr, stepPtxInstr]
       cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b <;> cases hec : abs.evalOperand c
-      all_goals try (
-        cases dyn.evalOperand a <;> cases dyn.evalOperand b <;> cases dyn.evalOperand c <;>
+      all_goals try (cases dyn.evalOperand a <;> cases dyn.evalOperand b <;> cases dyn.evalOperand c <;>
         exact AbsPtxState.concretizes_setReg hrel dst .top _ trivial)
       · rw [hea] at ha; rw [heb] at hb; rw [hec] at hc
-        cases hda : dyn.evalOperand a with
-        | none => rw [hda] at ha; exact False.elim ha
-        | some d1 =>
-            cases hdb : dyn.evalOperand b with
-            | none => rw [hdb] at hb; exact False.elim hb
-            | some d2 =>
-                cases hdc : dyn.evalOperand c with
-                | none => rw [hdc] at hc; exact False.elim hc
-                | some d3 =>
-                    rw [hda] at ha; rw [hdb] at hb; rw [hdc] at hc
-                    apply AbsPtxState.concretizes_setReg hrel dst
-                    intro l; dsimp only; rw [ha l, hb l, hc l]
+        rw [abs_exact_eq ha, abs_exact_eq hb, abs_exact_eq hc]
+        exact AbsPtxState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
       · rw [hea] at ha; rw [heb] at hb; rw [hec] at hc
-        cases hda : dyn.evalOperand a with
-        | none => rw [hda] at ha; exact False.elim ha
-        | some d1 =>
-            cases hdb : dyn.evalOperand b with
-            | none => rw [hdb] at hb; exact False.elim hb
-            | some d2 =>
-                cases hdc : dyn.evalOperand c with
-                | none => rw [hdc] at hc; exact False.elim hc
-                | some d3 =>
-                    rw [hda] at ha; rw [hdb] at hb; rw [hdc] at hc
-                    apply AbsPtxState.concretizes_setReg hrel dst
-                    intro l; dsimp only; rw [ha l, hb l, hc l, uint32_add_assoc]
+        rw [abs_exact_eq ha, abs_exact_eq hb, abs_shifted_eq hc]
+        exact AbsPtxState.concretizes_setReg hrel dst _ _ (fun l => (uint32_add_assoc _ _ base).symm)
   | lop3 dst a b c imm =>
       have ha := abs.evalOperand_sound dyn base a hrel
       have hb := abs.evalOperand_sound dyn base b hrel
       have hc := abs.evalOperand_sound dyn base c hrel
       dsimp only [stepAbsPtxInstr, stepPtxInstr]
       cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b <;> cases hec : abs.evalOperand c
-      all_goals try (
-        cases dyn.evalOperand a <;> cases dyn.evalOperand b <;> cases dyn.evalOperand c <;>
+      all_goals try (cases dyn.evalOperand a <;> cases dyn.evalOperand b <;> cases dyn.evalOperand c <;>
         exact AbsPtxState.concretizes_setReg hrel dst .top _ trivial)
       rw [hea] at ha; rw [heb] at hb; rw [hec] at hc
-      cases hda : dyn.evalOperand a with
-      | none => rw [hda] at ha; exact False.elim ha
-      | some d1 =>
-          cases hdb : dyn.evalOperand b with
-          | none => rw [hdb] at hb; exact False.elim hb
-          | some d2 =>
-              cases hdc : dyn.evalOperand c with
-              | none => rw [hdc] at hc; exact False.elim hc
-              | some d3 =>
-                  rw [hda] at ha; rw [hdb] at hb; rw [hdc] at hc
-                  apply AbsPtxState.concretizes_setReg hrel dst
-                  intro l; dsimp only; rw [ha l, hb l, hc l]
+      rw [abs_exact_eq ha, abs_exact_eq hb, abs_exact_eq hc]
+      exact AbsPtxState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
   | electSync dstPred =>
       exact AbsPtxState.concretizes_setPred hrel dstPred (some 1) (some 1) rfl
   | movPred dst src =>
@@ -1119,61 +1086,29 @@ theorem stepAbsPtxInstr_sound (abs : AbsPtxState) (dyn : PtxWarpState)
       dsimp only [stepAbsPtxInstr, stepPtxInstr]
       have hs := hrel.2 src
       cases ha : abs.preds src with
-      | none =>
-          cases dyn.preds src <;>
-          exact AbsPtxState.concretizes_setPred hrel dst none _ trivial
-      | some m =>
-          rw [ha] at hs
-          cases hd : dyn.preds src with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some m' =>
-              rw [hd] at hs; subst hs
-              exact AbsPtxState.concretizes_setPred hrel dst _ _ rfl
+      | none => cases dyn.preds src <;> exact AbsPtxState.concretizes_setPred hrel dst none _ trivial
+      | some m => rw [ha] at hs; rw [abs_pred_some_eq hs]; exact AbsPtxState.concretizes_setPred hrel dst _ _ rfl
   | predBinOp op dst a b =>
       dsimp only [stepAbsPtxInstr, stepPtxInstr]
-      have ha := hrel.2 a
-      have hb := hrel.2 b
-      cases hpa : abs.preds a with
-      | none =>
-          cases dyn.preds a <;> cases dyn.preds b <;>
-          exact AbsPtxState.concretizes_setPred hrel dst none _ trivial
-      | some ma =>
-          rw [hpa] at ha
-          cases hpb : abs.preds b with
-          | none =>
-              cases dyn.preds a <;> cases dyn.preds b <;>
-              exact AbsPtxState.concretizes_setPred hrel dst none _ trivial
-          | some mb =>
-              rw [hpb] at hb
-              cases hda : dyn.preds a with
-              | none => rw [hda] at ha; exact False.elim ha
-              | some da =>
-                  cases hdb : dyn.preds b with
-                  | none => rw [hdb] at hb; exact False.elim hb
-                  | some db =>
-                      rw [hda] at ha; rw [hdb] at hb; subst ha; subst hb
-                      exact AbsPtxState.concretizes_setPred hrel dst _ _ rfl
+      have ha := hrel.2 a; have hb := hrel.2 b
+      cases hpa : abs.preds a <;> cases hpb : abs.preds b
+      all_goals try (cases dyn.preds a <;> cases dyn.preds b <;> exact AbsPtxState.concretizes_setPred hrel dst none _ trivial)
+      rw [hpa] at ha; rw [hpb] at hb; rw [abs_pred_some_eq ha, abs_pred_some_eq hb]
+      exact AbsPtxState.concretizes_setPred hrel dst _ _ rfl
   | setp op signed dst dstNeg? a b =>
       have ha := abs.evalOperand_sound dyn base a hrel
       have hb := abs.evalOperand_sound dyn base b hrel
       dsimp only [stepAbsPtxInstr, stepPtxInstr]
-      have hdrop :
-          ∀ (da db : Option LaneVec32),
-          (match dstNeg? with
-           | some dn => (abs.setPred dst none).setPred dn none
-           | none => abs.setPred dst none).Concretizes base
+      have hdrop : ∀ (da db : Option LaneVec32),
+          (match dstNeg? with | some dn => (abs.setPred dst none).setPred dn none | none => abs.setPred dst none).Concretizes base
             (match da, db with
              | some va, some vb =>
                  let m := evalPtxCmpMask32 op signed va vb
                  let st1 := dyn.setPred dst (some m)
-                 match dstNeg? with
-                 | some dn => st1.setPred dn (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32)))
-                 | none => st1
+                 match dstNeg? with | some dn => st1.setPred dn (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32))) | none => st1
              | _, _ =>
                  let st1 := dyn.setPred dst none
-                 match dstNeg? with
-                 | some dn => st1.setPred dn none
-                 | none => st1) := by
+                 match dstNeg? with | some dn => st1.setPred dn none | none => st1) := by
         intro da db
         cases da with
         | none =>
@@ -1193,29 +1128,16 @@ theorem stepAbsPtxInstr_sound (abs : AbsPtxState) (dyn : PtxWarpState)
                 have h1 := AbsPtxState.concretizes_setPred hrel dst none (some m) trivial
                 cases dstNeg? with
                 | none => exact h1
-                | some dn =>
-                    exact AbsPtxState.concretizes_setPred h1 dn none
-                      (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32))) trivial
+                | some dn => exact AbsPtxState.concretizes_setPred h1 dn none (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32))) trivial
       cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b
       all_goals try exact hdrop _ _
-      rw [hea] at ha; rw [heb] at hb
-      cases hda : dyn.evalOperand a with
-      | none => rw [hda] at ha; exact False.elim ha
-      | some d1 =>
-          cases hdb : dyn.evalOperand b with
-          | none => rw [hdb] at hb; exact False.elim hb
-          | some d2 =>
-              rw [hda] at ha; rw [hdb] at hb
-              have hd1 : d1 = _ := funext ha
-              have hd2 : d2 = _ := funext hb
-              subst hd1; subst hd2
-              let m := evalPtxCmpMask32 op signed d1 d2
-              have h1 := AbsPtxState.concretizes_setPred hrel dst (some m) (some m) rfl
-              cases dstNeg? with
-              | none => exact h1
-              | some dn =>
-                  let mn := fullWarpMask32 ^^^ (m &&& fullWarpMask32)
-                  exact AbsPtxState.concretizes_setPred h1 dn (some mn) (some mn) rfl
+      rename_i va vb
+      rw [hea] at ha; rw [heb] at hb; rw [abs_exact_eq ha, abs_exact_eq hb]
+      let m := evalPtxCmpMask32 op signed va vb
+      have h1 := AbsPtxState.concretizes_setPred hrel dst (some m) (some m) rfl
+      cases dstNeg? with
+      | none => exact h1
+      | some dn => exact AbsPtxState.concretizes_setPred h1 dn (some _) (some _) rfl
 
 /-- Fail-closed executable abstract verifier for parsed NVPTX ASTs (`List PtxInstr`). -/
 def checkPtxAstBcf : AbsPtxState → List PtxInstr → Bool
@@ -1236,6 +1158,52 @@ def checkPtxAstBcf : AbsPtxState → List PtxInstr → Bool
         | _ => true
       okHere && checkPtxAstBcf (stepAbsPtxInstr st ins) rest
 
+private def checkPtxSiteOk (kind : AccessKind) (w : AccessWidth) (off : Int)
+    (absMask : Nat) (absAddr : AbsLaneVal 32) : Bool :=
+  if isAtMostOneLane32 absMask then true
+  else match absAddr with
+    | .exact va => (fastMaskedBankStats kind w absMask (ptxSiteAddrFn va off)).1
+    | .shifted va =>
+        (fastMaskedBankStats kind w absMask (ptxSiteAddrFn va off)).1 &&
+        (List.finRange 32).all (fun l => decide (ptxSiteAddrFn va off l < 2 ^ 31))
+    | .top => false
+
+private def ptxSiteGoal (kind : AccessKind) (w : AccessWidth) (off : Int)
+    (dynMask : Nat) : Option LaneVec32 → Prop
+  | some v => MaskedBankConflictFree kind w dynMask (ptxSiteAddrFn v off)
+  | none => True
+
+private theorem checkPtxSiteBcf_sound (kind : AccessKind) (w : AccessWidth) (off : Int)
+    (dynMask absMask : Nat) (absAddr : AbsLaneVal 32) (dynAddr : Option LaneVec32) (base : UInt32)
+    (h128 : base.toNat % 128 = 0) (hbase : base.toNat < 2 ^ 31)
+    (hmaskMono : ∀ l, laneActive32 dynMask l = true → laneActive32 absMask l = true)
+    (hop : absAddr.Concretizes base dynAddr)
+    (hhere : checkPtxSiteOk kind w off absMask absAddr = true) :
+    ptxSiteGoal kind w off dynMask dynAddr := by
+  unfold checkPtxSiteOk at hhere
+  unfold ptxSiteGoal
+  cases dynAddr with
+  | none => trivial
+  | some d =>
+      apply maskedBankConflictFree_mono kind w dynMask absMask _ hmaskMono
+      by_cases hone : isAtMostOneLane32 absMask = true
+      · exact maskedBankConflictFree_of_isAtMostOneLane32 kind w _ _ hone
+      · simp only [hone, Bool.false_eq_true, ite_false] at hhere
+        cases absAddr with
+        | top => cases hhere
+        | exact va =>
+            rw [funext hop]
+            exact (fastMaskedBankStats_bcf_iff kind w _ _).mp hhere
+        | shifted va =>
+            rw [Bool.and_eq_true] at hhere
+            have hbcf := (fastMaskedBankStats_bcf_iff kind w _ _).mp hhere.1
+            have hlt : ∀ l, ptxSiteAddrFn va off l < 2 ^ 31 := by
+              have h' := hhere.2
+              simp only [List.all_eq_true, List.mem_finRange, decide_eq_true_eq, forall_const] at h'
+              exact h'
+            rw [funext hop]
+            exact (maskedBankConflictFree_ptxSite_shifted kind w _ va off base h128 hbase hlt).mpr hbcf
+
 /-- **End-to-End Soundness Theorem for Parsed NVPTX ASTs (`checkPtxAstBcf_sound`):**
     If `checkPtxAstBcf abs prog = true` (with `7 ≤ abs.alignBits ≤ 31`, e.g., 128B alignment
     `alignBits = 7` or 1024B SW128 alignment `alignBits = 10`), then for EVERY
@@ -1249,9 +1217,7 @@ theorem checkPtxAstBcf_sound (abs : AbsPtxState) (prog : List PtxInstr)
     ∀ (dyn : PtxWarpState), abs.Concretizes base dyn →
       AllPtxSitesBcf dyn prog := by
   induction prog generalizing abs with
-  | nil =>
-      intro _ _ _ _ _
-      trivial
+  | nil => intro _ _ _ _ _; trivial
   | cons ins rest ih =>
       intro base halign hbase dyn hrel
       simp only [checkPtxAstBcf, Bool.and_eq_true] at hchk
@@ -1259,48 +1225,17 @@ theorem checkPtxAstBcf_sound (abs : AbsPtxState) (prog : List PtxInstr)
       unfold AllPtxSitesBcf
       constructor
       · cases ins with
-        | smemMem op w kind guard addrOp off =>
-            dsimp only at hhere ⊢
-            cases hda : dyn.evalOperand addrOp with
-            | none => trivial
-            | some d =>
-                have hmaskMono := abs.evalGuardMask_mono dyn base guard hrel
-                apply maskedBankConflictFree_mono kind w (dyn.evalGuardMask guard)
-                  (abs.evalGuardMask guard) _ hmaskMono
-                by_cases hone : isAtMostOneLane32 (abs.evalGuardMask guard) = true
-                · exact maskedBankConflictFree_of_isAtMostOneLane32 kind w _ _ hone
-                · simp only [hone, Bool.false_eq_true, ite_false] at hhere
-                  have hop := abs.evalOperand_sound dyn base addrOp hrel
-                  rw [hda] at hop
-                  cases ha : abs.evalOperand addrOp with
-                  | top => rw [ha] at hhere; cases hhere
-                  | exact va =>
-                      rw [ha] at hhere hop
-                      have hd : d = va := funext hop
-                      rw [hd]
-                      exact (fastMaskedBankStats_bcf_iff kind w _ _).mp hhere
-                  | shifted va =>
-                      rw [ha] at hhere hop
-                      rw [Bool.and_eq_true] at hhere
-                      have hbcf := (fastMaskedBankStats_bcf_iff kind w _ _).mp hhere.1
-                      have hlt : ∀ l, ptxSiteAddrFn va off l < 2 ^ 31 := by
-                        have h' := hhere.2
-                        simp only [List.all_eq_true, List.mem_finRange, decide_eq_true_eq,
-                                   forall_const] at h'
-                        exact h'
-                      have hd : d = fun l => va l + base := funext hop
-                      have h128 : base.toNat % 128 = 0 := by
-                        have h7 : base.toNat % 2 ^ 7 = 0 := mod_pow2_of_ge hlo halign
-                        simpa using h7
-                      rw [hd]
-                      exact (maskedBankConflictFree_ptxSite_shifted kind w _ va off base h128
-                        hbase hlt).mpr hbcf
+        | smemMem _ w kind guard addrOp off =>
+            exact checkPtxSiteBcf_sound kind w off _ _ _ _ base
+              (by simpa using mod_pow2_of_ge hlo halign) hbase
+              (abs.evalGuardMask_mono dyn base guard hrel)
+              (abs.evalOperand_sound dyn base addrOp hrel) hhere
         | _ => trivial
       · have hbits' : (stepAbsPtxInstr abs ins).alignBits = abs.alignBits :=
           stepAbsPtxInstr_alignBits abs ins
-        have hstep := stepAbsPtxInstr_sound abs dyn base ins (by omega) halign hrel
         exact ih (stepAbsPtxInstr abs ins) (by omega) (by omega) hrest base
-          (by rw [hbits']; exact halign) hbase (stepPtxInstr dyn ins) hstep
+          (by rw [hbits']; exact halign) hbase (stepPtxInstr dyn ins)
+          (stepAbsPtxInstr_sound abs dyn base ins (by omega) halign hrel)
 
 /-! ### 4. Abstract Interpreter & End-to-End Soundness for `AmdInstr` (CDNA3 & CDNA4) -/
 
@@ -1368,128 +1303,37 @@ theorem evalAbsAmdBinOp_sound (alignBits : Nat) (op : AmdBinOp)
   cases a with
   | top => cases b <;> simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
   | exact va =>
-      cases da with
-      | none => exact False.elim ha
-      | some d1 =>
-          cases b with
-          | top => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
-          | exact vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  intro l
-                  dsimp only [evalAbsAmdBinOp]
-                  rw [ha l, hb l]
-          | shifted vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  cases op with
-                  | add =>
-                      intro l
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      rw [ha l, hb l, uint32_add_assoc]
-                  | subrev =>
-                      intro l
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      rw [ha l, hb l, uint32_add_sub_comm]
-                  | band =>
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      by_cases hm : allLtPow2 alignBits va = true
-                      · simp only [hm, ite_true]
-                        have hlt := (allLtPow2_eq_true_iff alignBits va).mp hm
-                        intro l; dsimp only
-                        rw [ha l, hb l, uint32_and_comm (va l), uint32_and_comm (va l) (vb l)]
-                        exact uint32_and_add_aligned (vb l) (va l) base alignBits hbits halign (hlt l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bxor =>
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l, uint32_xor_comm (va l), uint32_xor_comm (va l) (vb l)]
-                        exact uint32_xor_add_aligned (vb l) (va l) base alignBits hbits halign (hltb l) (hlta l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bor =>
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l, uint32_or_comm (va l), uint32_or_comm (va l) (vb l)]
-                        exact uint32_or_add_aligned (vb l) (va l) base alignBits hbits halign (hltb l) (hlta l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | _ => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
+      rcases abs_exact_eq ha with rfl
+      cases b with
+      | top => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
+      | exact vb => rcases abs_exact_eq hb with rfl; exact fun _ => rfl
+      | shifted vb =>
+          rcases abs_shifted_eq hb with rfl
+          cases op with
+          | add => exact fun l => (uint32_add_assoc (va l) (vb l) base).symm
+          | subrev => exact fun l => uint32_add_sub_comm (vb l) (va l) base
+          | band => exact abs_band_exact_shifted alignBits va vb base hbits halign
+          | bxor => exact abs_bxor_exact_shifted alignBits va vb base hbits halign
+          | bor => exact abs_bor_exact_shifted alignBits va vb base hbits halign
+          | _ => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
   | shifted va =>
-      cases da with
-      | none => exact False.elim ha
-      | some d1 =>
-          cases b with
-          | top => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
-          | exact vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  cases op with
-                  | add =>
-                      intro l
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      rw [ha l, hb l, uint32_add_assoc, uint32_add_comm base (vb l), ← uint32_add_assoc]
-                  | sub =>
-                      intro l
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      rw [ha l, hb l, uint32_add_sub_comm]
-                  | band =>
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      by_cases hm : allLtPow2 alignBits vb = true
-                      · simp only [hm, ite_true]
-                        have hlt := (allLtPow2_eq_true_iff alignBits vb).mp hm
-                        intro l; dsimp only
-                        rw [ha l, hb l]
-                        exact uint32_and_add_aligned (va l) (vb l) base alignBits hbits halign (hlt l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bxor =>
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l]
-                        exact uint32_xor_add_aligned (va l) (vb l) base alignBits hbits halign (hlta l) (hltb l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | bor =>
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      by_cases hm : (allLtPow2 alignBits va && allLtPow2 alignBits vb) = true
-                      · simp only [hm, ite_true]
-                        rw [Bool.and_eq_true] at hm
-                        have hlta := (allLtPow2_eq_true_iff alignBits va).mp hm.1
-                        have hltb := (allLtPow2_eq_true_iff alignBits vb).mp hm.2
-                        intro l; dsimp only
-                        rw [ha l, hb l]
-                        exact uint32_or_add_aligned (va l) (vb l) base alignBits hbits halign (hlta l) (hltb l)
-                      · simp [hm, AbsLaneVal.Concretizes]
-                  | _ => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
-          | shifted vb =>
-              cases db with
-              | none => exact False.elim hb
-              | some d2 =>
-                  cases op with
-                  | sub =>
-                      intro l
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      rw [ha l, hb l, uint32_add_sub_add_right]
-                  | subrev =>
-                      intro l
-                      dsimp only [evalAbsAmdBinOp, evalAmdBinOp]
-                      rw [ha l, hb l, uint32_add_sub_add_right]
-                  | _ => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
+      rcases abs_shifted_eq ha with rfl
+      cases b with
+      | top => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
+      | exact vb =>
+          rcases abs_exact_eq hb with rfl
+          cases op with
+          | add => exact fun l => by dsimp only [evalAbsAmdBinOp, evalAmdBinOp]; rw [uint32_add_assoc, uint32_add_comm base (vb l), ← uint32_add_assoc]
+          | sub => exact fun l => uint32_add_sub_comm (va l) (vb l) base
+          | band => exact abs_band_shifted_exact alignBits va vb base hbits halign
+          | bxor => exact abs_bxor_shifted_exact alignBits va vb base hbits halign
+          | bor => exact abs_bor_shifted_exact alignBits va vb base hbits halign
+          | _ => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
+      | shifted vb =>
+          rcases abs_shifted_eq hb with rfl
+          cases op with
+          | sub | subrev => exact fun l => uint32_add_sub_add_right _ _ base
+          | _ => simp [evalAbsAmdBinOp, AbsLaneVal.Concretizes]
 
 theorem evalAbsAmdTriOp_sound (op : AmdTriOp)
     (a b c : AbsLaneVal 64) (da db dc : Option LaneVec64) (base : UInt32)
@@ -1498,100 +1342,29 @@ theorem evalAbsAmdTriOp_sound (op : AmdTriOp)
       (match da, db, dc with
        | some va, some vb, some vc => some (fun l => evalAmdTriOp op (va l) (vb l) (vc l))
        | _, _, _ => none) := by
-  cases a with
-  | top => cases b <;> cases c <;> simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-  | exact va =>
-      cases b with
-      | top => cases c <;> simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-      | exact vb =>
-          cases c with
-          | top => simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-          | exact vc =>
-              cases da with
-              | none => exact False.elim ha
-              | some d1 =>
-                  cases db with
-                  | none => exact False.elim hb
-                  | some d2 =>
-                      cases dc with
-                      | none => exact False.elim hc
-                      | some d3 =>
-                          intro l; dsimp only [evalAbsAmdTriOp]; rw [ha l, hb l, hc l]
-          | shifted vc =>
-              cases da with
-              | none => exact False.elim ha
-              | some d1 =>
-                  cases db with
-                  | none => exact False.elim hb
-                  | some d2 =>
-                      cases dc with
-                      | none => exact False.elim hc
-                      | some d3 =>
-                          cases op with
-                          | lshlAdd =>
-                              intro l; dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
-                              rw [ha l, hb l, hc l, uint32_add_assoc]
-                          | add3 =>
-                              intro l; dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
-                              rw [ha l, hb l, hc l, ← uint32_add_assoc]
-                          | mad =>
-                              intro l; dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
-                              rw [ha l, hb l, hc l, uint32_add_assoc]
-                          | _ => trivial
-      | shifted vb =>
-          cases c with
-          | exact vc =>
-              cases da with
-              | none => exact False.elim ha
-              | some d1 =>
-                  cases db with
-                  | none => exact False.elim hb
-                  | some d2 =>
-                      cases dc with
-                      | none => exact False.elim hc
-                      | some d3 =>
-                          cases op with
-                          | add3 =>
-                              intro l; dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
-                              calc (d1 l + d2 l) + d3 l
-                                  = (va l + (vb l + base)) + vc l := by rw [ha l, hb l, hc l]
-                                _ = ((va l + vb l) + base) + vc l := by rw [← uint32_add_assoc]
-                                _ = (va l + vb l) + (base + vc l) := by rw [uint32_add_assoc]
-                                _ = (va l + vb l) + (vc l + base) := by rw [uint32_add_comm base]
-                                _ = ((va l + vb l) + vc l) + base := by rw [← uint32_add_assoc]
-                          | _ => trivial
-          | shifted _ => simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-          | top => simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-  | shifted va =>
-      cases b with
-      | exact vb =>
-          cases c with
-          | exact vc =>
-              cases da with
-              | none => exact False.elim ha
-              | some d1 =>
-                  cases db with
-                  | none => exact False.elim hb
-                  | some d2 =>
-                      cases dc with
-                      | none => exact False.elim hc
-                      | some d3 =>
-                          cases op with
-                          | add3 =>
-                              intro l; dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
-                              calc (d1 l + d2 l) + d3 l
-                                  = ((va l + base) + vb l) + vc l := by rw [ha l, hb l, hc l]
-                                _ = (va l + (base + vb l)) + vc l := by rw [uint32_add_assoc (va l) base (vb l)]
-                                _ = (va l + (vb l + base)) + vc l := by rw [uint32_add_comm base (vb l)]
-                                _ = ((va l + vb l) + base) + vc l := by rw [← uint32_add_assoc (va l) (vb l) base]
-                                _ = (va l + vb l) + (base + vc l) := by rw [uint32_add_assoc (va l + vb l) base (vc l)]
-                                _ = (va l + vb l) + (vc l + base) := by rw [uint32_add_comm base (vc l)]
-                                _ = ((va l + vb l) + vc l) + base := by rw [← uint32_add_assoc (va l + vb l) (vc l) base]
-                          | _ => trivial
-          | shifted _ => simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-          | top => simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-      | shifted _ => cases c <;> simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
-      | top => cases c <;> simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes]
+  cases a <;> cases b <;> cases c
+  all_goals try (simp [evalAbsAmdTriOp, AbsLaneVal.Concretizes])
+  · rcases abs_exact_eq ha with rfl; rcases abs_exact_eq hb with rfl; rcases abs_exact_eq hc with rfl
+    exact fun _ => rfl
+  · rcases abs_exact_eq ha with rfl; rcases abs_exact_eq hb with rfl; rcases abs_shifted_eq hc with rfl
+    cases op with
+    | lshlAdd | mad | add3 => exact fun l => (uint32_add_assoc _ _ base).symm
+    | _ => trivial
+  · rcases abs_exact_eq ha with rfl; rcases abs_shifted_eq hb with rfl; rcases abs_exact_eq hc with rfl
+    cases op with
+    | add3 =>
+        exact fun l => by
+          dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
+          rw [← uint32_add_assoc, uint32_add_assoc, uint32_add_comm base, ← uint32_add_assoc]
+    | _ => trivial
+  · rcases abs_shifted_eq ha with rfl; rcases abs_exact_eq hb with rfl; rcases abs_exact_eq hc with rfl
+    cases op with
+    | add3 =>
+        exact fun l => by
+          dsimp only [evalAbsAmdTriOp, evalAmdTriOp]
+          rw [uint32_add_assoc _ base, uint32_add_comm base, ← uint32_add_assoc,
+              uint32_add_assoc _ base, uint32_add_comm base, ← uint32_add_assoc]
+    | _ => trivial
 
 /-- Exact tracked `EXEC` / SGPR-mask machine state for `AbsAmdState`. -/
 structure AbsAmdMaskState where
@@ -1980,55 +1753,20 @@ theorem stepAbsAmdInstr_sound (abs : AbsAmdState) (dyn : AmdWaveState)
       have hs := abs.evalOperand_sound dyn base src2 hrel
       dsimp only [stepAbsAmdInstr, stepAmdInstr]
       cases hea : abs.evalOperand src2 with
-      | top =>
-          cases dyn.evalOperand src2 <;>
-          exact AbsAmdState.concretizes_setReg hrel dst .top _ trivial
-      | exact v2 =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src2 with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d2 =>
-              rw [hd] at hs
-              apply AbsAmdState.concretizes_setReg hrel dst
-              intro l; dsimp only; rw [hs l]
+      | top => cases dyn.evalOperand src2 <;> exact AbsAmdState.concretizes_setReg hrel dst .top _ trivial
+      | exact v2 => rw [hea] at hs; rw [abs_exact_eq hs]; exact AbsAmdState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
       | shifted v2 =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src2 with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d2 =>
-              rw [hd] at hs
-              apply AbsAmdState.concretizes_setReg hrel dst
-              intro l; dsimp only
-              calc d2 l + UInt32.ofNat (l.val - 32)
-                  = (v2 l + base) + UInt32.ofNat (l.val - 32) := by rw [hs l]
-                _ = v2 l + (base + UInt32.ofNat (l.val - 32)) := by rw [uint32_add_assoc]
-                _ = v2 l + (UInt32.ofNat (l.val - 32) + base) := by rw [uint32_add_comm base]
-                _ = (v2 l + UInt32.ofNat (l.val - 32)) + base := by rw [← uint32_add_assoc]
+          rw [hea] at hs; rw [abs_shifted_eq hs]
+          exact AbsAmdState.concretizes_setReg hrel dst _ _ (fun l => by dsimp only; rw [uint32_add_assoc, uint32_add_comm base, ← uint32_add_assoc])
   | mov dst src =>
       exact AbsAmdState.concretizes_setReg hrel dst _ _ (abs.evalOperand_sound dyn base src hrel)
   | readfirstlane dst src =>
       have hs := abs.evalOperand_sound dyn base src hrel
       dsimp only [stepAbsAmdInstr, stepAmdInstr]
       cases hea : abs.evalOperand src with
-      | top =>
-          cases dyn.evalOperand src <;>
-          exact AbsAmdState.concretizes_setReg hrel dst .top _ trivial
-      | exact v =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d =>
-              rw [hd] at hs
-              apply AbsAmdState.concretizes_setReg hrel dst
-              intro _; exact hs ⟨0, by decide⟩
-      | shifted v =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d =>
-              rw [hd] at hs
-              apply AbsAmdState.concretizes_setReg hrel dst
-              intro _; exact hs ⟨0, by decide⟩
+      | top => cases dyn.evalOperand src <;> exact AbsAmdState.concretizes_setReg hrel dst .top _ trivial
+      | exact v => rw [hea] at hs; rw [abs_exact_eq hs]; exact AbsAmdState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
+      | shifted v => rw [hea] at hs; rw [abs_shifted_eq hs]; exact AbsAmdState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
   | binOp op dst a b =>
       have ha := abs.evalOperand_sound dyn base a hrel
       have hb := abs.evalOperand_sound dyn base b hrel
@@ -2074,27 +1812,15 @@ theorem stepAbsAmdInstr_sound (abs : AbsAmdState) (dyn : AmdWaveState)
           all_goals try exact hcmpNone
           rw [hea] at ha; rw [heb] at hb
           dsimp only [stepAmdInstr]
-          cases hda : dyn.evalOperand a with
-          | none => rw [hda] at ha; exact False.elim ha
-          | some d1 =>
-              cases hdb : dyn.evalOperand b with
-              | none => rw [hdb] at hb; exact False.elim hb
-              | some d2 =>
-                  rw [hda] at ha; rw [hdb] at hb
-                  have hd1 : d1 = _ := funext ha
-                  have hd2 : d2 = _ := funext hb
-                  subst hd1; subst hd2
-                  dsimp only [AbsAmdMaskState.ofWave, AbsAmdMaskState.toDummyWave,
-                              AmdWaveState.evalOperand, AmdWaveState.getReg]
-                  cases isCmpx with
-                  | false =>
-                      exact ⟨hrel.1, hrel.2.1, by simp [AbsAmdMaskConcretizes, he, hs, hg]⟩
-                  | true =>
-                      by_cases hne : (dstMask != "exec") = true
-                      · simp only [hne, ite_true]
-                        exact ⟨hrel.1, hrel.2.1, by simp [AbsAmdMaskConcretizes, he, hs, hg]⟩
-                      · simp only [hne, Bool.false_eq_true, ite_false]
-                        exact ⟨hrel.1, hrel.2.1, by simp [AbsAmdMaskConcretizes, he, hs, hg]⟩
+          rw [abs_exact_eq ha, abs_exact_eq hb]
+          dsimp only [AbsAmdMaskState.ofWave, AbsAmdMaskState.toDummyWave,
+                      AmdWaveState.evalOperand, AmdWaveState.getReg]
+          cases isCmpx with
+          | false => exact ⟨hrel.1, hrel.2.1, by simp [AbsAmdMaskConcretizes, he, hs, hg]⟩
+          | true =>
+              by_cases hne : (dstMask != "exec") = true <;>
+              simp only [hne, Bool.false_eq_true, ite_true, ite_false] <;>
+              exact ⟨hrel.1, hrel.2.1, by simp [AbsAmdMaskConcretizes, he, hs, hg]⟩
   | movMask64 dst src => exact hmaskStep (.movMask64 dst src) trivial
   | movExecHalf isHi val => exact hmaskStep (.movExecHalf isHi val) trivial
   | saveExecAnd saveDst predSrc => exact hmaskStep (.saveExecAnd saveDst predSrc) trivial
@@ -2216,6 +1942,106 @@ def checkAmdAstBcf (arch : AmdGpuArch) : AbsAmdState → List AmdInstr → Bool
         | _ => true
       okHere && checkAmdAstBcf arch (stepAbsAmdInstr st ins) rest
 
+private def checkAmdSingleOffsOk (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (offsL : List Nat) (absMask : Nat) (absAddr : AbsLaneVal 64) : Bool :=
+  if isAtMostOneLane64 absMask then true
+  else match absAddr with
+    | .exact va => offsL.all fun off => (fastMaskedAmdLdsStats arch kind w absMask (amdSiteAddrFn va off)).1
+    | .shifted va => offsL.all fun off =>
+        (fastMaskedAmdLdsStats arch kind w absMask (amdSiteAddrFn va off)).1 &&
+        (List.finRange 64).all (fun l => decide (amdSiteAddrFn va off l < 2 ^ 31))
+    | .top => false
+
+private def checkAmdDsSiteOk (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (offs : List Nat) (absMask : Nat) (absAddr : AbsLaneVal 64) : Bool :=
+  match offs with
+  | [o0, o1] =>
+      if (absMask &&& fullWaveMask64) == 0 then true
+      else match absAddr with
+        | .exact va => (fastMaskedAmdDualLdsStats arch kind w absMask (amdSiteAddrFn va o0) (amdSiteAddrFn va o1)).1
+        | .shifted va =>
+            (fastMaskedAmdDualLdsStats arch kind w absMask (amdSiteAddrFn va o0) (amdSiteAddrFn va o1)).1 &&
+            (List.finRange 64).all (fun l => decide (amdSiteAddrFn va o0 l < 2 ^ 31) && decide (amdSiteAddrFn va o1 l < 2 ^ 31))
+        | .top => false
+  | _ => checkAmdSingleOffsOk arch kind w offs absMask absAddr
+
+private def amdDsSiteGoal (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (offs : List Nat) (dynMask : Nat) : Option LaneVec64 → Prop
+  | some d =>
+      match offs with
+      | [o0, o1] => MaskedAmdDualLdsConflictFree arch kind w dynMask (amdSiteAddrFn d o0) (amdSiteAddrFn d o1)
+      | _ => ∀ off ∈ offs, MaskedAmdLdsConflictFree arch kind w dynMask (amdSiteAddrFn d off)
+  | none => True
+
+private theorem checkAmdDsSiteBcf_sound (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (offs : List Nat) (dynMask absMask : Nat) (absAddr : AbsLaneVal 64)
+    (dynAddr : Option LaneVec64) (base : UInt32)
+    (h256 : base.toNat % 256 = 0) (hbase : base.toNat < 2 ^ 31)
+    (hmaskMono : ∀ l, laneActive64 dynMask l = true → laneActive64 absMask l = true)
+    (hhere : checkAmdDsSiteOk arch kind w offs absMask absAddr = true)
+    (hop : absAddr.Concretizes base dynAddr) :
+    amdDsSiteGoal arch kind w offs dynMask dynAddr := by
+  unfold checkAmdDsSiteOk at hhere
+  unfold amdDsSiteGoal
+  cases dynAddr with
+  | none => trivial
+  | some d =>
+      have hsingleList : ∀ (offsL : List Nat),
+          checkAmdSingleOffsOk arch kind w offsL absMask absAddr = true →
+          ∀ off ∈ offsL, MaskedAmdLdsConflictFree arch kind w dynMask (amdSiteAddrFn d off) := by
+        intro offsL hok off hoff
+        unfold checkAmdSingleOffsOk at hok
+        apply maskedAmdLdsConflictFree_mono arch kind w dynMask absMask _ hmaskMono
+        by_cases hone : isAtMostOneLane64 absMask = true
+        · exact maskedAmdLdsConflictFree_of_isAtMostOneLane64 arch kind w _ _ hone
+        · simp only [hone, Bool.false_eq_true, ite_false] at hok
+          cases absAddr with
+          | top => cases hok
+          | exact va =>
+              rw [List.all_eq_true] at hok; rw [funext hop]
+              exact (fastMaskedAmdLdsStats_bcf_iff arch kind w _ _).mp (hok off hoff)
+          | shifted va =>
+              rw [List.all_eq_true] at hok
+              have hpair := hok off hoff
+              rw [Bool.and_eq_true] at hpair
+              have hlt : ∀ l, amdSiteAddrFn va off l < 2 ^ 31 := by
+                have h' := hpair.2
+                simp only [List.all_eq_true, List.mem_finRange, decide_eq_true_eq, forall_const] at h'
+                exact h'
+              rw [funext hop]
+              exact (maskedAmdLdsConflictFree_amdSite_shifted arch kind w _ va off base h256 hbase hlt).mpr
+                ((fastMaskedAmdLdsStats_bcf_iff arch kind w _ _).mp hpair.1)
+      cases offs with
+      | nil => intro _ h; cases h
+      | cons o0 tl =>
+          cases tl with
+          | nil => exact hsingleList [o0] hhere
+          | cons o1 tl2 =>
+              cases tl2 with
+              | nil =>
+                  dsimp only at hhere ⊢
+                  apply maskedAmdDualLdsConflictFree_mono arch kind w dynMask absMask _ _ hmaskMono
+                  by_cases hemp : ((absMask &&& fullWaveMask64) == 0) = true
+                  · exact maskedAmdDualLdsConflictFree_of_emptyMask64 arch kind w _ _ _ hemp
+                  · simp only [hemp, Bool.false_eq_true, ite_false] at hhere
+                    cases absAddr with
+                    | top => cases hhere
+                    | exact va =>
+                        rw [funext hop]
+                        exact (fastMaskedAmdDualLdsStats_bcf_iff arch kind w _ _ _).mp hhere
+                    | shifted va =>
+                        rw [Bool.and_eq_true] at hhere
+                        have hlt : ∀ l, amdSiteAddrFn va o0 l < 2 ^ 31 ∧ amdSiteAddrFn va o1 l < 2 ^ 31 := by
+                          have h' := hhere.2
+                          simp only [List.all_eq_true, List.mem_finRange, Bool.and_eq_true,
+                                     decide_eq_true_eq, forall_const] at h'
+                          exact h'
+                        rw [funext hop]
+                        exact (maskedAmdDualLdsConflictFree_amdSite_shifted arch kind w _ va o0 o1
+                          base h256 hbase (fun l => (hlt l).1) (fun l => (hlt l).2)).mpr
+                          ((fastMaskedAmdDualLdsStats_bcf_iff arch kind w _ _ _).mp hhere.1)
+              | cons o2 tail => exact hsingleList (o0 :: o1 :: o2 :: tail) hhere
+
 /-- **End-to-End Soundness Theorem for Parsed AMDGPU ASTs (`checkAmdAstBcf_sound`):**
     If `checkAmdAstBcf arch abs prog = true` (with `8 ≤ abs.alignBits ≤ 31`, e.g., 256B alignment
     covering both CDNA3 and CDNA4), then for EVERY `2^alignBits`-aligned runtime base offset
@@ -2229,115 +2055,25 @@ theorem checkAmdAstBcf_sound (arch : AmdGpuArch) (abs : AbsAmdState) (prog : Lis
     ∀ (dyn : AmdWaveState), abs.Concretizes base dyn →
       AllSlicedSitesBcf arch dyn prog := by
   induction prog generalizing abs with
-  | nil =>
-      intro _ _ _ _ _
-      trivial
+  | nil => intro _ _ _ _ _; trivial
   | cons ins rest ih =>
       intro base halign hbase dyn hrel
       simp only [checkAmdAstBcf, Bool.and_eq_true] at hchk
       rcases hchk with ⟨hhere, hrest⟩
-      have h256 : base.toNat % 256 = 0 := by
-        have h8 : base.toNat % 2 ^ 8 = 0 := mod_pow2_of_ge hlo halign
-        simpa using h8
       unfold AllSlicedSitesBcf
       constructor
       · cases ins with
-        | dsMem op w kind addrOp offs dstInv? =>
-            dsimp only at hhere ⊢
-            cases hda : dyn.evalOperand addrOp with
-            | none => trivial
-            | some d =>
-                have hmaskMono := abs.effExecMask_mono dyn base hrel
-                have hop := abs.evalOperand_sound dyn base addrOp hrel
-                rw [hda] at hop
-                have hsingleList : ∀ (offsL : List Nat),
-                    (if isAtMostOneLane64 abs.effExecMask then true
-                     else match abs.evalOperand addrOp with
-                       | .exact va => offsL.all fun off =>
-                           (fastMaskedAmdLdsStats arch kind w abs.effExecMask (amdSiteAddrFn va off)).1
-                       | .shifted va => offsL.all fun off =>
-                           (fastMaskedAmdLdsStats arch kind w abs.effExecMask (amdSiteAddrFn va off)).1 &&
-                           (List.finRange 64).all (fun l => decide (amdSiteAddrFn va off l < 2 ^ 31))
-                       | .top => false) = true →
-                    ∀ off ∈ offsL, MaskedAmdLdsConflictFree arch kind w dyn.execMask (amdSiteAddrFn d off) := by
-                  intro offsL hok off hoff
-                  apply maskedAmdLdsConflictFree_mono arch kind w dyn.execMask abs.effExecMask _ hmaskMono
-                  by_cases hone : isAtMostOneLane64 abs.effExecMask = true
-                  · exact maskedAmdLdsConflictFree_of_isAtMostOneLane64 arch kind w _ _ hone
-                  · simp only [hone, Bool.false_eq_true, ite_false] at hok
-                    cases ha : abs.evalOperand addrOp with
-                    | top => rw [ha] at hok; cases hok
-                    | exact va =>
-                        rw [ha] at hok hop
-                        rw [List.all_eq_true] at hok
-                        have hd : d = va := funext hop
-                        rw [hd]
-                        exact (fastMaskedAmdLdsStats_bcf_iff arch kind w _ _).mp (hok off hoff)
-                    | shifted va =>
-                        rw [ha] at hok hop
-                        rw [List.all_eq_true] at hok
-                        have hpair := hok off hoff
-                        rw [Bool.and_eq_true] at hpair
-                        have hbcf := (fastMaskedAmdLdsStats_bcf_iff arch kind w _ _).mp hpair.1
-                        have hlt : ∀ l, amdSiteAddrFn va off l < 2 ^ 31 := by
-                          have h' := hpair.2
-                          simp only [List.all_eq_true, List.mem_finRange, decide_eq_true_eq,
-                                     forall_const] at h'
-                          exact h'
-                        have hd : d = fun l => va l + base := funext hop
-                        rw [hd]
-                        exact (maskedAmdLdsConflictFree_amdSite_shifted arch kind w _ va off base
-                          h256 hbase hlt).mpr hbcf
-                cases offs with
-                | nil =>
-                    intro off hoff; cases hoff
-                | cons o0 tl =>
-                    cases tl with
-                    | nil => exact hsingleList [o0] hhere
-                    | cons o1 tl2 =>
-                        cases tl2 with
-                        | nil =>
-                            dsimp only at hhere ⊢
-                            apply maskedAmdDualLdsConflictFree_mono arch kind w dyn.execMask abs.effExecMask
-                              _ _ hmaskMono
-                            by_cases hemp : ((abs.effExecMask &&& fullWaveMask64) == 0) = true
-                            · exact maskedAmdDualLdsConflictFree_of_emptyMask64 arch kind w _ _ _ hemp
-                            · simp only [hemp, Bool.false_eq_true, ite_false] at hhere
-                              cases ha : abs.evalOperand addrOp with
-                              | top => rw [ha] at hhere; cases hhere
-                              | exact va =>
-                                  rw [ha] at hhere hop
-                                  have hd : d = va := funext hop
-                                  rw [hd]
-                                  exact (fastMaskedAmdDualLdsStats_bcf_iff arch kind w _ _ _).mp hhere
-                              | shifted va =>
-                                  rw [ha] at hhere hop
-                                  rw [Bool.and_eq_true] at hhere
-                                  have hbcf := (fastMaskedAmdDualLdsStats_bcf_iff arch kind w _ _ _).mp hhere.1
-                                  have hlt0 : ∀ l, amdSiteAddrFn va o0 l < 2 ^ 31 := by
-                                    intro l
-                                    have h' := hhere.2
-                                    simp only [List.all_eq_true, List.mem_finRange, Bool.and_eq_true,
-                                               decide_eq_true_eq, forall_const] at h'
-                                    exact (h' l).1
-                                  have hlt1 : ∀ l, amdSiteAddrFn va o1 l < 2 ^ 31 := by
-                                    intro l
-                                    have h' := hhere.2
-                                    simp only [List.all_eq_true, List.mem_finRange, Bool.and_eq_true,
-                                               decide_eq_true_eq, forall_const] at h'
-                                    exact (h' l).2
-                                  have hd : d = fun l => va l + base := funext hop
-                                  rw [hd]
-                                  exact (maskedAmdDualLdsConflictFree_amdSite_shifted arch kind w _ va o0 o1
-                                    base h256 hbase hlt0 hlt1).mpr hbcf
-                        | cons o2 tail =>
-                            exact hsingleList (o0 :: o1 :: o2 :: tail) hhere
+        | dsMem _ w kind addrOp offs _ =>
+            exact checkAmdDsSiteBcf_sound arch kind w offs _ _ _ _ base
+              (by simpa using mod_pow2_of_ge hlo halign) hbase
+              (abs.effExecMask_mono dyn base hrel) hhere
+              (abs.evalOperand_sound dyn base addrOp hrel)
         | _ => trivial
       · have hbits' : (stepAbsAmdInstr abs ins).alignBits = abs.alignBits :=
           stepAbsAmdInstr_alignBits abs ins
-        have hstep := stepAbsAmdInstr_sound abs dyn base ins (by omega) halign hrel
         exact ih (stepAbsAmdInstr abs ins) (by omega) (by omega) hrest base
-          (by rw [hbits']; exact halign) hbase (stepAmdInstr dyn ins) hstep
+          (by rw [hbits']; exact halign) hbase (stepAmdInstr dyn ins)
+          (stepAbsAmdInstr_sound abs dyn base ins (by omega) halign hrel)
 
 /-! ### 5. Sharp GCD-Reduced Affine-Loop Lifting Theorems (`∀ k : Nat`) -/
 
@@ -2364,6 +2100,20 @@ private theorem period_mul_stride (M stride : Nat) :
     _ = (Nat.gcd M stride * (M / Nat.gcd M stride)) * (stride / Nat.gcd M stride) := by ac_rfl
     _ = M * (stride / Nat.gcd M stride) := by rw [h1]
 
+private theorem affine_period_decomp {n : Nat} (M stride k : Nat) (base : Fin n → Nat) :
+    (fun l => base l + k * stride) =
+      (fun l => (base l + (k % (M / Nat.gcd M stride)) * stride) +
+        M * ((k / (M / Nat.gcd M stride)) * (stride / Nat.gcd M stride))) := by
+  let P := M / Nat.gcd M stride
+  have hk : k = k % P + P * (k / P) := by have := Nat.div_add_mod k P; omega
+  have hPs : P * stride = M * (stride / Nat.gcd M stride) := period_mul_stride M stride
+  funext l
+  calc base l + k * stride
+      = base l + (k % P + P * (k / P)) * stride := by rw [← hk]
+    _ = base l + ((k % P) * stride + (P * (k / P)) * stride) := by rw [Nat.add_mul]
+    _ = (base l + (k % P) * stride) + (k / P) * (P * stride) := by rw [Nat.add_assoc]; congr 1; ac_rfl
+    _ = (base l + (k % P) * stride) + M * ((k / P) * (stride / Nat.gcd M stride)) := by rw [hPs]; congr 1; ac_rfl
+
 /-- **Sharp GCD Affine-Loop Periodicity (NVIDIA SMEM):**
     Checking `k < 128 / Nat.gcd 128 stride` proves `MaskedBankConflictFree` for **ALL `k : Nat`**. -/
 theorem maskedBankConflictFree_affine_forall_k_gcd (kind : AccessKind) (w : AccessWidth)
@@ -2372,24 +2122,8 @@ theorem maskedBankConflictFree_affine_forall_k_gcd (kind : AccessKind) (w : Acce
       MaskedBankConflictFree kind w mask (fun l => base l + k * stride)) :
     ∀ k : Nat, MaskedBankConflictFree kind w mask (fun l => base l + k * stride) := by
   intro k
-  let P := ptxAffinePeriod stride
-  have hPpos : 0 < P := period_pos 128 stride (by decide)
-  have hk : k = k % P + P * (k / P) := by
-    have := Nat.div_add_mod k P
-    omega
-  have hPs : P * stride = 128 * (stride / Nat.gcd 128 stride) := period_mul_stride 128 stride
-  have hfun : (fun l => base l + k * stride) =
-      (fun l => (base l + (k % P) * stride) + 128 * ((k / P) * (stride / Nat.gcd 128 stride))) := by
-    funext l
-    calc base l + k * stride
-        = base l + (k % P + P * (k / P)) * stride := by rw [← hk]
-      _ = base l + ((k % P) * stride + (P * (k / P)) * stride) := by rw [Nat.add_mul]
-      _ = (base l + (k % P) * stride) + (k / P) * (P * stride) := by
-            rw [Nat.add_assoc]; congr 1; ac_rfl
-      _ = (base l + (k % P) * stride) + 128 * ((k / P) * (stride / Nat.gcd 128 stride)) := by
-            rw [hPs]; congr 1; ac_rfl
-  rw [hfun, maskedBankConflictFree_add_const_mul_128]
-  exact hper (k % P) (Nat.mod_lt k hPpos)
+  rw [affine_period_decomp 128 stride k base, maskedBankConflictFree_add_const_mul_128]
+  exact hper (k % ptxAffinePeriod stride) (Nat.mod_lt k (period_pos 128 stride (by decide)))
 
 /-- Executable GCD-period certificate helper for NVIDIA SMEM (`k ∈ [0, 128 / gcd(128, stride))`). -/
 theorem maskedBankConflictFree_affine_forall_k_of_checkGcd (kind : AccessKind) (w : AccessWidth)
@@ -2411,24 +2145,8 @@ theorem maskedAmdLdsConflictFree_affine_forall_k_gcd (arch : AmdGpuArch) (kind :
       MaskedAmdLdsConflictFree arch kind w mask (fun l => base l + k * stride)) :
     ∀ k : Nat, MaskedAmdLdsConflictFree arch kind w mask (fun l => base l + k * stride) := by
   intro k
-  let P := amdAffinePeriod stride
-  have hPpos : 0 < P := period_pos 256 stride (by decide)
-  have hk : k = k % P + P * (k / P) := by
-    have := Nat.div_add_mod k P
-    omega
-  have hPs : P * stride = 256 * (stride / Nat.gcd 256 stride) := period_mul_stride 256 stride
-  have hfun : (fun l => base l + k * stride) =
-      (fun l => (base l + (k % P) * stride) + 256 * ((k / P) * (stride / Nat.gcd 256 stride))) := by
-    funext l
-    calc base l + k * stride
-        = base l + (k % P + P * (k / P)) * stride := by rw [← hk]
-      _ = base l + ((k % P) * stride + (P * (k / P)) * stride) := by rw [Nat.add_mul]
-      _ = (base l + (k % P) * stride) + (k / P) * (P * stride) := by
-            rw [Nat.add_assoc]; congr 1; ac_rfl
-      _ = (base l + (k % P) * stride) + 256 * ((k / P) * (stride / Nat.gcd 256 stride)) := by
-            rw [hPs]; congr 1; ac_rfl
-  rw [hfun, maskedAmdLdsConflictFree_add_const_mul_256]
-  exact hper (k % P) (Nat.mod_lt k hPpos)
+  rw [affine_period_decomp 256 stride k base, maskedAmdLdsConflictFree_add_const_mul_256]
+  exact hper (k % amdAffinePeriod stride) (Nat.mod_lt k (period_pos 256 stride (by decide)))
 
 /-- Executable GCD-period certificate helper for AMD CDNA3+CDNA4 LDS. -/
 theorem maskedAmdLdsConflictFree_affine_forall_k_of_checkGcd (arch : AmdGpuArch) (kind : AccessKind)
@@ -2450,34 +2168,9 @@ theorem maskedAmdDualLdsConflictFree_affine_forall_k_gcd (arch : AmdGpuArch) (ki
     ∀ k : Nat, MaskedAmdDualLdsConflictFree arch kind w mask
       (fun l => base0 l + k * stride) (fun l => base1 l + k * stride) := by
   intro k
-  let P := amdAffinePeriod stride
-  have hPpos : 0 < P := period_pos 256 stride (by decide)
-  have hk : k = k % P + P * (k / P) := by
-    have := Nat.div_add_mod k P
-    omega
-  have hPs : P * stride = 256 * (stride / Nat.gcd 256 stride) := period_mul_stride 256 stride
-  have hfun0 : (fun l => base0 l + k * stride) =
-      (fun l => (base0 l + (k % P) * stride) + 256 * ((k / P) * (stride / Nat.gcd 256 stride))) := by
-    funext l
-    calc base0 l + k * stride
-        = base0 l + (k % P + P * (k / P)) * stride := by rw [← hk]
-      _ = base0 l + ((k % P) * stride + (P * (k / P)) * stride) := by rw [Nat.add_mul]
-      _ = (base0 l + (k % P) * stride) + (k / P) * (P * stride) := by
-            rw [Nat.add_assoc]; congr 1; ac_rfl
-      _ = (base0 l + (k % P) * stride) + 256 * ((k / P) * (stride / Nat.gcd 256 stride)) := by
-            rw [hPs]; congr 1; ac_rfl
-  have hfun1 : (fun l => base1 l + k * stride) =
-      (fun l => (base1 l + (k % P) * stride) + 256 * ((k / P) * (stride / Nat.gcd 256 stride))) := by
-    funext l
-    calc base1 l + k * stride
-        = base1 l + (k % P + P * (k / P)) * stride := by rw [← hk]
-      _ = base1 l + ((k % P) * stride + (P * (k / P)) * stride) := by rw [Nat.add_mul]
-      _ = (base1 l + (k % P) * stride) + (k / P) * (P * stride) := by
-            rw [Nat.add_assoc]; congr 1; ac_rfl
-      _ = (base1 l + (k % P) * stride) + 256 * ((k / P) * (stride / Nat.gcd 256 stride)) := by
-            rw [hPs]; congr 1; ac_rfl
-  rw [hfun0, hfun1, maskedAmdDualLdsConflictFree_add_const_mul_256]
-  exact hper (k % P) (Nat.mod_lt k hPpos)
+  rw [affine_period_decomp 256 stride k base0, affine_period_decomp 256 stride k base1,
+      maskedAmdDualLdsConflictFree_add_const_mul_256]
+  exact hper (k % amdAffinePeriod stride) (Nat.mod_lt k (period_pos 256 stride (by decide)))
 
 /-! #### AST-Level Affine-Loop Soundness (`∀ k : Nat` over Parsed Loop Bodies) -/
 
@@ -3013,61 +2706,25 @@ theorem stepPtxCertAbs_sound (nm : PtxNameMap) (abs : PtxCertAbsState) (dyn : Pt
       have hc := abs.evalOperand_sound nm dyn base c hrel
       dsimp only [stepPtxCertAbs, PtxCertInstr.toPtxInstr, stepPtxInstr]
       cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b <;> cases hec : abs.evalOperand c
-      all_goals try (
-        cases dyn.evalOperand (a.toPtxOperand nm) <;>
-        cases dyn.evalOperand (b.toPtxOperand nm) <;>
-        cases dyn.evalOperand (c.toPtxOperand nm) <;>
+      all_goals try (cases dyn.evalOperand (a.toPtxOperand nm) <;> cases dyn.evalOperand (b.toPtxOperand nm) <;> cases dyn.evalOperand (c.toPtxOperand nm) <;>
         exact PtxCertAbsState.concretizes_setReg hrel dst .top _ trivial)
       · rw [hea] at ha; rw [heb] at hb; rw [hec] at hc
-        cases hda : dyn.evalOperand (a.toPtxOperand nm) with
-        | none => rw [hda] at ha; exact False.elim ha
-        | some d1 =>
-            cases hdb : dyn.evalOperand (b.toPtxOperand nm) with
-            | none => rw [hdb] at hb; exact False.elim hb
-            | some d2 =>
-                cases hdc : dyn.evalOperand (c.toPtxOperand nm) with
-                | none => rw [hdc] at hc; exact False.elim hc
-                | some d3 =>
-                    rw [hda] at ha; rw [hdb] at hb; rw [hdc] at hc
-                    apply PtxCertAbsState.concretizes_setReg hrel dst
-                    intro l; dsimp only; rw [ha l, hb l, hc l]
+        rw [abs_exact_eq ha, abs_exact_eq hb, abs_exact_eq hc]
+        exact PtxCertAbsState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
       · rw [hea] at ha; rw [heb] at hb; rw [hec] at hc
-        cases hda : dyn.evalOperand (a.toPtxOperand nm) with
-        | none => rw [hda] at ha; exact False.elim ha
-        | some d1 =>
-            cases hdb : dyn.evalOperand (b.toPtxOperand nm) with
-            | none => rw [hdb] at hb; exact False.elim hb
-            | some d2 =>
-                cases hdc : dyn.evalOperand (c.toPtxOperand nm) with
-                | none => rw [hdc] at hc; exact False.elim hc
-                | some d3 =>
-                    rw [hda] at ha; rw [hdb] at hb; rw [hdc] at hc
-                    apply PtxCertAbsState.concretizes_setReg hrel dst
-                    intro l; dsimp only; rw [ha l, hb l, hc l, uint32_add_assoc]
+        rw [abs_exact_eq ha, abs_exact_eq hb, abs_shifted_eq hc]
+        exact PtxCertAbsState.concretizes_setReg hrel dst _ _ (fun l => (uint32_add_assoc _ _ base).symm)
   | lop3 dst a b c imm =>
       have ha := abs.evalOperand_sound nm dyn base a hrel
       have hb := abs.evalOperand_sound nm dyn base b hrel
       have hc := abs.evalOperand_sound nm dyn base c hrel
       dsimp only [stepPtxCertAbs, PtxCertInstr.toPtxInstr, stepPtxInstr]
       cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b <;> cases hec : abs.evalOperand c
-      all_goals try (
-        cases dyn.evalOperand (a.toPtxOperand nm) <;>
-        cases dyn.evalOperand (b.toPtxOperand nm) <;>
-        cases dyn.evalOperand (c.toPtxOperand nm) <;>
+      all_goals try (cases dyn.evalOperand (a.toPtxOperand nm) <;> cases dyn.evalOperand (b.toPtxOperand nm) <;> cases dyn.evalOperand (c.toPtxOperand nm) <;>
         exact PtxCertAbsState.concretizes_setReg hrel dst .top _ trivial)
       rw [hea] at ha; rw [heb] at hb; rw [hec] at hc
-      cases hda : dyn.evalOperand (a.toPtxOperand nm) with
-      | none => rw [hda] at ha; exact False.elim ha
-      | some d1 =>
-          cases hdb : dyn.evalOperand (b.toPtxOperand nm) with
-          | none => rw [hdb] at hb; exact False.elim hb
-          | some d2 =>
-              cases hdc : dyn.evalOperand (c.toPtxOperand nm) with
-              | none => rw [hdc] at hc; exact False.elim hc
-              | some d3 =>
-                  rw [hda] at ha; rw [hdb] at hb; rw [hdc] at hc
-                  apply PtxCertAbsState.concretizes_setReg hrel dst
-                  intro l; dsimp only; rw [ha l, hb l, hc l]
+      rw [abs_exact_eq ha, abs_exact_eq hb, abs_exact_eq hc]
+      exact PtxCertAbsState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
   | electSync dp =>
       exact PtxCertAbsState.concretizes_setPred hrel dp (some 1) (some 1) rfl
   | movPred dst src =>
@@ -3081,68 +2738,35 @@ theorem stepPtxCertAbs_sound (nm : PtxNameMap) (abs : PtxCertAbsState) (dyn : Pt
       exact PtxCertAbsState.concretizes_setPred hrel dst _ _ (hrel.2 src)
   | movPredConst dst val =>
       dsimp only [stepPtxCertAbs, PtxCertInstr.toPtxInstr, stepPtxInstr]
-      cases val
-      · exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
-      · exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
+      cases val <;> exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
   | notPred dst src =>
       dsimp only [stepPtxCertAbs, PtxCertInstr.toPtxInstr, stepPtxInstr]
       have hs := hrel.2 src
       cases ha : abs.preds src with
-      | none =>
-          cases dyn.preds (nm.predName src) <;>
-          exact PtxCertAbsState.concretizes_setPred hrel dst none _ trivial
-      | some m =>
-          rw [ha] at hs
-          cases hd : dyn.preds (nm.predName src) with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some m' =>
-              rw [hd] at hs; subst hs
-              exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
+      | none => cases dyn.preds (nm.predName src) <;> exact PtxCertAbsState.concretizes_setPred hrel dst none _ trivial
+      | some m => rw [ha] at hs; rw [abs_pred_some_eq hs]; exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
   | predBinOp op dst a b =>
       dsimp only [stepPtxCertAbs, PtxCertInstr.toPtxInstr, stepPtxInstr]
-      have ha := hrel.2 a
-      have hb := hrel.2 b
-      cases hpa : abs.preds a with
-      | none =>
-          cases dyn.preds (nm.predName a) <;> cases dyn.preds (nm.predName b) <;>
-          exact PtxCertAbsState.concretizes_setPred hrel dst none _ trivial
-      | some ma =>
-          rw [hpa] at ha
-          cases hpb : abs.preds b with
-          | none =>
-              cases dyn.preds (nm.predName a) <;> cases dyn.preds (nm.predName b) <;>
-              exact PtxCertAbsState.concretizes_setPred hrel dst none _ trivial
-          | some mb =>
-              rw [hpb] at hb
-              cases hda : dyn.preds (nm.predName a) with
-              | none => rw [hda] at ha; exact False.elim ha
-              | some da =>
-                  cases hdb : dyn.preds (nm.predName b) with
-                  | none => rw [hdb] at hb; exact False.elim hb
-                  | some db =>
-                      rw [hda] at ha; rw [hdb] at hb; subst ha; subst hb
-                      exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
+      have ha := hrel.2 a; have hb := hrel.2 b
+      cases hpa : abs.preds a <;> cases hpb : abs.preds b
+      all_goals try (cases dyn.preds (nm.predName a) <;> cases dyn.preds (nm.predName b) <;>
+        exact PtxCertAbsState.concretizes_setPred hrel dst none _ trivial)
+      rw [hpa] at ha; rw [hpb] at hb; rw [abs_pred_some_eq ha, abs_pred_some_eq hb]
+      exact PtxCertAbsState.concretizes_setPred hrel dst _ _ rfl
   | setp op signed dst dstNeg? a b =>
       have ha := abs.evalOperand_sound nm dyn base a hrel
       have hb := abs.evalOperand_sound nm dyn base b hrel
       dsimp only [stepPtxCertAbs, PtxCertInstr.toPtxInstr, stepPtxInstr]
-      have hdrop :
-          ∀ (da db : Option LaneVec32),
-          (match dstNeg? with
-           | some dn => (abs.setPred dst none).setPred dn none
-           | none => abs.setPred dst none).Concretizes nm base
+      have hdrop : ∀ (da db : Option LaneVec32),
+          (match dstNeg? with | some dn => (abs.setPred dst none).setPred dn none | none => abs.setPred dst none).Concretizes nm base
             (match da, db with
              | some va, some vb =>
                  let m := evalPtxCmpMask32 op signed va vb
                  let st1 := dyn.setPred (nm.predName dst) (some m)
-                 match dstNeg?.map nm.predName with
-                 | some dn => st1.setPred dn (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32)))
-                 | none => st1
+                 match dstNeg?.map nm.predName with | some dn => st1.setPred dn (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32))) | none => st1
              | _, _ =>
                  let st1 := dyn.setPred (nm.predName dst) none
-                 match dstNeg?.map nm.predName with
-                 | some dn => st1.setPred dn none
-                 | none => st1) := by
+                 match dstNeg?.map nm.predName with | some dn => st1.setPred dn none | none => st1) := by
         intro da db
         cases da with
         | none =>
@@ -3162,29 +2786,16 @@ theorem stepPtxCertAbs_sound (nm : PtxNameMap) (abs : PtxCertAbsState) (dyn : Pt
                 have h1 := PtxCertAbsState.concretizes_setPred hrel dst none (some m) trivial
                 cases dstNeg? with
                 | none => exact h1
-                | some dn =>
-                    exact PtxCertAbsState.concretizes_setPred h1 dn none
-                      (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32))) trivial
+                | some dn => exact PtxCertAbsState.concretizes_setPred h1 dn none (some (fullWarpMask32 ^^^ (m &&& fullWarpMask32))) trivial
       cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b
       all_goals try exact hdrop _ _
-      rw [hea] at ha; rw [heb] at hb
-      cases hda : dyn.evalOperand (a.toPtxOperand nm) with
-      | none => rw [hda] at ha; exact False.elim ha
-      | some d1 =>
-          cases hdb : dyn.evalOperand (b.toPtxOperand nm) with
-          | none => rw [hdb] at hb; exact False.elim hb
-          | some d2 =>
-              rw [hda] at ha; rw [hdb] at hb
-              have hd1 : d1 = _ := funext ha
-              have hd2 : d2 = _ := funext hb
-              subst hd1; subst hd2
-              let m := evalPtxCmpMask32 op signed d1 d2
-              have h1 := PtxCertAbsState.concretizes_setPred hrel dst (some m) (some m) rfl
-              cases dstNeg? with
-              | none => exact h1
-              | some dn =>
-                  let mn := fullWarpMask32 ^^^ (m &&& fullWarpMask32)
-                  exact PtxCertAbsState.concretizes_setPred h1 dn (some mn) (some mn) rfl
+      rename_i va vb
+      rw [hea] at ha; rw [heb] at hb; rw [abs_exact_eq ha, abs_exact_eq hb]
+      let m := evalPtxCmpMask32 op signed va vb
+      have h1 := PtxCertAbsState.concretizes_setPred hrel dst (some m) (some m) rfl
+      cases dstNeg? with
+      | none => exact h1
+      | some dn => exact PtxCertAbsState.concretizes_setPred h1 dn (some _) (some _) rfl
 
 /-- End-to-end semantic soundness specification for a string-free NVPTX certificate AST:
     for EVERY injective register/predicate naming `nm`, EVERY `2^alignBits`-aligned runtime
@@ -3203,9 +2814,7 @@ theorem ptx_ast_cert_theorem (abs : PtxCertAbsState) (prog : List PtxCertInstr)
     (hchk : checkPtxCertAstBcf abs prog = true) :
     PtxCertAstSound abs prog := by
   induction prog generalizing abs with
-  | nil =>
-      intro _ _ _ _ _ _
-      trivial
+  | nil => intro _ _ _ _ _ _; trivial
   | cons ins rest ih =>
       intro nm base halign hbase dyn hrel
       simp only [checkPtxCertAstBcf, Bool.and_eq_true] at hchk
@@ -3215,48 +2824,16 @@ theorem ptx_ast_cert_theorem (abs : PtxCertAbsState) (prog : List PtxCertInstr)
       constructor
       · cases ins with
         | smemMem w kind guard addrOp off =>
-            dsimp only [PtxCertInstr.toPtxInstr] at hhere ⊢
-            cases hda : dyn.evalOperand (addrOp.toPtxOperand nm) with
-            | none => trivial
-            | some d =>
-                have hmaskMono := abs.evalGuardMask_mono nm dyn base guard hrel
-                apply maskedBankConflictFree_mono kind w
-                  (dyn.evalGuardMask (guard.toPtxPredGuard nm))
-                  (abs.evalGuardMask guard) _ hmaskMono
-                by_cases hone : isAtMostOneLane32 (abs.evalGuardMask guard) = true
-                · exact maskedBankConflictFree_of_isAtMostOneLane32 kind w _ _ hone
-                · simp only [hone, Bool.false_eq_true, ite_false] at hhere
-                  have hop := abs.evalOperand_sound nm dyn base addrOp hrel
-                  rw [hda] at hop
-                  cases ha : abs.evalOperand addrOp with
-                  | top => rw [ha] at hhere; cases hhere
-                  | exact va =>
-                      rw [ha] at hhere hop
-                      have hd : d = va := funext hop
-                      rw [hd]
-                      exact (fastMaskedBankStats_bcf_iff kind w _ _).mp hhere
-                  | shifted va =>
-                      rw [ha] at hhere hop
-                      rw [Bool.and_eq_true] at hhere
-                      have hbcf := (fastMaskedBankStats_bcf_iff kind w _ _).mp hhere.1
-                      have hlt : ∀ l, ptxSiteAddrFn va off l < 2 ^ 31 := by
-                        have h' := hhere.2
-                        simp only [List.all_eq_true, List.mem_finRange, decide_eq_true_eq,
-                                   forall_const] at h'
-                        exact h'
-                      have hd : d = fun l => va l + base := funext hop
-                      have h128 : base.toNat % 128 = 0 := by
-                        have h7 : base.toNat % 2 ^ 7 = 0 := mod_pow2_of_ge hlo halign
-                        simpa using h7
-                      rw [hd]
-                      exact (maskedBankConflictFree_ptxSite_shifted kind w _ va off base h128
-                        hbase hlt).mpr hbcf
+            exact checkPtxSiteBcf_sound kind w off _ _ _ _ base
+              (by simpa using mod_pow2_of_ge hlo halign) hbase
+              (abs.evalGuardMask_mono nm dyn base guard hrel)
+              (abs.evalOperand_sound nm dyn base addrOp hrel) hhere
         | _ => trivial
       · have hbits' : (stepPtxCertAbs abs ins).alignBits = abs.alignBits :=
           stepPtxCertAbs_alignBits abs ins
-        have hstep := stepPtxCertAbs_sound nm abs dyn base ins (by omega) halign hrel
         exact ih (stepPtxCertAbs abs ins) (by omega) (by omega) hrest nm base
-          (by rw [hbits']; exact halign) hbase (stepPtxInstr dyn (ins.toPtxInstr nm)) hstep
+          (by rw [hbits']; exact halign) hbase (stepPtxInstr dyn (ins.toPtxInstr nm))
+          (stepPtxCertAbs_sound nm abs dyn base ins (by omega) halign hrel)
 
 /-! #### 6B. AMDGPU String-Free Certificate AST (CDNA3 & CDNA4) -/
 
@@ -3513,55 +3090,20 @@ theorem stepAmdCertAbs_sound (abs : AmdCertAbsState) (dyn : AmdWaveState)
       have hs := abs.evalOperand_sound dyn base src2 hrel
       dsimp only [stepAmdCertAbs, AmdCertInstr.toAmdInstr, stepAmdInstr]
       cases hea : abs.evalOperand src2 with
-      | top =>
-          cases dyn.evalOperand src2 <;>
-          exact AmdCertAbsState.concretizes_setReg hrel dst .top _ trivial
-      | exact v2 =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src2 with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d2 =>
-              rw [hd] at hs
-              apply AmdCertAbsState.concretizes_setReg hrel dst
-              intro l; dsimp only; rw [hs l]
+      | top => cases dyn.evalOperand src2 <;> exact AmdCertAbsState.concretizes_setReg hrel dst .top _ trivial
+      | exact v2 => rw [hea] at hs; rw [abs_exact_eq hs]; exact AmdCertAbsState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
       | shifted v2 =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src2 with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d2 =>
-              rw [hd] at hs
-              apply AmdCertAbsState.concretizes_setReg hrel dst
-              intro l; dsimp only
-              calc d2 l + UInt32.ofNat (l.val - 32)
-                  = (v2 l + base) + UInt32.ofNat (l.val - 32) := by rw [hs l]
-                _ = v2 l + (base + UInt32.ofNat (l.val - 32)) := by rw [uint32_add_assoc]
-                _ = v2 l + (UInt32.ofNat (l.val - 32) + base) := by rw [uint32_add_comm base]
-                _ = (v2 l + UInt32.ofNat (l.val - 32)) + base := by rw [← uint32_add_assoc]
+          rw [hea] at hs; rw [abs_shifted_eq hs]
+          exact AmdCertAbsState.concretizes_setReg hrel dst _ _ (fun l => by dsimp only; rw [uint32_add_assoc, uint32_add_comm base, ← uint32_add_assoc])
   | mov dst src =>
       exact AmdCertAbsState.concretizes_setReg hrel dst _ _ (abs.evalOperand_sound dyn base src hrel)
   | readfirstlane dst src =>
       have hs := abs.evalOperand_sound dyn base src hrel
       dsimp only [stepAmdCertAbs, AmdCertInstr.toAmdInstr, stepAmdInstr]
       cases hea : abs.evalOperand src with
-      | top =>
-          cases dyn.evalOperand src <;>
-          exact AmdCertAbsState.concretizes_setReg hrel dst .top _ trivial
-      | exact v =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d =>
-              rw [hd] at hs
-              apply AmdCertAbsState.concretizes_setReg hrel dst
-              intro _; exact hs ⟨0, by decide⟩
-      | shifted v =>
-          rw [hea] at hs
-          cases hd : dyn.evalOperand src with
-          | none => rw [hd] at hs; exact False.elim hs
-          | some d =>
-              rw [hd] at hs
-              apply AmdCertAbsState.concretizes_setReg hrel dst
-              intro _; exact hs ⟨0, by decide⟩
+      | top => cases dyn.evalOperand src <;> exact AmdCertAbsState.concretizes_setReg hrel dst .top _ trivial
+      | exact v => rw [hea] at hs; rw [abs_exact_eq hs]; exact AmdCertAbsState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
+      | shifted v => rw [hea] at hs; rw [abs_shifted_eq hs]; exact AmdCertAbsState.concretizes_setReg hrel dst _ _ (fun _ => rfl)
   | binOp op dst a b =>
       have ha := abs.evalOperand_sound dyn base a hrel
       have hb := abs.evalOperand_sound dyn base b hrel
@@ -3593,21 +3135,9 @@ theorem stepAmdCertAbs_sound (abs : AmdCertAbsState) (dyn : AmdWaveState)
       | some em =>
           rw [hem] at hm
           cases hea : abs.evalOperand a <;> cases heb : abs.evalOperand b
-          all_goals try (
-            cases dyn.evalOperand a <;> cases dyn.evalOperand b <;>
-            exact ⟨hrel.1, hrel.2.1, trivial⟩)
-          rw [hea] at ha; rw [heb] at hb
-          cases hda : dyn.evalOperand a with
-          | none => rw [hda] at ha; exact False.elim ha
-          | some d1 =>
-              cases hdb : dyn.evalOperand b with
-              | none => rw [hdb] at hb; exact False.elim hb
-              | some d2 =>
-                  rw [hda] at ha; rw [hdb] at hb
-                  have hd1 : d1 = _ := funext ha
-                  have hd2 : d2 = _ := funext hb
-                  subst hd1; subst hd2
-                  exact ⟨hrel.1, hrel.2.1, by simp [hm]⟩
+          all_goals try (cases dyn.evalOperand a <;> cases dyn.evalOperand b <;> exact ⟨hrel.1, hrel.2.1, trivial⟩)
+          rw [hea] at ha; rw [heb] at hb; rw [abs_exact_eq ha, abs_exact_eq hb]
+          exact ⟨hrel.1, hrel.2.1, by simp [hm]⟩
   | movExecHalf isHi val =>
       have hm := hrel.2.2
       dsimp only [stepAmdCertAbs, AmdCertInstr.toAmdInstr, stepAmdInstr]
@@ -3643,116 +3173,26 @@ theorem amd_ast_cert_theorem (arch : AmdGpuArch) (abs : AmdCertAbsState) (prog :
     (hchk : checkAmdCertAstBcf arch abs prog = true) :
     AmdCertAstSound arch abs prog := by
   induction prog generalizing abs with
-  | nil =>
-      intro _ _ _ _ _
-      trivial
+  | nil => intro _ _ _ _ _; trivial
   | cons ins rest ih =>
       intro base halign hbase dyn hrel
       simp only [checkAmdCertAstBcf, Bool.and_eq_true] at hchk
       rcases hchk with ⟨hhere, hrest⟩
-      have h256 : base.toNat % 256 = 0 := by
-        have h8 : base.toNat % 2 ^ 8 = 0 := mod_pow2_of_ge hlo halign
-        simpa using h8
       simp only [List.map_cons]
       unfold AllSlicedSitesBcf
       constructor
       · cases ins with
-        | dsMem w kind addrOp offs dstInv? =>
-            dsimp only [AmdCertInstr.toAmdInstr] at hhere ⊢
-            cases hda : dyn.evalOperand addrOp with
-            | none => trivial
-            | some d =>
-                have hmaskMono := abs.effExecMask_mono dyn base hrel
-                have hop := abs.evalOperand_sound dyn base addrOp hrel
-                rw [hda] at hop
-                have hsingleList : ∀ (offsL : List Nat),
-                    (if isAtMostOneLane64 abs.effExecMask then true
-                     else match abs.evalOperand addrOp with
-                       | .exact va => offsL.all fun off =>
-                           (fastMaskedAmdLdsStats arch kind w abs.effExecMask (amdSiteAddrFn va off)).1
-                       | .shifted va => offsL.all fun off =>
-                           (fastMaskedAmdLdsStats arch kind w abs.effExecMask (amdSiteAddrFn va off)).1 &&
-                           (List.finRange 64).all (fun l => decide (amdSiteAddrFn va off l < 2 ^ 31))
-                       | .top => false) = true →
-                    ∀ off ∈ offsL, MaskedAmdLdsConflictFree arch kind w dyn.execMask (amdSiteAddrFn d off) := by
-                  intro offsL hok off hoff
-                  apply maskedAmdLdsConflictFree_mono arch kind w dyn.execMask abs.effExecMask _ hmaskMono
-                  by_cases hone : isAtMostOneLane64 abs.effExecMask = true
-                  · exact maskedAmdLdsConflictFree_of_isAtMostOneLane64 arch kind w _ _ hone
-                  · simp only [hone, Bool.false_eq_true, ite_false] at hok
-                    cases ha : abs.evalOperand addrOp with
-                    | top => rw [ha] at hok; cases hok
-                    | exact va =>
-                        rw [ha] at hok hop
-                        rw [List.all_eq_true] at hok
-                        have hd : d = va := funext hop
-                        rw [hd]
-                        exact (fastMaskedAmdLdsStats_bcf_iff arch kind w _ _).mp (hok off hoff)
-                    | shifted va =>
-                        rw [ha] at hok hop
-                        rw [List.all_eq_true] at hok
-                        have hpair := hok off hoff
-                        rw [Bool.and_eq_true] at hpair
-                        have hbcf := (fastMaskedAmdLdsStats_bcf_iff arch kind w _ _).mp hpair.1
-                        have hlt : ∀ l, amdSiteAddrFn va off l < 2 ^ 31 := by
-                          have h' := hpair.2
-                          simp only [List.all_eq_true, List.mem_finRange, decide_eq_true_eq,
-                                     forall_const] at h'
-                          exact h'
-                        have hd : d = fun l => va l + base := funext hop
-                        rw [hd]
-                        exact (maskedAmdLdsConflictFree_amdSite_shifted arch kind w _ va off base
-                          h256 hbase hlt).mpr hbcf
-                cases offs with
-                | nil =>
-                    intro off hoff; cases hoff
-                | cons o0 tl =>
-                    cases tl with
-                    | nil => exact hsingleList [o0] hhere
-                    | cons o1 tl2 =>
-                        cases tl2 with
-                        | nil =>
-                            dsimp only at hhere ⊢
-                            apply maskedAmdDualLdsConflictFree_mono arch kind w dyn.execMask abs.effExecMask
-                              _ _ hmaskMono
-                            by_cases hemp : ((abs.effExecMask &&& fullWaveMask64) == 0) = true
-                            · exact maskedAmdDualLdsConflictFree_of_emptyMask64 arch kind w _ _ _ hemp
-                            · simp only [hemp, Bool.false_eq_true, ite_false] at hhere
-                              cases ha : abs.evalOperand addrOp with
-                              | top => rw [ha] at hhere; cases hhere
-                              | exact va =>
-                                  rw [ha] at hhere hop
-                                  have hd : d = va := funext hop
-                                  rw [hd]
-                                  exact (fastMaskedAmdDualLdsStats_bcf_iff arch kind w _ _ _).mp hhere
-                              | shifted va =>
-                                  rw [ha] at hhere hop
-                                  rw [Bool.and_eq_true] at hhere
-                                  have hbcf := (fastMaskedAmdDualLdsStats_bcf_iff arch kind w _ _ _).mp hhere.1
-                                  have hlt0 : ∀ l, amdSiteAddrFn va o0 l < 2 ^ 31 := by
-                                    intro l
-                                    have h' := hhere.2
-                                    simp only [List.all_eq_true, List.mem_finRange, Bool.and_eq_true,
-                                               decide_eq_true_eq, forall_const] at h'
-                                    exact (h' l).1
-                                  have hlt1 : ∀ l, amdSiteAddrFn va o1 l < 2 ^ 31 := by
-                                    intro l
-                                    have h' := hhere.2
-                                    simp only [List.all_eq_true, List.mem_finRange, Bool.and_eq_true,
-                                               decide_eq_true_eq, forall_const] at h'
-                                    exact (h' l).2
-                                  have hd : d = fun l => va l + base := funext hop
-                                  rw [hd]
-                                  exact (maskedAmdDualLdsConflictFree_amdSite_shifted arch kind w _ va o0 o1
-                                    base h256 hbase hlt0 hlt1).mpr hbcf
-                        | cons o2 tail =>
-                            exact hsingleList (o0 :: o1 :: o2 :: tail) hhere
+        | dsMem w kind addrOp offs _ =>
+            exact checkAmdDsSiteBcf_sound arch kind w offs _ _ _ _ base
+              (by simpa using mod_pow2_of_ge hlo halign) hbase
+              (abs.effExecMask_mono dyn base hrel) hhere
+              (abs.evalOperand_sound dyn base addrOp hrel)
         | _ => trivial
       · have hbits' : (stepAmdCertAbs abs ins).alignBits = abs.alignBits :=
           stepAmdCertAbs_alignBits abs ins
-        have hstep := stepAmdCertAbs_sound abs dyn base ins (by omega) halign hrel
         exact ih (stepAmdCertAbs abs ins) (by omega) (by omega) hrest base
-          (by rw [hbits']; exact halign) hbase (stepAmdInstr dyn ins.toAmdInstr) hstep
+          (by rw [hbits']; exact halign) hbase (stepAmdInstr dyn ins.toAmdInstr)
+          (stepAmdCertAbs_sound abs dyn base ins (by omega) halign hrel)
 
 /-! ### 7. Kernel-Checked End-to-End Certificate Smoke Theorems (Zero `String`s) -/
 

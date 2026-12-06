@@ -144,7 +144,7 @@ runs:
             findings_to_sarif,
             load_baseline,
         )
-        from tilecert.ergonomics import compile_cu_to_ptx, compile_hip_to_asm
+        from tilecert.cli import compile_cu_to_ptx, compile_hip_to_asm
 
         tilecert_bin = os.environ["TILECERT_BIN"]
         raw_files = os.environ.get("INPUT_FILES", "")
