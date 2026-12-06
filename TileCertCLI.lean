@@ -199,16 +199,16 @@ private def printUsage : IO Unit := do
   IO.println "Usage:"
   IO.println "  tilecert-lean parse  --layout \"<expr>\""
   IO.println "  tilecert-lean check  [--arch sm90|sm100] [--width <w>] [--elem-bytes N] [--access-mode linear|col] [--eval-idx I] --layout \"<expr>\""
-  IO.println "  tilecert-lean scan   <file> [--arch sm90|sm100]"
+  IO.println "  tilecert-lean scan   <file> [--arch sm90|sm100] [--format sarif]"
   IO.println "  tilecert-lean export --name <Name> [--arch sm90|sm100] [--width <w>] [--tma <mode>] [--elem-bytes N] [--allow-unverified] --layout \"<expr>\" [-o <out.hpp>]"
   IO.println "  tilecert-lean check-2d --kind <fi128|tl-cdna|swizzle> --rows R --cols C [--limit L] [--vec V] [--per-phase P] [--max-phase M] [--swizzle B,M,S]"
   IO.println "  tilecert-lean check-tma --arch sm90|sm100 --mode <DISABLE|SW32|SW64|SW128|SW128_32B|SW128_64B> --base <bytes>"
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
-  IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
-  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--hot-only] [--emit-cert Out.lean]"
-  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--hot-only] [--emit-cert Out.lean]"
-  IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
+  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--format sarif] [--hot-only] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--format sarif] [--hot-only] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--format sarif] [--suggest-fix] [--emit-cert Out.lean]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -249,7 +249,7 @@ private def parseAmdOptTarget? (s : String) : Option AmdOptTarget :=
   match s.toLower with
   | "cdna3" | "gfx942" | "gfx940" | "gfx941" | "mi300" | "mi300x" => some .cdna3
   | "cdna4" | "gfx950" | "mi350" | "mi350x" | "mi355" => some .cdna4
-  | "cdna34" | "cdna3_and_4" | "cdna3+4" | "cdna" => some .cdna3And4
+  | "cdna34" | "cdna3and4" | "cdna3_and_4" | "cdna3+4" | "cdna" => some .cdna3And4
   | _ => none
 
 private def toAmdLdsWidth (w : AccessWidth) : AmdLdsWidth :=
@@ -350,6 +350,7 @@ private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
       | none => .error s!"invalid --buf-bytes '{v}'"
   | "--out-hpp" :: v :: rest => parseFlags rest { opts with outHpp := some v }
   | "--out-lean" :: v :: rest => parseFlags rest { opts with outLean := some v }
+  | "--format" :: v :: rest => parseFlags rest { opts with tmaOverride := some v }
   | flag :: rest =>
       if flag.startsWith "-" then .error s!"unknown flag '{flag}'"
       else parseFlags rest { opts with positional := opts.positional ++ [flag] }
@@ -402,32 +403,116 @@ private def cmdCheck (args : List String) : IO UInt32 := do
               | _, _ => pure ()
               return (if res.passed then 0 else 1)
 
+private def sarifEsc (s : String) : String :=
+  let s1 := s.replace "\\" "\\\\"
+  let s2 := s1.replace "\"" "\\\""
+  let s3 := s2.replace "\n" "\\n"
+  s3.replace "\r" ""
+
+private structure SarifFinding where
+  ruleId  : String
+  level   : String  -- "error" | "warning" | "note"
+  message : String
+  uri     : String
+  line    : Nat := 1
+
+private def emitSarifJson (findings : List SarifFinding) : String :=
+  let resultsJson := findings.map fun f =>
+    "{\"ruleId\":\"" ++ sarifEsc f.ruleId ++
+    "\",\"level\":\"" ++ sarifEsc f.level ++
+    "\",\"message\":{\"text\":\"" ++ sarifEsc f.message ++
+    "\"},\"locations\":[{\"physicalLocation\":{\"artifactLocation\":{\"uri\":\"" ++ sarifEsc f.uri ++
+    "\"},\"region\":{\"startLine\":" ++ toString (max 1 f.line) ++ "}}}]}"
+  "{\"$schema\":\"https://json.schemastore.org/sarif-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"TileCert\",\"version\":\"0.1.0\",\"informationUri\":\"https://github.com/djsaunde/tilecert\",\"rules\":[" ++
+  "{\"id\":\"tilecert/bank-conflict\",\"shortDescription\":{\"text\":\"Shared-memory / LDS bank conflict\"}}," ++
+  "{\"id\":\"tilecert/bounds-violation\",\"shortDescription\":{\"text\":\"Shared-memory / LDS out-of-bounds access\"}}," ++
+  "{\"id\":\"tilecert/uninit-read\",\"shortDescription\":{\"text\":\"Read of uninitialized shared memory / LDS\"}}," ++
+  "{\"id\":\"tilecert/alignment-trap\",\"shortDescription\":{\"text\":\"Misaligned shared-memory / LDS access\"}}," ++
+  "{\"id\":\"tilecert/write-race\",\"shortDescription\":{\"text\":\"Concurrent write collision in shared memory / LDS\"}}," ++
+  "{\"id\":\"tilecert/tmem-error\",\"shortDescription\":{\"text\":\"Blackwell TMEM allocation, packing, or sync error\"}}," ++
+  "{\"id\":\"tilecert/invalid-swizzle\",\"shortDescription\":{\"text\":\"Invalid CuTe Swizzle parameter invariant\"}}" ++
+  "]}},\"results\":[" ++ String.intercalate "," resultsJson ++ "]}]}"
+
+private def formatGf2XorExpr (g : AmdGf2Xor) : String :=
+  let term1 := if g.mask1 == 0 then "" else s!"(row & {g.mask1})"
+  let term2 := if g.mask2 == 0 then "" else
+    if g.shift2 == 0 then s!"(row & {g.mask2})" else s!"((row >> {g.shift2}) & {g.mask2})"
+  let core :=
+    if term1.isEmpty then term2
+    else if term2.isEmpty then term1
+    else s!"({term1} ^ {term2})"
+  let shifted := if g.outShift == 0 then core else s!"({core} << {g.outShift})"
+  s!"off ^ ((({shifted}) & {g.colMask}) << {g.vecShift})  /* row = off >> {g.rowShift} */"
+
+private def suggestAmdFixStr (arch : AmdGpuArch) (w : AmdLdsWidth) (sampleAddrs : Array Nat) (bufBytes : Nat) : Option String :=
+  if sampleAddrs.size < 64 then none
+  else
+    let addrs : Fin 64 → Nat := fun l => sampleAddrs[l.val]?.getD 0
+    let target : AmdOptTarget := match arch with | .cdna3 => .cdna3 | .cdna4 => .cdna4
+    match optimizeAmdWave target w addrs bufBytes with
+    | some res =>
+        match res.rewrite with
+        | .identity => none
+        | .swizzle sw => some s!"Swizzle<{sw.B},{sw.M},{sw.S}> (stalls CDNA3:{res.beforeStallsCdna3}->{res.afterStallsCdna3}, CDNA4:{res.beforeStallsCdna4}->{res.afterStallsCdna4})"
+        | .gf2Xor g => some s!"GF2_XOR {formatGf2XorExpr g} (stalls CDNA3:{res.beforeStallsCdna3}->{res.afterStallsCdna3}, CDNA4:{res.beforeStallsCdna4}->{res.afterStallsCdna4})"
+        | .rotating p v => some s!"ROTATING(period={p}, vecBytes={v})"
+        | .pad p => some s!"PAD_BYTES(+{p}B)"
+    | none => none
+
+private def suggestPtxFixStr (archStr : String) (w : AccessWidth) (sampleAddrs : Array Nat) : Option String :=
+  if sampleAddrs.size < 32 then none
+  else
+    let addrs : Fin 32 → Nat := fun l => sampleAddrs[l.val]?.getD 0
+    let arch : GpuArch :=
+      if archStr.startsWith "sm_10" || archStr.startsWith "sm_12" then .sm100
+      else if archStr.startsWith "sm_9" then .sm90
+      else .sm80
+    let rep := optimizeWarpSwizzle arch w addrs none
+    if rep.verifiedBcf then
+      match rep.strategy with
+      | .swizzle sw _ => some s!"Swizzle<{sw.B},{sw.M},{sw.S}> (maxWay {rep.origMaxWay}->{rep.newMaxWay}, excess {rep.origExcess}->{rep.newExcess})"
+      | .padStride p _ => some s!"PAD_STRIDE(+{p} elems, maxWay {rep.origMaxWay}->{rep.newMaxWay})"
+      | _ => none
+    else none
+
 private def cmdScan (args : List String) : IO UInt32 := do
   match parseFlags args with
   | .error e => IO.eprintln s!"ERROR: {e}"; return 2
   | .ok opts =>
       let some filePath := opts.positional.head? | do
         IO.eprintln "ERROR: missing <file> path for scan"; return 2
+      let sarifMode := opts.tmaOverride == some "sarif"
       let content ← IO.FS.readFile filePath
       let decls := scanSource content
       let mut passedCount : Nat := 0
       let mut failedCount : Nat := 0
-      IO.println s!"SCAN_FILE={filePath}"
-      IO.println s!"ARCH={archName opts.arch}"
-      IO.println s!"FOUND={decls.length}"
+      let mut sarifFindings : List SarifFinding := []
+      if !sarifMode then
+        IO.println s!"SCAN_FILE={filePath}"
+        IO.println s!"ARCH={archName opts.arch}"
+        IO.println s!"FOUND={decls.length}"
       for d in decls do
         match verifyExpr d.expr opts.arch opts.elemBytes opts.width opts.accessMode with
         | .ok res =>
             if res.passed then
               passedCount := passedCount + 1
-              IO.println s!"  [PASS] line {d.line} ({d.sourceKind}) {d.name}: {res.diagnostic}"
+              if !sarifMode then
+                IO.println s!"  [PASS] line {d.line} ({d.sourceKind}) {d.name}: {res.diagnostic}"
             else
               failedCount := failedCount + 1
-              IO.println s!"  [FAIL] line {d.line} ({d.sourceKind}) {d.name}: {res.diagnostic}"
+              let rid := if !res.swizzleValid then "tilecert/invalid-swizzle" else "tilecert/bank-conflict"
+              sarifFindings := sarifFindings ++ [{ ruleId := rid, level := "error", message := s!"({d.sourceKind}) {d.name}: {res.diagnostic}", uri := filePath, line := d.line }]
+              if !sarifMode then
+                IO.println s!"  [FAIL] line {d.line} ({d.sourceKind}) {d.name}: {res.diagnostic}"
         | .error e =>
             failedCount := failedCount + 1
-            IO.println s!"  [FAIL] line {d.line} ({d.sourceKind}) {d.name}: {e}"
-      IO.println s!"SUMMARY: passed={passedCount} failed={failedCount} total={decls.length}"
+            sarifFindings := sarifFindings ++ [{ ruleId := "tilecert/invalid-swizzle", level := "error", message := s!"({d.sourceKind}) {d.name}: {e}", uri := filePath, line := d.line }]
+            if !sarifMode then
+              IO.println s!"  [FAIL] line {d.line} ({d.sourceKind}) {d.name}: {e}"
+      if sarifMode then
+        IO.println (emitSarifJson sarifFindings)
+      else
+        IO.println s!"SUMMARY: passed={passedCount} failed={failedCount} total={decls.length}"
       return (if failedCount == 0 then 0 else 1)
 
 private def cmdExport (args : List String) : IO UInt32 := do
@@ -745,6 +830,11 @@ private def emitAmdOptimizeSummary (res : AmdOptResult) (w : AmdLdsWidth) : IO U
   | .swizzle sw =>
       IO.println "STRATEGY=SWIZZLE"
       IO.println s!"SWIZZLE={formatSwizzle sw}"
+  | .gf2Xor g =>
+      IO.println "STRATEGY=GF2_XOR"
+      IO.println s!"GF2_XOR={formatGf2XorExpr g}"
+      IO.println s!"ROW_BYTES={g.rowBytes}"
+      IO.println s!"VEC_BYTES={g.vecBytes}"
   | .rotating period vecBytes =>
       IO.println "STRATEGY=ROTATING"
       IO.println s!"PERIOD={period}"
@@ -1066,7 +1156,9 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let mut filePath : Option String := none
   let mut archOpt : Option AmdGpuArch := none
   let mut jsonMode := false
+  let mut sarifMode := false
   let mut hotOnly := false
+  let mut suggestFix := false
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
   let mut baselinePath : Option String := none
@@ -1078,7 +1170,11 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         | some a => archOpt := some a; rest := tl
         | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
     | "--json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
+    | "--format" :: "json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
     | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | "--suggest-fix" :: tl => suggestFix := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
     | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
     | "--max-cert-sites" :: v :: tl =>
@@ -1091,6 +1187,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         else
           filePath := some tok; rest := tl
     | [] => break
+  let defaultUri := filePath.getD "<stdin>"
   let text ←
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
@@ -1098,7 +1195,32 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let kernels := auditAmdAsmText text archOpt
   if let some cp := certOut then
     IO.FS.writeFile cp (emitAmdLeanCert kernels maxCertSites)
-  if jsonMode then
+  if sarifMode then
+    let mut findings : List SarifFinding := []
+    for k in kernels do
+      for s in k.sites do
+        let uri := s.sourceFile.getD defaultUri
+        let ln := s.sourceLine.getD 1
+        if !s.boundsOk then
+          findings := findings ++ [{ ruleId := "tilecert/bounds-violation", level := "error", message := s!"{k.name}: {s.opcode} LDS out-of-bounds access", uri := uri, line := ln }]
+        if s.uninitRead then
+          findings := findings ++ [{ ruleId := "tilecert/uninit-read", level := "error", message := s!"{k.name}: {s.opcode} reads uninitialized LDS", uri := uri, line := ln }]
+        if !s.aligned then
+          findings := findings ++ [{ ruleId := "tilecert/alignment-trap", level := "error", message := s!"{k.name}: {s.opcode} misaligned LDS access", uri := uri, line := ln }]
+        if s.writeCollision then
+          findings := findings ++ [{ ruleId := "tilecert/write-race", level := "error", message := s!"{k.name}: {s.opcode} concurrent LDS write collision", uri := uri, line := ln }]
+        if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+          let fixSuffix :=
+            if suggestFix then
+              match suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes with
+              | some f => s!" | suggested fix: {f}"
+              | none => ""
+            else ""
+          findings := findings ++ [{ ruleId := "tilecert/bank-conflict", level := "warning", message := s!"{k.name}: {s.opcode} LDS bank conflict (maxWay={s.maxWay}, stalls={s.excessWavefronts}){fixSuffix}", uri := uri, line := ln }]
+      for e in k.errors do
+        findings := findings ++ [{ ruleId := "tilecert/bounds-violation", level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
+    IO.println (emitSarifJson findings)
+  else if jsonMode then
     IO.println (auditAmdResultsToJson kernels)
   else
     let mut totSites := 0
@@ -1113,6 +1235,12 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       let shownConf := if hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
       let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
       IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
+      if suggestFix then
+        for s in k.sites do
+          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+            match suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes with
+            | some f => IO.println s!"  FIX pc={s.pc} ({s.opcode}): {f}"
+            | none => pure ()
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
@@ -1123,7 +1251,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     let baseKeys := extractBaselineKeysFromJson baseTxt
     let curKeys := amdCurrentFindingKeys kernels
     let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
-    if !jsonMode then
+    if !jsonMode && !sarifMode then
       IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
     return (if newKeys.isEmpty then 0 else 1)
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
@@ -1134,7 +1262,9 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let mut arch : String := "sm_100a"
   let mut maxSites : Nat := 64
   let mut jsonMode := false
+  let mut sarifMode := false
   let mut hotOnly := false
+  let mut suggestFix := false
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
   let mut baselinePath : Option String := none
@@ -1148,7 +1278,11 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         | some n => maxSites := n; rest := tl
         | none => IO.eprintln s!"ERROR: invalid --max-sites '{v}'"; return 2
     | "--json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
+    | "--format" :: "json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
     | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | "--suggest-fix" :: tl => suggestFix := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
     | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
     | "--align-arg" :: v :: tl =>
@@ -1168,6 +1302,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         else
           filePath := some tok; rest := tl
     | [] => break
+  let defaultUri := filePath.getD "<stdin>"
   let text ←
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
@@ -1175,7 +1310,33 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let kernels := auditPtxText text arch maxSites alignedArgs
   if let some cp := certOut then
     IO.FS.writeFile cp (emitPtxLeanCert kernels maxCertSites)
-  if jsonMode then
+  if sarifMode then
+    let mut findings : List SarifFinding := []
+    for k in kernels do
+      for s in k.sites do
+        let uri := s.sourceFile.getD defaultUri
+        let ln := s.sourceLine.getD 1
+        if !s.boundsOk then
+          findings := findings ++ [{ ruleId := "tilecert/bounds-violation", level := "error", message := s!"{k.name}: {s.opcode} shared-memory out-of-bounds access", uri := uri, line := ln }]
+        if s.uninitRead then
+          findings := findings ++ [{ ruleId := "tilecert/uninit-read", level := "error", message := s!"{k.name}: {s.opcode} reads uninitialized shared memory", uri := uri, line := ln }]
+        if s.misaligned then
+          findings := findings ++ [{ ruleId := "tilecert/alignment-trap", level := "error", message := s!"{k.name}: {s.opcode} misaligned shared-memory access", uri := uri, line := ln }]
+        if s.writeRace then
+          findings := findings ++ [{ ruleId := "tilecert/write-race", level := "error", message := s!"{k.name}: {s.opcode} concurrent shared-memory write race", uri := uri, line := ln }]
+        if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+          let fixSuffix :=
+            if suggestFix then
+              match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
+              | some f => s!" | suggested fix: {f}"
+              | none => ""
+            else ""
+          findings := findings ++ [{ ruleId := "tilecert/bank-conflict", level := "warning", message := s!"{k.name}: {s.opcode} bank conflict (maxWay={s.maxWay}, excess={s.excessWavefronts}){fixSuffix}", uri := uri, line := ln }]
+      for e in k.errors do
+        let rid := if (e.splitOn "TMEM").length > 1 || (e.splitOn "tmem").length > 1 || (e.splitOn "cta_group").length > 1 then "tilecert/tmem-error" else "tilecert/bounds-violation"
+        findings := findings ++ [{ ruleId := rid, level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
+    IO.println (emitSarifJson findings)
+  else if jsonMode then
     IO.println (auditPtxResultsToJson kernels)
   else
     let mut totSites := 0
@@ -1190,6 +1351,12 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       let shownConf := if hotOnly then k.smemSitesHotConf else k.smemSitesConf
       let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
       IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
+      if suggestFix then
+        for s in k.sites do
+          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+            match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
+            | some f => IO.println s!"  FIX pc={s.pc} ({s.opcode}): {f}"
+            | none => pure ()
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
@@ -1200,7 +1367,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     let baseKeys := extractBaselineKeysFromJson baseTxt
     let curKeys := ptxCurrentFindingKeys kernels
     let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
-    if !jsonMode then
+    if !jsonMode && !sarifMode then
       IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
     return (if newKeys.isEmpty then 0 else 1)
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
@@ -1210,12 +1377,18 @@ private def cmdAuditTtgir (args : List String) : IO UInt32 := do
   let mut filePath : Option String := none
   let mut arch : String := "auto"
   let mut jsonMode := false
+  let mut sarifMode := false
+  let mut suggestFix := false
   let mut certOut : Option String := none
   let mut rest := args
   while !rest.isEmpty do
     match rest with
     | "--arch" :: v :: tl => arch := v; rest := tl
     | "--json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
+    | "--format" :: "json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
+    | "--suggest-fix" :: tl => suggestFix := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
     | tok :: tl =>
         if tok != "-" && tok.startsWith "-" then
@@ -1230,7 +1403,49 @@ private def cmdAuditTtgir (args : List String) : IO UInt32 := do
   let res := auditTtgirText text arch
   if let some cp := certOut then
     IO.FS.writeFile cp (emitTtgirCertLean res srcName)
-  if jsonMode then
+  let ttgirSuggest (s : TtgirSharedAllocSite) : Option String :=
+    if !suggestFix || s.bcf then none
+    else
+      match s.shapePerCTA with
+      | [r, c] =>
+          let eb := max 1 (s.elemBits / 8)
+          if res.arch.startsWith "gfx9" then
+            let tgt : AmdOptTarget := if res.arch == "gfx950" then .cdna4 else .cdna3
+            match optimizeAmdTile2D tgt r c eb .b128 with
+            | some o =>
+                match o.rewrite with
+                | .swizzle sw => some s!"Swizzle<{sw.B},{sw.M},{sw.S}>"
+                | .gf2Xor g => some s!"GF2_XOR {formatGf2XorExpr g}"
+                | .rotating p v => some s!"ROTATING(period={p}, vecBytes={v})"
+                | .pad p => some s!"PAD_BYTES(+{p}B)"
+                | .identity => none
+            | none => none
+          else
+            let gArch : GpuArch := if res.arch.startsWith "sm_10" || res.arch.startsWith "sm_12" then .sm100 else .sm90
+            let rep := optimizeTile2DColumn gArch .ldmatrix_x4 r c eb
+            if rep.verifiedBcf then
+              match rep.strategy with
+              | .swizzle sw _ => some s!"Swizzle<{sw.B},{sw.M},{sw.S}> (maxWay {rep.origMaxWay}->{rep.newMaxWay})"
+              | .padStride p _ => some s!"PAD_STRIDE(+{p} elems)"
+              | _ => none
+            else none
+      | _ => none
+  if sarifMode then
+    let mut findings : List SarifFinding := []
+    for s in res.sharedAllocs do
+      if !s.valid then
+        findings := findings ++ [{ ruleId := "tilecert/invalid-swizzle", level := "error", message := s!"{s.kernelName}: invalid shared encoding {s.encName} shape={s.shapePerCTA}", uri := srcName, line := s.lineNo }]
+      else if !s.bcf then
+        let fixSuffix := match ttgirSuggest s with | some f => s!" | suggested fix: {f}" | none => ""
+        findings := findings ++ [{ ruleId := "tilecert/bank-conflict", level := "warning", message := s!"{s.kernelName}: {s.encName} shape={s.shapePerCTA} stall={s.stallMetric}{fixSuffix}", uri := srcName, line := s.lineNo }]
+    for t in res.tmemAllocs do
+      if !t.valid then
+        findings := findings ++ [{ ruleId := "tilecert/tmem-error", level := "error", message := s!"{t.kernelName}: invalid TMEM alloc {t.encName} shape={t.shape} cols={t.requiredCols}", uri := srcName, line := t.lineNo }]
+    for e in res.errors do
+      let rid := if (e.splitOn "TMEM").length > 1 then "tilecert/tmem-error" else "tilecert/bounds-violation"
+      findings := findings ++ [{ ruleId := rid, level := "error", message := e, uri := srcName, line := 1 }]
+    IO.println (emitSarifJson findings)
+  else if jsonMode then
     IO.println (ttgirModuleResultToJson res srcName)
   else
     let tag := if !res.errors.isEmpty then "FAIL" else if !res.warnings.isEmpty then "WARN" else "PASS"
@@ -1238,6 +1453,8 @@ private def cmdAuditTtgir (args : List String) : IO UInt32 := do
     for s in res.sharedAllocs do
       let stag := if !s.valid then "ERR" else if !s.bcf then "CONF" else "BCF"
       IO.println s!"  [{stag}] line {s.lineNo} ({s.kernelName}): {s.encName} shapePerCTA={s.shapePerCTA} bytes={s.totalBytes}B stall={s.stallMetric}"
+      if let some f := ttgirSuggest s then
+        IO.println s!"    FIX: {f}"
     for t in res.tmemAllocs do
       let ttag := if t.valid then "OK" else "ERR"
       IO.println s!"  [TMEM:{ttag}] line {t.lineNo} ({t.kernelName}): {t.encName} shape={t.shape} blockM={t.enc.blockM} blockN={t.enc.blockN} colStride={t.enc.colStride} twoCTAs={t.enc.twoCTAs} cols={t.requiredCols}"

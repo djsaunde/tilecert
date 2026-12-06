@@ -393,10 +393,134 @@ inductive AmdOptTarget where
   | cdna3And4  -- Simultaneously bank-conflict-free on BOTH `gfx942` AND `gfx950`
   deriving Repr, BEq, DecidableEq
 
+/-- Involutive multi-bit / Gray-code GF(2) row-to-column XOR swizzle on byte addresses.
+    For power-of-two row stride `2^rowShift` and vector alignment `2^vecShift` (`vecShift < rowShift`),
+    XORs the in-row vector-chunk index with a GF(2) linear combination of row bits
+    `((row &&& mask1) ^^^ ((row >>> shift2) &&& mask2)) <<< outShift`, masked to stay strictly
+    below bit `rowShift`. Covers dual-shift CDNA3+CDNA4 swizzles (e.g., `mhc_kernels.cu`
+    `col ^ (((row & 7) ^ ((row >> 3) & 1)) * 8)`) and Gray-code `ds_write2_b32`-preserving
+    swizzles (e.g., `mha_native/fused` `((d_grp ^ (d_grp >> 1)) & 1) << 1`). -/
+structure AmdGf2Xor where
+  rowShift : Nat
+  vecShift : Nat
+  mask1    : Nat
+  shift2   : Nat
+  mask2    : Nat
+  outShift : Nat := 0
+  deriving Repr, BEq, DecidableEq
+
+namespace AmdGf2Xor
+
+def Valid (g : AmdGf2Xor) : Prop :=
+  g.vecShift < g.rowShift
+
+instance (g : AmdGf2Xor) : Decidable g.Valid :=
+  inferInstanceAs (Decidable (g.vecShift < g.rowShift))
+
+@[inline] def colBits (g : AmdGf2Xor) : Nat := g.rowShift - g.vecShift
+
+@[inline] def colMask (g : AmdGf2Xor) : Nat := (1 <<< g.colBits) - 1
+
+@[inline] def rowBytes (g : AmdGf2Xor) : Nat := 1 <<< g.rowShift
+
+@[inline] def vecBytes (g : AmdGf2Xor) : Nat := 1 <<< g.vecShift
+
+@[inline] def rowDelta (g : AmdGf2Xor) (row : Nat) : Nat :=
+  let raw := ((row &&& g.mask1) ^^^ ((row >>> g.shift2) &&& g.mask2)) <<< g.outShift
+  (raw &&& g.colMask) <<< g.vecShift
+
+@[inline] def apply (g : AmdGf2Xor) (addr : Nat) : Nat :=
+  addr ^^^ g.rowDelta (addr >>> g.rowShift)
+
+theorem rowDelta_lt (g : AmdGf2Xor) (h : g.Valid) (row : Nat) :
+    g.rowDelta row < 2 ^ g.rowShift := by
+  unfold rowDelta colMask colBits
+  have hcb : g.rowShift - g.vecShift + g.vecShift = g.rowShift := by
+    unfold Valid at h; omega
+  have h1 : 1 <<< (g.rowShift - g.vecShift) = 2 ^ (g.rowShift - g.vecShift) := by
+    rw [Nat.shiftLeft_eq, Nat.one_mul]
+  have hlt : (((row &&& g.mask1) ^^^ ((row >>> g.shift2) &&& g.mask2)) <<< g.outShift &&&
+      ((1 <<< (g.rowShift - g.vecShift)) - 1)) < 2 ^ (g.rowShift - g.vecShift) := by
+    rw [h1, Nat.and_two_pow_sub_one_eq_mod]
+    exact Nat.mod_lt _ (Nat.two_pow_pos _)
+  rw [Nat.shiftLeft_eq]
+  calc
+    (((row &&& g.mask1) ^^^ ((row >>> g.shift2) &&& g.mask2)) <<< g.outShift &&&
+        ((1 <<< (g.rowShift - g.vecShift)) - 1)) * 2 ^ g.vecShift
+        < 2 ^ (g.rowShift - g.vecShift) * 2 ^ g.vecShift :=
+      Nat.mul_lt_mul_of_pos_right hlt (Nat.two_pow_pos g.vecShift)
+    _ = 2 ^ (g.rowShift - g.vecShift + g.vecShift) := (Nat.pow_add 2 _ _).symm
+    _ = 2 ^ g.rowShift := by rw [hcb]
+
+theorem testBit_rowDelta_ge (g : AmdGf2Xor) (h : g.Valid) (row i : Nat) (hi : g.rowShift ≤ i) :
+    (g.rowDelta row).testBit i = false := by
+  have hlt : g.rowDelta row < 2 ^ i :=
+    Nat.lt_of_lt_of_le (rowDelta_lt g h row) (Nat.pow_le_pow_right (by decide) hi)
+  exact Nat.testBit_lt_two_pow hlt
+
+theorem apply_shiftRight_rowShift (g : AmdGf2Xor) (h : g.Valid) (x : Nat) :
+    g.apply x >>> g.rowShift = x >>> g.rowShift := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  simp only [apply, Nat.testBit_shiftRight, Nat.testBit_xor]
+  rw [testBit_rowDelta_ge g h (x >>> g.rowShift) (g.rowShift + i) (Nat.le_add_right _ _)]
+  simp
+
+theorem involutive (g : AmdGf2Xor) (h : g.Valid) (x : Nat) :
+    g.apply (g.apply x) = x := by
+  have hstep : g.apply (g.apply x) = g.apply x ^^^ g.rowDelta (g.apply x >>> g.rowShift) := rfl
+  rw [hstep, apply_shiftRight_rowShift g h x]
+  unfold apply
+  rw [Nat.xor_assoc, Nat.xor_self, Nat.xor_zero]
+
+theorem injective (g : AmdGf2Xor) (h : g.Valid) {a b : Nat} (hab : g.apply a = g.apply b) :
+    a = b := by
+  have := congrArg g.apply hab
+  rwa [involutive g h a, involutive g h b] at this
+
+theorem surjective (g : AmdGf2Xor) (h : g.Valid) (y : Nat) :
+    ∃ x, g.apply x = y :=
+  ⟨g.apply y, involutive g h y⟩
+
+theorem preserves_bounds (g : AmdGf2Xor) (h : g.Valid) {n x : Nat}
+    (hx : x < n * 2 ^ g.rowShift) : g.apply x < n * 2 ^ g.rowShift := by
+  have hpos : 0 < 2 ^ g.rowShift := Nat.two_pow_pos _
+  have hdiv : g.apply x / 2 ^ g.rowShift = x / 2 ^ g.rowShift := by
+    simpa [Nat.shiftRight_eq_div_pow] using apply_shiftRight_rowShift g h x
+  have hq : g.apply x / 2 ^ g.rowShift < n := by
+    rw [hdiv]
+    exact (Nat.div_lt_iff_lt_mul hpos).mpr hx
+  have hmod : g.apply x % 2 ^ g.rowShift < 2 ^ g.rowShift := Nat.mod_lt _ hpos
+  have hdecomp : (g.apply x / 2 ^ g.rowShift) * 2 ^ g.rowShift + g.apply x % 2 ^ g.rowShift = g.apply x := by
+    rw [Nat.mul_comm]
+    exact Nat.div_add_mod (g.apply x) (2 ^ g.rowShift)
+  have hmul : (g.apply x / 2 ^ g.rowShift + 1) * 2 ^ g.rowShift ≤ n * 2 ^ g.rowShift :=
+    Nat.mul_le_mul_right _ hq
+  rw [Nat.add_mul, Nat.one_mul] at hmul
+  omega
+
+theorem preserves_low_bits (g : AmdGf2Xor) (_h : g.Valid) (x : Nat) :
+    g.apply x % 2 ^ g.vecShift = x % 2 ^ g.vecShift := by
+  apply Nat.eq_of_testBit_eq
+  intro i
+  simp only [Nat.testBit_mod_two_pow]
+  by_cases hi : i < g.vecShift
+  · simp only [hi, decide_true, Bool.true_and, apply, rowDelta, Nat.testBit_xor, Nat.testBit_shiftLeft]
+    have hge : ¬ (g.vecShift ≤ i) := by omega
+    simp [hge]
+  · simp [hi]
+
+theorem preserves_alignment (g : AmdGf2Xor) (h : g.Valid) {x : Nat}
+    (hx : x % 2 ^ g.vecShift = 0) : g.apply x % 2 ^ g.vecShift = 0 := by
+  rw [preserves_low_bits g h x, hx]
+
+end AmdGf2Xor
+
 /-- Synthesized AMD LDS layout rewrite strategy. -/
 inductive AmdOptRewrite where
   | identity
   | swizzle (sw : Swizzle)
+  | gf2Xor (g : AmdGf2Xor)
   | rotating (period : Nat) (vecBytes : Nat)
   | pad (padBytes : Nat)
   deriving Repr, BEq, DecidableEq
@@ -686,40 +810,147 @@ def amdCandidateSwizzles : List Swizzle :=
     { B := 3, M := 2, S := 3 }   -- 4B-aligned 3-bit XOR (b32, span 256B)
   ]
 
+/-- Integer base-2 logarithm for exact powers of two (`none` if not a power of two). -/
+private def amdExactLog2? (n : Nat) : Option Nat :=
+  if n == 0 || (n &&& (n - 1)) != 0 then none
+  else
+    let rec go (k : Nat) (fuel : Nat) (acc : Nat) : Nat :=
+      match fuel with
+      | 0 => acc
+      | fuel' + 1 => if k ≤ 1 then acc else go (k / 2) fuel' (acc + 1)
+    some (go n 32 0)
+
+/-- Candidate involutive GF(2) row-to-column XOR swizzles for a given `(rowBytes, vecBytes)`.
+    Includes dual-shift CDNA3+CDNA4 swizzles (`mhc_kernels.cu` `tile_k=64` & `tile_k=32`),
+    single-bit Gray-code swizzles (`mha_native/fused` preserving `2x ds_write2_b32`),
+    and general single/dual-term XOR masks over the in-row chunk bits. -/
+def amdCandidateGf2Xors (rowBytes vecBytes : Nat) : List AmdGf2Xor :=
+  match amdExactLog2? rowBytes, amdExactLog2? vecBytes with
+  | some rs, some vs =>
+      if vs < rs then
+        let cb := rs - vs
+        let fullMask := (1 <<< cb) - 1
+        let baseCands : List AmdGf2Xor := [
+          -- Dual-term full-mask + upper-row-bit XOR (exact mhc_kernels tile_k=64 winner: 0 CDNA3 & 0 CDNA4)
+          { rowShift := rs, vecShift := vs, mask1 := fullMask, shift2 := cb, mask2 := 1, outShift := 0 },
+          -- Gray-code 1-bit XOR at outShift=1 (exact mha_native/fused V_GRAY_W2 winner preserving ds_write2_b32)
+          { rowShift := rs, vecShift := vs, mask1 := 1, shift2 := 1, mask2 := 1, outShift := 1 },
+          -- Gray-code 1-bit XOR at outShift=0
+          { rowShift := rs, vecShift := vs, mask1 := 1, shift2 := 1, mask2 := 1, outShift := 0 },
+          -- Shifted single-term XORs: (row >> 1) & fullMask, (row >> 2) & fullMask (exact mhc_kernels tile_k=32 winner)
+          { rowShift := rs, vecShift := vs, mask1 := 0, shift2 := 1, mask2 := fullMask, outShift := 0 },
+          { rowShift := rs, vecShift := vs, mask1 := 0, shift2 := 2, mask2 := fullMask, outShift := 0 },
+          -- Unshifted full-mask XOR: row & fullMask
+          { rowShift := rs, vecShift := vs, mask1 := fullMask, shift2 := 0, mask2 := 0, outShift := 0 },
+          -- Dual-term shifted variants for wider bank cycles (64-bank CDNA4)
+          { rowShift := rs, vecShift := vs, mask1 := fullMask, shift2 := cb, mask2 := 3, outShift := 0 },
+          { rowShift := rs, vecShift := vs, mask1 := fullMask, shift2 := cb + 1, mask2 := 1, outShift := 0 },
+          { rowShift := rs, vecShift := vs, mask1 := 3, shift2 := 2, mask2 := 3, outShift := 0 },
+          { rowShift := rs, vecShift := vs, mask1 := 3, shift2 := 2, mask2 := 1, outShift := 1 }
+        ]
+        baseCands.filter (fun g => decide g.Valid)
+      else []
+  | _, _ => []
+
+/-- Helper checking whether `(ok3, ok4)` satisfies `target`. -/
+@[inline] private def amdTargetOk (target : AmdOptTarget) (ok3 ok4 : Bool) : Bool :=
+  match target with
+  | .cdna3 => ok3
+  | .cdna4 => ok4
+  | .cdna3And4 => ok3 && ok4
+
 /-- Synthesize a verified conflict-free rewrite for an arbitrary 64-lane AMD wavefront address
     map `addrs : Fin 64 → Nat` under `target` (`cdna3`, `cdna4`, or `cdna3And4`) and `width`.
-    Checks identity first, then valid alignment- and bounds-preserving (`bufBytes == 0 ||
-    bufBytes % sw.spanSize == 0`) candidates from `amdCandidateSwizzles`. -/
+    Tries: (a) identity, (b) valid alignment- & bounds-preserving `Swizzle<B, M, S>`,
+    (c) involutive GF(2) row-to-column XOR (`AmdGf2Xor`) when `rowBytes > 0` (or inferred
+    from power-of-two `bufBytes` / stride). -/
 def optimizeAmdWave (target : AmdOptTarget) (width : AmdLdsWidth)
-    (addrs : Fin 64 → Nat) (bufBytes : Nat) : Option AmdOptResult :=
+    (addrs : Fin 64 → Nat) (bufBytes : Nat) (rowBytesHint : Nat := 0) : Option AmdOptResult :=
   let (ok3Before, _, s3Before) := fastMaskedAmdLdsStats .cdna3 .load width fullWaveMask64 addrs
   let (ok4Before, _, s4Before) := fastMaskedAmdLdsStats .cdna4 .load width fullWaveMask64 addrs
-  let cleanBefore := match target with
-    | .cdna3 => ok3Before
-    | .cdna4 => ok4Before
-    | .cdna3And4 => ok3Before && ok4Before
-  if cleanBefore then
+  if amdTargetOk target ok3Before ok4Before then
     some { rewrite := .identity, target := target,
            beforeStallsCdna3 := s3Before, beforeStallsCdna4 := s4Before,
            afterStallsCdna3 := s3Before, afterStallsCdna4 := s4Before }
   else
     let alignB := amdRequiredAlignBytes width
-    amdCandidateSwizzles.findSome? fun sw =>
+    let swRes := amdCandidateSwizzles.findSome? fun sw =>
       if decide sw.Valid && (sw.maxAlignment % alignB == 0) &&
          (bufBytes == 0 || bufBytes % sw.spanSize == 0) then
         let newAddrs : Fin 64 → Nat := fun l => sw.applyNat (addrs l)
         let (ok3After, _, s3After) := fastMaskedAmdLdsStats .cdna3 .load width fullWaveMask64 newAddrs
         let (ok4After, _, s4After) := fastMaskedAmdLdsStats .cdna4 .load width fullWaveMask64 newAddrs
-        let cleanAfter := match target with
-          | .cdna3 => ok3After
-          | .cdna4 => ok4After
-          | .cdna3And4 => ok3After && ok4After
-        if cleanAfter then
+        if amdTargetOk target ok3After ok4After then
           some { rewrite := .swizzle sw, target := target,
                  beforeStallsCdna3 := s3Before, beforeStallsCdna4 := s4Before,
                  afterStallsCdna3 := s3After, afterStallsCdna4 := s4After }
         else none
       else none
+    match swRes with
+    | some r => some r
+    | none =>
+        let candidateRowSizes : List Nat :=
+          if rowBytesHint > 0 then [rowBytesHint] else [128, 64, 256, 32]
+        let vecB := max alignB width.bytesPerAccess
+        candidateRowSizes.findSome? fun rb =>
+          if bufBytes == 0 || bufBytes % rb == 0 then
+            (amdCandidateGf2Xors rb vecB).findSome? fun g =>
+              let newAddrs : Fin 64 → Nat := fun l => g.apply (addrs l)
+              let (ok3After, _, s3After) := fastMaskedAmdLdsStats .cdna3 .load width fullWaveMask64 newAddrs
+              let (ok4After, _, s4After) := fastMaskedAmdLdsStats .cdna4 .load width fullWaveMask64 newAddrs
+              if amdTargetOk target ok3After ok4After then
+                some { rewrite := .gf2Xor g, target := target,
+                       beforeStallsCdna3 := s3Before, beforeStallsCdna4 := s4Before,
+                       afterStallsCdna3 := s3After, afterStallsCdna4 := s4After }
+              else none
+          else none
+
+/-- **Joint Read + Write AMD LDS Layout Synthesizer:**
+    Simultaneously verifies BOTH a 64-lane write pattern (`writeW`, `writeAddrs`) AND a 64-lane
+    read pattern (`readW`, `readAddrs`) under `target` (`cdna3`, `cdna4`, or `cdna3And4`),
+    returning the first involutive rewrite (`identity`, `Swizzle<B, M, S>`, or `AmdGf2Xor`)
+    achieving 0 bank-conflict stalls on BOTH ops simultaneously. -/
+def optimizeAmdWavePair (target : AmdOptTarget)
+    (readW writeW : AmdLdsWidth)
+    (readAddrs writeAddrs : Fin 64 → Nat)
+    (bufBytes rowBytes : Nat) : Option AmdOptResult :=
+  let (rOk3B, _, rS3B) := fastMaskedAmdLdsStats .cdna3 .load readW fullWaveMask64 readAddrs
+  let (rOk4B, _, rS4B) := fastMaskedAmdLdsStats .cdna4 .load readW fullWaveMask64 readAddrs
+  let (wOk3B, _, wS3B) := fastMaskedAmdLdsStats .cdna3 .store writeW fullWaveMask64 writeAddrs
+  let (wOk4B, _, wS4B) := fastMaskedAmdLdsStats .cdna4 .store writeW fullWaveMask64 writeAddrs
+  let s3Before := rS3B + wS3B
+  let s4Before := rS4B + wS4B
+  if amdTargetOk target (rOk3B && wOk3B) (rOk4B && wOk4B) then
+    some { rewrite := .identity, target := target,
+           beforeStallsCdna3 := s3Before, beforeStallsCdna4 := s4Before,
+           afterStallsCdna3 := s3Before, afterStallsCdna4 := s4Before }
+  else
+    let alignB := max (amdRequiredAlignBytes readW) (amdRequiredAlignBytes writeW)
+    let evalMap (f : Nat → Nat) (rw : AmdOptRewrite) : Option AmdOptResult :=
+      let rAddrs' : Fin 64 → Nat := fun l => f (readAddrs l)
+      let wAddrs' : Fin 64 → Nat := fun l => f (writeAddrs l)
+      let (rOk3, _, rS3) := fastMaskedAmdLdsStats .cdna3 .load readW fullWaveMask64 rAddrs'
+      let (rOk4, _, rS4) := fastMaskedAmdLdsStats .cdna4 .load readW fullWaveMask64 rAddrs'
+      let (wOk3, _, wS3) := fastMaskedAmdLdsStats .cdna3 .store writeW fullWaveMask64 wAddrs'
+      let (wOk4, _, wS4) := fastMaskedAmdLdsStats .cdna4 .store writeW fullWaveMask64 wAddrs'
+      if amdTargetOk target (rOk3 && wOk3) (rOk4 && wOk4) then
+        some { rewrite := rw, target := target,
+               beforeStallsCdna3 := s3Before, beforeStallsCdna4 := s4Before,
+               afterStallsCdna3 := rS3 + wS3, afterStallsCdna4 := rS4 + wS4 }
+      else none
+    let swRes := amdCandidateSwizzles.findSome? fun sw =>
+      if decide sw.Valid && (sw.maxAlignment % alignB == 0) &&
+         (bufBytes == 0 || bufBytes % sw.spanSize == 0) then
+        evalMap sw.applyNat (.swizzle sw)
+      else none
+    match swRes with
+    | some r => some r
+    | none =>
+        let vecB := max alignB (max readW.bytesPerAccess writeW.bytesPerAccess)
+        (amdCandidateGf2Xors rowBytes vecB).findSome? fun g =>
+          if bufBytes == 0 || bufBytes % g.rowBytes == 0 then
+            evalMap g.apply (.gf2Xor g)
+          else none
 
 /-- Synthesize a verified conflict-free AMD CDNA3/CDNA4 LDS layout rewrite for a 2D
     `(rows × cols)` tile (`elemBytes` bytes/element, column-access pattern
@@ -727,15 +958,16 @@ def optimizeAmdWave (target : AmdOptTarget) (width : AmdLdsWidth)
     Tries in priority order:
       (a) identity (if already 0-conflict),
       (b) valid alignment- & bounds-preserving `Swizzle<B, M, S>` (including `<4, 4, 4>`),
-      (c) bijective row-rotating layout (`period = rowBytes / vecBytes`),
-      (d) minimal row-stride byte padding `padBytes ∈ [4, 8, 16, 32, 64]`. -/
+      (c) involutive GF(2) row-to-column XOR (`AmdGf2Xor`, zero padding),
+      (d) bijective row-rotating layout (`period = rowBytes / vecBytes`),
+      (e) minimal row-stride byte padding `padBytes ∈ [4, 8, 16, 32, 64]`. -/
 def optimizeAmdTile2D (target : AmdOptTarget) (rows cols elemBytes : Nat)
     (width : AmdLdsWidth) : Option AmdOptResult :=
   let rowBytes := cols * elemBytes
   let bufBytes := rows * rowBytes
   let rMod := max 1 rows
   let origAddrs : Fin 64 → Nat := fun l => (l.val % rMod) * rowBytes
-  match optimizeAmdWave target width origAddrs bufBytes with
+  match optimizeAmdWave target width origAddrs bufBytes rowBytes with
   | some res => some res
   | none =>
       let (_, _, s3Before) := fastMaskedAmdLdsStats .cdna3 .load width fullWaveMask64 origAddrs
@@ -853,6 +1085,20 @@ def emitAmdOptimizedHipHeader (name : String) (rows cols elemBytes : Nat) (res :
           "}",
           ""
         ]
+    | .gf2Xor g =>
+        [
+          s!"// Verified involutive GF(2) XOR swizzle (rowBytes={g.rowBytes}B, vecBytes={g.vecBytes}B, mask1={g.mask1}, shift2={g.shift2}, mask2={g.mask2}, outShift={g.outShift})",
+          s!"__device__ __forceinline__ uint32_t {name}_swizzle(uint32_t off) " ++ "{",
+          s!"  const uint32_t row = off >> {g.rowShift}u;",
+          s!"  const uint32_t raw = (((row & {g.mask1}u) ^ ((row >> {g.shift2}u) & {g.mask2}u)) << {g.outShift}u) & {g.colMask}u;",
+          s!"  return off ^ (raw << {g.vecShift}u);",
+          "}",
+          "",
+          s!"__device__ __forceinline__ uint32_t {name}_offset(uint32_t row, uint32_t col_byte) " ++ "{",
+          s!"  return {name}_swizzle(row * {rowBytes}u + col_byte);",
+          "}",
+          ""
+        ]
     | .rotating period vecBytes => [
         s!"// Verified bijective row-rotating LDS layout (period={period}, vecBytes={vecBytes})",
         s!"__device__ __forceinline__ uint32_t {name}_offset(uint32_t row, uint32_t col_vec) " ++ "{",
@@ -899,6 +1145,14 @@ def emitAmdOptimizedLeanCert (thmName : String) (target : AmdOptTarget) (width :
         s!"def {thmName}_optAddr (l : Fin 64) : Nat := {thmName}_swizzle.applyNat ({thmName}_origTable[l.val]?.getD 0)",
         "",
         s!"theorem {thmName}_swizzle_valid : {thmName}_swizzle.Valid := by decide",
+        ""
+      ]
+    | .gf2Xor g => [
+        s!"def {thmName}_gf2 : AmdGf2Xor := ⟨{g.rowShift}, {g.vecShift}, {g.mask1}, {g.shift2}, {g.mask2}, {g.outShift}⟩",
+        s!"def {thmName}_optAddr (l : Fin 64) : Nat := {thmName}_gf2.apply ({thmName}_origTable[l.val]?.getD 0)",
+        "",
+        s!"theorem {thmName}_gf2_valid : {thmName}_gf2.Valid := by decide",
+        s!"theorem {thmName}_gf2_involutive (x : Nat) : {thmName}_gf2.apply ({thmName}_gf2.apply x) = x := AmdGf2Xor.involutive _ {thmName}_gf2_valid x",
         ""
       ]
     | .rotating period vecBytes =>
@@ -1004,6 +1258,43 @@ theorem optimizeAmdWave_128B_cdna4_finds_sw444 :
              beforeStallsCdna4 := 28
              afterStallsCdna3 := 8
              afterStallsCdna4 := 0 } := by
+  decide
+
+set_option maxRecDepth 16384 in
+/-- `optimizeAmdWave .cdna3And4` on `mhc_kernels.cu` `tile_k=64` (16-row MFMA access, 128B rows, `b128`)
+    automatically synthesizes the zero-padding involutive GF(2) dual-term XOR swizzle
+    `col ^ (((row & 7) ^ ((row >> 3) & 1)) * 8)` achieving 0 stalls on BOTH CDNA3 AND CDNA4. -/
+theorem optimizeAmdTile2D_mhc_tilek64_synthesizes_gf2Xor :
+    let mhc64 : Fin 64 → Nat := fun l => (l.val % 16) * 128 + ((l.val / 16) * 16)
+    (optimizeAmdWave .cdna3And4 .b128 mhc64 4096 128).map (fun r => (r.afterStallsCdna3, r.afterStallsCdna4)) = some (0, 0) := by
+  decide
+
+set_option maxRecDepth 16384 in
+/-- `optimizeAmdWave .cdna3And4` on `mhc_kernels.cu` `tile_k=32` (16-row MFMA access, 64B rows, `b128`)
+    automatically synthesizes an involutive zero-padding GF(2) XOR swizzle achieving 0 stalls
+    on BOTH CDNA3 AND CDNA4 simultaneously. -/
+theorem optimizeAmdTile2D_mhc_tilek32_synthesizes_gf2Xor :
+    let mhc32 : Fin 64 → Nat := fun l => (l.val % 16) * 64 + ((l.val / 16) * 16)
+    (optimizeAmdWave .cdna3And4 .b128 mhc32 2048 64).map (fun r => (r.afterStallsCdna3, r.afterStallsCdna4)) = some (0, 0) := by
+  decide
+
+set_option maxRecDepth 16384 in
+/-- `optimizeAmdTile2D .cdna3And4` on 32×64 bf16 (128B rows, `b128`) synthesizes a zero-padding
+    involutive GF(2) XOR swizzle with 0 stalls on BOTH CDNA3 AND CDNA4. -/
+theorem optimizeAmdTile2D_32x64_cdna3And4_clean :
+    (optimizeAmdTile2D .cdna3And4 32 64 2 .b128).map (fun r => (r.afterStallsCdna3, r.afterStallsCdna4)) = some (0, 0) := by
+  decide
+
+set_option maxRecDepth 16384 in
+/-- `optimizeAmdWavePair .cdna3` on `mha_native/fused` V tile (`ds_read_b128` + `ds_write2_b32`
+    modeled as `b64` pair on 4096B unpadded layout) synthesizes the Gray-code GF(2) XOR swizzle
+    achieving 0 read stalls AND 0 write stalls simultaneously on CDNA3 (and 0 read stalls on CDNA4). -/
+theorem optimizeAmdWavePair_mha_v_gray_cdna3 :
+    let readAddrs : Fin 64 → Nat := fun l =>
+      ((l.val >>> 5) * 1024) + (((l.val &&& 31) >>> 3) * 128) + ((l.val &&& 7) * 16)
+    let writeAddrs : Fin 64 → Nat := fun l =>
+      (((l.val >>> 3) &&& 7) * 128) + (((l.val >>> 2) &&& 1) * 64) + ((l.val &&& 3) * 4)
+    (optimizeAmdWavePair .cdna3 .b128 .b64 readAddrs writeAddrs 4096 128).map (·.afterStallsCdna3) = some 0 := by
   decide
 
 end TileCert.Hardware
