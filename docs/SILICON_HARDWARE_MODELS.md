@@ -1,0 +1,133 @@
+# Silicon-Validated GPU Memory Models (H100, B200, MI300X, MI350X)
+
+Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters on all four flagship datacenter GPU microarchitectures:
+
+| GPU | ISA Target | Profiler & Counters | Concordance | Raw Capture |
+|---|---|---|---|---|
+| **NVIDIA Hopper H100** | `sm_90a` | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [h100_ncu_concordance.json](../tests/gpu_validation/h100_ncu_concordance.json) |
+| **NVIDIA Blackwell B200** | `sm_100a` | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [b200_ncu_concordance.json](../tests/gpu_validation/b200_ncu_concordance.json) |
+| **AMD Instinct MI300X** | `gfx942` (CDNA3) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **20 / 20 exact** | [mi300x_concordance.json](../tests/gpu_validation/mi300x_concordance.json) |
+| **AMD Instinct MI350X** | `gfx950` (CDNA4) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **24 / 24 exact** | [mi350x_concordance.json](../tests/gpu_validation/mi350x_concordance.json) |
+
+Total: **88 / 88 exact integer matches** (replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`).
+
+---
+
+## Spec-vs-Silicon Discoveries
+
+Running live hardware counters exposed four real discrepancies between standard textbook/naive mental models and actual silicon behavior.
+
+### AMD CDNA4 (`gfx950` / MI350X) LDS Crossbar Is Width-Dependent Half-Wavefront, Not Uniform 64-Bank
+
+A common assumption is that CDNA4 simply doubled CDNA3's 32-bank LDS to 64 banks uniformly across all instructions (`1 × 64` phases for `b32`, `2 × 32` for `b64`, `4 × 16` for `b128`). Real `rocprofv3` counters on MI350X refute that model and reveal the exact crossbar behavior:
+
+- **Every `ds_*` instruction executes in 2 half-wavefronts** (`lanes 0..31`, then `lanes 32..63`).
+- **`b8` / `b16` / `b32` still map modulo 32 banks (`word % 32`)**, with **1 baseline cycle per half-wavefront**:
+  - `addr = lane * 128` (`stride = 32` dwords) stalls **62 cycles** on MI350X (identical to MI300X, not `0` as a 64-bank model predicts).
+  - `addr = lane * 256` stalls **62 cycles** (`32`-way per half-wavefront, not `64`-way).
+  - `if (lane < 16) lds[lane * 16] = x` (`b32`) stalls **1 cycle** (`lane 0` and `lane 8` collide on bank 0 modulo 32).
+- **`b64` and CDNA4 transpose loads (`ds_read_b64_tr_b*`) map modulo 64 banks (`word % 64`)**, with **1 baseline cycle per half-wavefront**:
+  - `ds_read_b64` at `addr = lane * 128` drops from **60 stall cycles** on MI300X to **30 stall cycles** on MI350X (`2` half-waves × `15` excess).
+  - Note on mnemonics: ROCm 7.2.4 spells CDNA4 transpose loads `ds_read_b64_tr_b16` / `ds_read_b64_tr_b8` / `ds_read_b64_tr_b4` / `ds_read_b96_tr_b6` (`ds_read_tr16_b64` is GFX12/RDNA4).
+- **`b96` / `b128` map modulo 64 banks (`word % 64`) with a 2-cycle baseline per half-wavefront**:
+  - Across 32 lanes issuing 4 dwords each (128 dwords total across 64 banks), the conflict-free baseline is **2 words per bank per half-wavefront** (`excess(h) = max(0, max_bank_words(h) - 2)`).
+  - Formalized in Lean via `phaseLoadMaxWay_le_two_iff` ([BankModel.lean](../TileCert/Hardware/BankModel.lean)) and `fastMaskedAmdLdsStats_bcf_iff` ([AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)).
+  - **Direct porting implication:** NVIDIA/MI300X `Swizzle<3,4,3>` (`lds_b128_swizzle343_clean`) achieves **0 stall cycles on MI300X** (`gfx942`) yet **regresses to 4 stall cycles on MI350X** (`gfx950`, hitting 4 distinct words on a bank per half-wave: `(4 - 2) × 2 = 4`). By contrast, both `Swizzle<4,4,4>` and Triton's `AMDRotatingSharedEncodingAttr` (`max_bank_words = 2 ≤ 2`) achieve **0 stall cycles on both MI300X and MI350X** (`amd_rotating_shared_cdna3_cdna4_bcf` in [LinearLayout.lean](../TileCert/Hardware/LinearLayout.lean)).
+- **`ds_read2_b32` / `ds_write2_b32` issue sequentially on CDNA4 vs. jointly on CDNA3**:
+  - On CDNA3 (`gfx942`), `offset0` and `offset1` execute together inside one 16-lane sub-wavefront phase (`4 × 16`), so `offset0` and `offset1` from the same lane can collide with each other (a real bug TileCert caught in `ROCm/aiter`'s `fmoe_g1u1_bf16_small_m.cu`).
+  - On CDNA4 (`gfx950`), `ds_read2_b32` executes `offset0` and `offset1` as **two sequential 32-bank half-wavefront passes**: `lds_read2_b32_cross_offset_conflict` (`addr0 = l*4`, `addr1 = l*4 + 128`) drops to **0 stall cycles**, while `lds_read2_b32_clean_phase_split` (`(l % 16)*4 + (l / 16)*128`) incurs **4 stall cycles** because lanes `0..15` and `16..31` share a 32-lane half-wavefront.
+
+### Shared-Memory / LDS Stores Count Distinct 32-Bit Words Per Bank on All 4 GPUs
+
+Many guides and static checkers assume only loads broadcast while same-word stores (or sub-word `u8`/`u16` writes into the same 32-bit word) trigger bank-conflict replays. Live `ncu` and `rocprofv3` counters prove **all four GPUs count hardware bank conflicts strictly as distinct 32-bit words per bank for both loads and stores**:
+
+- `st.shared.u32 [0]` (all 32 lanes write word 0): **0 conflicts / 1 wavefront** on H100 & B200; `ds_write_b32 [0]`: **0 stall cycles** on MI300X & MI350X.
+- `st.shared.u8 [lane]` (4 lanes write distinct bytes of word 0) and `st.shared.u16 [lane * 2]` (2 lanes write distinct halves of word 0): **0 conflicts / 1 wavefront** on H100 & B200 (hardware byte-enable write-combining).
+- `st.shared.u32` where lanes `0` and `1` write word `0` and word `32` (two distinct words on bank 0): **1 conflict / 2 wavefronts** on H100 & B200.
+
+TileCert separates **hardware bank-conflict stalls** (`MaskedBankConflictFree` / `MaskedAmdLdsConflictFree`) from **intra-warp/wavefront write-write data races** (`MaskedWarpByteWriteRaceFree` / `MaskedAmdLdsWriteCollisionFree`), which are correctness hazards rather than bank stalls.
+
+### `ldmatrix.x1` / `ldmatrix.x2` and `stmatrix.x1` Only Use Active Pointer Phases
+
+On H100 and B200, `ldmatrix.x1` reads addresses only from lanes `0..7` (1 phase) and `ldmatrix.x2` reads addresses only from lanes `0..15` (2 phases); `stmatrix.x1` uses lanes `0..7`. Passing worst-case conflicting addresses in lanes `8..31` (or `16..31`) produces **0 bank conflicts and 1 (or 2) wavefronts** on both H100 and B200.
+
+### AMD L2/TCC Global Coalescing Granularity (`TCP_TCC_READ_REQ_sum`) Is 128 Bytes on Both CDNA3 and CDNA4
+
+Across both MI300X and MI350X, `TCP_TCC_READ_REQ_sum` counts **128-byte L2/TCC cache-line requests** (`gmem_b32_coalesced = 2`, `gmem_b128_coalesced = 8`, `gmem_b32_stride16_uncoalesced = 32`), modeled directly by `amdDistinctTccLines128` alongside 64-byte L1 sectors (`amdDistinctCacheLines64`).
+
+---
+
+## Complete 88-Kernel Silicon Concordance Tables
+
+### NVIDIA Hopper H100 (`sm_90a`) & Blackwell B200 (`sm_100a`) — 44 / 44 Exact
+
+| Kernel | Category | Lean Prediction | H100 `ncu` | B200 `ncu` |
+|---|---|---|---|---|
+| `smem_ld_b32_linear_clean` | `smem_ld` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_ld_b32_broadcast_clean` | `smem_ld` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_ld_b32_stride32_32way` | `smem_ld` | `31 conf / 32 wf` | `31 / 32` | `31 / 32` |
+| `smem_ld_b128_sw343_clean` | `smem_ld` | `0 conf / 4 wf` | `0 / 4` | `0 / 4` |
+| `smem_ld_b128_sw252_sm100_clean` | `smem_ld` | `0 conf / 4 wf` | `0 / 4` | `0 / 4` |
+| `smem_ld_ldmatrix_x1_inactive_garbage` | `smem_ld` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_ld_ldmatrix_x2_inactive_garbage` | `smem_ld` | `0 conf / 2 wf` | `0 / 2` | `0 / 2` |
+| `smem_st_b32_linear_clean` | `smem_st` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_st_b32_stride32_32way` | `smem_st` | `31 conf / 32 wf` | `31 / 32` | `31 / 32` |
+| `smem_st_b32_same_word` | `smem_st` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_st_b32_two_words_same_bank` | `smem_st` | `1 conf / 2 wf` | `1 / 2` | `1 / 2` |
+| `smem_st_b8_same_word_distinct_bytes` | `smem_st` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_st_b16_same_word_distinct_halves` | `smem_st` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_st_b32_pred_lane0_clean` | `smem_st` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_st_stmatrix_x4_sw343_clean` | `smem_st` | `0 conf / 4 wf` | `0 / 4` | `0 / 4` |
+| `smem_st_stmatrix_x1_inactive_garbage` | `smem_st` | `0 conf / 1 wf` | `0 / 1` | `0 / 1` |
+| `smem_st_b128_sw343_clean` | `smem_st` | `0 conf / 4 wf` | `0 / 4` | `0 / 4` |
+| `smem_st_b128_noswizzle_conflict` | `smem_st` | `28 conf / 32 wf` | `28 / 32` | `28 / 32` |
+| `gmem_coalesced_u32_4sec` | `gmem` | `4 sectors` | `4` | `4` |
+| `gmem_coalesced_u128_16sec` | `gmem` | `16 sectors` | `16` | `16` |
+| `gmem_misaligned_plus4_5sec` | `gmem` | `5 sectors` | `5` | `5` |
+| `gmem_stride8_u32_32sec` | `gmem` | `32 sectors` | `32` | `32` |
+
+### AMD Instinct MI300X (`gfx942` CDNA3) & MI350X (`gfx950` CDNA4) — 44 / 44 Exact
+
+| Kernel | Category | Lean (`cdna3`) | MI300X `rocprofv3` | Lean (`cdna4`) | MI350X `rocprofv3` |
+|---|---|---|---|---|---|
+| `lds_b32_linear_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_b32_broadcast_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_b32_stride2_2way` | `lds` | `2` | `2` | `2` | `2` |
+| `lds_b32_stride32_cdna3_vs_cdna4` | `lds` | `62` | `62` | `62` | `62` |
+| `lds_b32_stride64_conflict` | `lds` | `62` | `62` | `62` | `62` |
+| `lds_b64_linear_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_b64_stride16_conflict` | `lds` | `60` | `60` | `30` | `30` |
+| `lds_b128_linear_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_b128_noswizzle_col_conflict` | `lds` | `56` | `56` | `28` | `28` |
+| `lds_b128_swizzle343_clean` | `lds` | `0` | `0` | `4` | `4` |
+| `lds_b128_swizzle444_cdna4_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_b128_triton_rotating_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_st_b32_linear_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_st_b32_stride32_conflict` | `lds` | `62` | `62` | `62` | `62` |
+| `lds_st_b32_same_addr_coalesced` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_st_b32_exec_lane0_clean` | `lds` | `0` | `0` | `0` | `0` |
+| `lds_st_b32_exec_lt16_cdna4_only` | `lds` | `1` | `1` | `1` | `1` |
+| `lds_read2_b32_clean_phase_split` | `lds_dual` | `0` | *(not in v1 run)* | `4` | `4` |
+| `lds_read2_b32_cross_offset_conflict` | `lds_dual` | `4` | *(not in v1 run)* | `0` | `0` |
+| `lds_b96_linear_clean` | `lds` | `0` | *(not in v1 run)* | `0` | `0` |
+| `lds_tr16_b64_cdna4_clean` | `lds` | *(CDNA4 only)* | — | `0` | `0` |
+| `gmem_b32_coalesced` | `gmem` | `2 TCC` | `2` | `2 TCC` | `2` |
+| `gmem_b128_coalesced` | `gmem` | `8 TCC` | `8` | `8 TCC` | `8` |
+| `gmem_b32_stride16_uncoalesced` | `gmem` | `32 TCC` | `32` | `32 TCC` | `32` |
+
+---
+
+## Reproducing Locally & on Live GPUs
+
+```bash
+# Replay all 88 captured silicon kernels against compiled Lean 4 `tilecert-oracle` on CPU
+.venv/bin/pytest -v -k silicon_concordance_exact
+
+# Re-run live NVIDIA H100 / B200 capture via Modal + Nsight Compute
+.venv/bin/modal run tests/gpu_validation/nvidia_ncu_concordance.py --gpu H100
+.venv/bin/modal run tests/gpu_validation/nvidia_ncu_concordance.py --gpu B200
+
+# Re-run live AMD MI300X / MI350X capture on a ROCm host
+python3 tests/gpu_validation/amd_rocprof_concordance.py --arch gfx942 --json mi300x_concordance.json
+python3 tests/gpu_validation/amd_rocprof_concordance.py --arch gfx950 --json mi350x_concordance.json
+```

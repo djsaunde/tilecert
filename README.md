@@ -45,7 +45,7 @@ CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build
 
 ## Validation
 
-- **4-GPU Silicon Hardware-Counter Concordance (88/88 exact across all 4 flagship microarchitectures):**
+- **4-GPU Silicon Hardware-Counter Concordance (88/88 exact across all 4 flagship microarchitectures — full write-up in [docs/SILICON_HARDWARE_MODELS.md](docs/SILICON_HARDWARE_MODELS.md)):**
   - **NVIDIA Blackwell B200 (`sm_100a`) & Hopper H100 (`sm_90a`) `ncu`:** **22/22 exact on B200** and **22/22 exact on H100** across `op_ld`, `op_st`, `ldmatrix.x1/x2/x4`, `stmatrix.x1/x4`, sub-word `st.shared.b8/b16` byte-enable write-combining, same-word store coalescing, `Swizzle<3,4,3>` / `Swizzle<2,5,2>`, and global 32B `t_sectors` ([b200_ncu_concordance.json](tests/gpu_validation/b200_ncu_concordance.json), [h100_ncu_concordance.json](tests/gpu_validation/h100_ncu_concordance.json), [nvidia_ncu_concordance.py](tests/gpu_validation/nvidia_ncu_concordance.py)).
   - **AMD Instinct MI300X (`gfx942` CDNA3) & MI350X (`gfx950` CDNA4) `rocprofv3`:** **20/20 exact on MI300X** and **24/24 exact on MI350X** matching **exact `SQ_LDS_BANK_CONFLICT` stall cycles** (`0, 1, 2, 4, 28, 30, 56, 60, 62`) across loads, stores, `EXEC` masks, dual-offset `ds_read2_b32`, `ds_read_b96`, `ds_read_b64_tr_b16`, `Swizzle<3,4,3>` vs. `Swizzle<4,4,4>` vs. Triton rotating layout, plus **6/6 exact 128B L2/TCC `TCP_TCC_READ_REQ_sum`** (`2, 8, 32`) ([mi300x_concordance.json](tests/gpu_validation/mi300x_concordance.json), [mi350x_concordance.json](tests/gpu_validation/mi350x_concordance.json), [amd_rocprof_concordance.py](tests/gpu_validation/amd_rocprof_concordance.py)).
 - **Real-world corpus verification (zero-Python Lean 4 binaries):**
