@@ -13,13 +13,13 @@ Total: **88 / 88 exact integer matches** (replayed automatically in CI via `test
 
 ---
 
-## Spec-vs-Silicon Discoveries
+## Hardware-Model Calibration Details (Silicon vs. Simplified Models)
 
-Running live hardware counters exposed four real discrepancies between standard textbook/naive mental models and actual silicon behavior.
+Validating the Lean hardware models against live performance counters exposed one major underdocumented architectural behavior on AMD CDNA4, plus three counter- and spec-modeling subtleties that naive static analyzers routinely get wrong.
 
-### AMD CDNA4 (`gfx950` / MI350X) LDS Crossbar Is Width-Dependent Half-Wavefront, Not Uniform 64-Bank
+### Underdocumented Behavior: AMD CDNA4 (`gfx950` / MI350X) LDS Crossbar Is Width-Dependent Half-Wavefront, Not Uniform 64-Bank
 
-A common assumption is that CDNA4 simply doubled CDNA3's 32-bank LDS to 64 banks uniformly across all instructions (`1 × 64` phases for `b32`, `2 × 32` for `b64`, `4 × 16` for `b128`). Real `rocprofv3` counters on MI350X refute that model and reveal the exact crossbar behavior:
+High-level CDNA4 summaries state that LDS doubled from 32 to 64 banks (`(addr / 4) % 64`). Real `rocprofv3` counters on MI350X show a more specific width-dependent crossbar behavior:
 
 - **Every `ds_*` instruction executes in 2 half-wavefronts** (`lanes 0..31`, then `lanes 32..63`).
 - **`b8` / `b16` / `b32` still map modulo 32 banks (`word % 32`)**, with **1 baseline cycle per half-wavefront**:
@@ -37,9 +37,9 @@ A common assumption is that CDNA4 simply doubled CDNA3's 32-bank LDS to 64 banks
   - On CDNA3 (`gfx942`), `offset0` and `offset1` execute together inside one 16-lane sub-wavefront phase (`4 × 16`), so `offset0` and `offset1` from the same lane can collide with each other (a real bug TileCert caught in `ROCm/aiter`'s `fmoe_g1u1_bf16_small_m.cu`).
   - On CDNA4 (`gfx950`), `ds_read2_b32` executes `offset0` and `offset1` as **two sequential 32-bank half-wavefront passes**: `lds_read2_b32_cross_offset_conflict` (`addr0 = l*4`, `addr1 = l*4 + 128`) drops to **0 stall cycles**, while `lds_read2_b32_clean_phase_split` (`(l % 16)*4 + (l / 16)*128`) incurs **4 stall cycles** because lanes `0..15` and `16..31` share a 32-lane half-wavefront.
 
-### Shared-Memory / LDS Stores Count Distinct 32-Bit Words Per Bank on All 4 GPUs
+### Model Calibration: Shared-Memory / LDS Stores Count Distinct 32-Bit Words Per Bank
 
-Many guides and static checkers assume only loads broadcast while same-word stores (or sub-word `u8`/`u16` writes into the same 32-bit word) trigger bank-conflict replays. Live `ncu` and `rocprofv3` counters prove **all four GPUs count hardware bank conflicts strictly as distinct 32-bit words per bank for both loads and stores**:
+Online CUDA guides and naive static checkers often claim only loads broadcast while same-word stores serialize. Live `ncu` and `rocprofv3` counters confirm all four GPUs count hardware bank conflicts strictly as distinct 32-bit words per bank for both loads and stores:
 
 - `st.shared.u32 [0]` (all 32 lanes write word 0): **0 conflicts / 1 wavefront** on H100 & B200; `ds_write_b32 [0]`: **0 stall cycles** on MI300X & MI350X.
 - `st.shared.u8 [lane]` (4 lanes write distinct bytes of word 0) and `st.shared.u16 [lane * 2]` (2 lanes write distinct halves of word 0): **0 conflicts / 1 wavefront** on H100 & B200 (hardware byte-enable write-combining).
@@ -47,13 +47,13 @@ Many guides and static checkers assume only loads broadcast while same-word stor
 
 TileCert separates **hardware bank-conflict stalls** (`MaskedBankConflictFree` / `MaskedAmdLdsConflictFree`) from **intra-warp/wavefront write-write data races** (`MaskedWarpByteWriteRaceFree` / `MaskedAmdLdsWriteCollisionFree`), which are correctness hazards rather than bank stalls.
 
-### `ldmatrix.x1` / `ldmatrix.x2` and `stmatrix.x1` Only Use Active Pointer Phases
+### PTX Spec Calibration: `ldmatrix.x1` / `ldmatrix.x2` and `stmatrix.x1` Active Pointer Lanes
 
-On H100 and B200, `ldmatrix.x1` reads addresses only from lanes `0..7` (1 phase) and `ldmatrix.x2` reads addresses only from lanes `0..15` (2 phases); `stmatrix.x1` uses lanes `0..7`. Passing worst-case conflicting addresses in lanes `8..31` (or `16..31`) produces **0 bank conflicts and 1 (or 2) wavefronts** on both H100 and B200.
+As specified in the PTX ISA manual (and verified on H100 and B200), `ldmatrix.x1` and `stmatrix.x1` read pointer operands only from lanes `0..7` (1 phase), and `ldmatrix.x2` reads only from lanes `0..15` (2 phases). Passing worst-case conflicting addresses in unused lanes `8..31` (or `16..31`) produces **0 bank conflicts and 1 (or 2) wavefronts**, which static 32-lane checkers must respect to avoid false positives.
 
-### AMD L2/TCC Global Coalescing Granularity (`TCP_TCC_READ_REQ_sum`) Is 128 Bytes on Both CDNA3 and CDNA4
+### CDNA Hierarchy Calibration: L1 (64B) vs. L2/TCC (128B) Coalescing Granularity
 
-Across both MI300X and MI350X, `TCP_TCC_READ_REQ_sum` counts **128-byte L2/TCC cache-line requests** (`gmem_b32_coalesced = 2`, `gmem_b128_coalesced = 8`, `gmem_b32_stride16_uncoalesced = 32`), modeled directly by `amdDistinctTccLines128` alongside 64-byte L1 sectors (`amdDistinctCacheLines64`).
+Matching documented CDNA cache hierarchy on both MI300X and MI350X, `TCP_TCC_READ_REQ_sum` counts **128-byte L2/TCC cache-line requests** (`gmem_b32_coalesced = 2`, `gmem_b128_coalesced = 8`, `gmem_b32_stride16_uncoalesced = 32`), modeled separately by `amdDistinctTccLines128` alongside 64-byte L1 sectors (`amdDistinctCacheLines64`).
 
 ---
 
