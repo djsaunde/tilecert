@@ -12,6 +12,7 @@ import TileCert.Bridge.Parser
 import TileCert.Bridge.CppExporter
 import TileCert.Isa.AmdIsa
 import TileCert.Isa.PtxIsa
+import TileCert.Isa.Ttgir
 
 /-!
   `tilecert-lean` — Real-Kernel CuTe / CUTLASS Layout Verifier & C++20 Exporter CLI
@@ -26,7 +27,7 @@ import TileCert.Isa.PtxIsa
                        --layout "<expr>" [-o <out.hpp>]
 -/
 
-open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa
+open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa TileCert.Isa.Ttgir
 
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
@@ -207,6 +208,7 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
   IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--hot-only] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--hot-only] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--emit-cert Out.lean]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -1204,6 +1206,49 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
   return (if anyErr then 1 else 0)
 
+private def cmdAuditTtgir (args : List String) : IO UInt32 := do
+  let mut filePath : Option String := none
+  let mut arch : String := "auto"
+  let mut jsonMode := false
+  let mut certOut : Option String := none
+  let mut rest := args
+  while !rest.isEmpty do
+    match rest with
+    | "--arch" :: v :: tl => arch := v; rest := tl
+    | "--json" :: tl => jsonMode := true; rest := tl
+    | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
+    | tok :: tl =>
+        if tok != "-" && tok.startsWith "-" then
+          IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
+        else
+          filePath := some tok; rest := tl
+    | [] => break
+  let (srcName, text) ←
+    match filePath with
+    | some "-" | none => pure ("<stdin>", (← (← IO.getStdin).readToEnd))
+    | some p => pure (p, (← IO.FS.readFile p))
+  let res := auditTtgirText text arch
+  if let some cp := certOut then
+    IO.FS.writeFile cp (emitTtgirCertLean res srcName)
+  if jsonMode then
+    IO.println (ttgirModuleResultToJson res srcName)
+  else
+    let tag := if !res.errors.isEmpty then "FAIL" else if !res.warnings.isEmpty then "WARN" else "PASS"
+    IO.println s!"[{tag}] {srcName} ({res.arch}): kernels={res.kernels.size} shared_allocs={res.sharedAllocs.size} tmem_allocs={res.tmemAllocs.size} smem={res.totalSmemBytes}B tmem_cols={res.totalTmemCols} errors={res.errors.size} warnings={res.warnings.size}"
+    for s in res.sharedAllocs do
+      let stag := if !s.valid then "ERR" else if !s.bcf then "CONF" else "BCF"
+      IO.println s!"  [{stag}] line {s.lineNo} ({s.kernelName}): {s.encName} shapePerCTA={s.shapePerCTA} bytes={s.totalBytes}B stall={s.stallMetric}"
+    for t in res.tmemAllocs do
+      let ttag := if t.valid then "OK" else "ERR"
+      IO.println s!"  [TMEM:{ttag}] line {t.lineNo} ({t.kernelName}): {t.encName} shape={t.shape} blockM={t.enc.blockM} blockN={t.enc.blockN} colStride={t.enc.colStride} twoCTAs={t.enc.twoCTAs} cols={t.requiredCols}"
+    for e in res.errors do
+      IO.println s!"  ERROR: {e}"
+    for w in res.warnings do
+      IO.println s!"  WARN: {w}"
+    if let some cp := certOut then
+      IO.println s!"EMITTED_CERT={cp}"
+  return (if res.errors.isEmpty then 0 else 1)
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "parse" :: rest                 => cmdParse rest
@@ -1218,6 +1263,7 @@ def main (args : List String) : IO UInt32 := do
   | "check-sf" :: rest              => cmdCheckSf rest
   | "audit-amdgpu" :: rest          => cmdAuditAmdGpu rest
   | "audit-ptx" :: rest             => cmdAuditPtx rest
+  | "audit-ttgir" :: rest           => cmdAuditTtgir rest
   | ["--help"] | ["-h"] | [] => printUsage; return 0
   | cmd :: _ =>
       IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"

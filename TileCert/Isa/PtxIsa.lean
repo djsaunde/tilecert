@@ -754,7 +754,12 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
         if pTok.startsWith "@%" || pTok.startsWith "@!%" then
           pred? := some pTok
           stmt := rest
-      let (op, tail) := splitFirstWsPtx stmt
+      let splitOpcodeAndTail (s : String) : String × String :=
+        let cs := s.toList
+        let opCs := cs.takeWhile (fun c => !c.isWhitespace && c != '{' && c != '[')
+        let restCs := cs.drop opCs.length
+        (String.ofList opCs, trimS (String.ofList restCs))
+      let (op, tail) := splitOpcodeAndTail stmt
       if op.isEmpty then continue
       let ops := (splitPtxOperands tail).toArray
       if isNoDstOpcode op then
@@ -1856,6 +1861,9 @@ structure PtxKernelResult where
   smemUninitReads      : Nat := 0
   globalMemOps         : Nat := 0
   sharedMemOps         : Nat := 0
+  tmemCtaGroups        : Array String := #[]
+  tmemMaxRowEnd        : Nat := 0
+  tmemMaxColEnd        : Nat := 0
   deriving Repr
 
 private def smemLimitForArch (arch : String) : Nat :=
@@ -1886,18 +1894,46 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   let mut hasAsyncDma := false
   let mut hasAnySmemStore := false
   let mut tmemAllocs : Array Nat := #[]
+  let mut tmemAllocCols1 : Array Nat := #[]
+  let mut tmemDeallocCols1 : Array Nat := #[]
+  let mut tmemAllocCols2 : Array Nat := #[]
+  let mut tmemDeallocCols2 : Array Nat := #[]
+  let mut hasAlloc1 := false
+  let mut hasDealloc1 := false
+  let mut hasOp1 := false
+  let mut hasAlloc2 := false
+  let mut hasDealloc2 := false
+  let mut hasOp2 := false
+  let mut regConstVal : Std.HashMap String Nat := {}
   let mut regConstColOff : Std.HashMap String Nat := {}
+  let mut regConstRowMax : Std.HashMap String Nat := {}
+  let mut regShl16 : Std.HashMap String Bool := {}
   let mut storePacks : Array TmemPacking := #[]
   let mut loadPacks : Array TmemPacking := #[]
   let mut storeCols := 0
   let mut loadCols := 0
   let mut maxEndCol := 0
+  let mut maxEndRow := 0
   let mut hasTmemSt := false
   let mut hasTmemLd := false
+  let mut syncState : TmemSyncState := {}
+  let mut syncErrors : Array String := #[]
+
+  let resolveConst? (tok : String) (consts : Std.HashMap String Nat) : Option Nat :=
+    let t := trimS tok
+    match parseNatHexDec? t with
+    | some n => some n
+    | none => consts[t]?
 
   for ins in k.insts do
-    if ins.isLabel then continue
+    if ins.isLabel then
+      -- Reset intra-block pendingSt hazard tracking across basic-block boundaries
+      -- (warp-specialized PTX kernels place producer/epilogue warps in separate blocks).
+      syncState := { syncState with pendingSt := false, pendingLd := false }
+      continue
     let op := ins.opcode
+    if op.startsWith "bra" || op == "ret" || op.startsWith "ret." || op == "exit" then
+      syncState := { syncState with pendingSt := false, pendingLd := false }
     if op.startsWith "ld.local" || op.startsWith "st.local" then localSpills := localSpills + 1
     if op.startsWith "ldmatrix." then ldmOps := ldmOps + 1
     if op.startsWith "stmatrix." then stmOps := stmOps + 1
@@ -1922,39 +1958,186 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     if op.startsWith "tcgen05.mma." then tc05MmaOps := tc05MmaOps + 1
     if op.startsWith "mma.sync" then mmaSyncOps := mmaSyncOps + 1
     if op.startsWith "cp.async.bulk.tensor" then tmaOps := tmaOps + 1
-    if op.startsWith "tcgen05.alloc" && ins.srcs.size ≥ 2 then
-      if let some n := parseNatHexDec? ins.srcs[1]! then
-        tmemAllocs := tmemAllocs.push n
-    if (op == "add.s32" || op == "add.u32") && ins.dst.isSome && ins.srcs.size ≥ 2 then
-      if let some iv := parseNatHexDec? ins.srcs[1]! then
-        let base := regConstColOff.getD (trimS ins.srcs[0]!) 0
-        regConstColOff := regConstColOff.insert (trimS ins.dst.get!) (base + (iv &&& 0xFFFF))
+
+    -- Track 32-bit integer constants & 2D TMEM `(row << 16 | col)` register bounds
+    if let some dRaw := ins.dst then
+      let d := trimS dRaw
+      if op == "mov.b32" || op == "mov.u32" || op == "mov.s32" then
+        if ins.srcs.size ≥ 1 then
+          let s0 := trimS ins.srcs[0]!
+          if let some cv := resolveConst? s0 regConstVal then
+            regConstVal := regConstVal.insert d cv
+            regConstColOff := regConstColOff.insert d (tmemAddrCol cv)
+            regConstRowMax := regConstRowMax.insert d (tmemAddrRow cv)
+            regShl16 := regShl16.erase d
+          else
+            regConstVal := regConstVal.erase d
+            if let some c0 := regConstColOff[s0]? then
+              regConstColOff := regConstColOff.insert d c0
+            else regConstColOff := regConstColOff.erase d
+            if let some r0 := regConstRowMax[s0]? then
+              regConstRowMax := regConstRowMax.insert d r0
+            else regConstRowMax := regConstRowMax.erase d
+            if regShl16.getD s0 false then
+              regShl16 := regShl16.insert d true
+            else regShl16 := regShl16.erase d
+      else if op == "shl.b32" && ins.srcs.size ≥ 2 then
+        regConstVal := regConstVal.erase d
+        let s0 := trimS ins.srcs[0]!
+        if parseNatHexDec? ins.srcs[1]! == some 16 then
+          regConstColOff := regConstColOff.insert d 0
+          if let some cv := resolveConst? s0 regConstVal then
+            regConstRowMax := regConstRowMax.insert d (cv % 65536)
+            regShl16 := regShl16.erase d
+          else
+            regConstRowMax := regConstRowMax.erase d
+            regShl16 := regShl16.insert d true
+        else
+          regConstColOff := regConstColOff.erase d
+          regConstRowMax := regConstRowMax.erase d
+          regShl16 := regShl16.erase d
+      else if op == "and.b32" && ins.srcs.size ≥ 2 then
+        regConstVal := regConstVal.erase d
+        let s0 := trimS ins.srcs[0]!
+        if let some mask := resolveConst? ins.srcs[1]! regConstVal then
+          let mRow := tmemAddrRow mask
+          let mCol := tmemAddrCol mask
+          if regShl16.getD s0 false || mRow > 0 then
+            regConstRowMax := regConstRowMax.insert d mRow
+          else if let some r0 := regConstRowMax[s0]? then
+            regConstRowMax := regConstRowMax.insert d (min r0 mRow)
+          else
+            regConstRowMax := regConstRowMax.erase d
+          if mCol == 0 then
+            regConstColOff := regConstColOff.insert d 0
+          else if let some c0 := regConstColOff[s0]? then
+            regConstColOff := regConstColOff.insert d (min c0 mCol)
+          else
+            regConstColOff := regConstColOff.erase d
+        else
+          regConstRowMax := regConstRowMax.erase d
+          regConstColOff := regConstColOff.erase d
+        regShl16 := regShl16.erase d
+      else if (op == "add.s32" || op == "add.u32" || op == "or.b32") && ins.srcs.size ≥ 2 then
+        regConstVal := regConstVal.erase d
+        regShl16 := regShl16.erase d
+        let s0 := trimS ins.srcs[0]!
+        let s1 := trimS ins.srcs[1]!
+        if let some iv := resolveConst? s1 regConstVal then
+          let isSelf := s0 == d
+          if !isSelf then
+            let baseC := regConstColOff.getD s0 0
+            let addC := tmemAddrCol iv
+            let baseR := regConstRowMax.getD s0 0
+            let addR := tmemAddrRow iv
+            let newC := if op == "or.b32" then baseC ||| addC else baseC + addC
+            let newR := if op == "or.b32" then baseR ||| addR else baseR + addR
+            if regConstColOff.contains s0 || addC > 0 then
+              regConstColOff := regConstColOff.insert d newC
+            if regConstRowMax.contains s0 || addR > 0 then
+              regConstRowMax := regConstRowMax.insert d newR
+          else
+            -- Self-incrementing register (e.g. loop IV): do not accumulate unboundedly
+            regConstColOff := regConstColOff.erase d
+            regConstRowMax := regConstRowMax.erase d
+        else if s0 != d && s1 != d then
+          -- Combine e.g. `add.s32 %r251, %r669, %r673` where %r673 holds masked warp row `(tid<<16)&0x600000`
+          if regConstRowMax.contains s0 || regConstRowMax.contains s1 then
+            let r0 := regConstRowMax.getD s0 0
+            let r1 := regConstRowMax.getD s1 0
+            regConstRowMax := regConstRowMax.insert d (if op == "or.b32" then r0 ||| r1 else r0 + r1)
+          else
+            regConstRowMax := regConstRowMax.erase d
+          if regConstColOff.contains s0 && regConstColOff.contains s1 then
+            let c0 := regConstColOff.getD s0 0
+            let c1 := regConstColOff.getD s1 0
+            regConstColOff := regConstColOff.insert d (if op == "or.b32" then c0 ||| c1 else c0 + c1)
+          else
+            regConstColOff := regConstColOff.erase d
+        else
+          regConstColOff := regConstColOff.erase d
+          regConstRowMax := regConstRowMax.erase d
+      else
+        -- Any other write to `d` (e.g. `ld.shared.u32 %r669, [tmem_base]`) clears stale constants
+        regConstVal := regConstVal.erase d
+        regConstColOff := regConstColOff.erase d
+        regConstRowMax := regConstRowMax.erase d
+        regShl16 := regShl16.erase d
+
+    -- Track Blackwell `tcgen05` `cta_group::{1,2}` lifecycle & synchronization events
+    let isGrp1 := hasSub op ".cta_group::1"
+    let isGrp2 := hasSub op ".cta_group::2"
+    if op.startsWith "tcgen05.alloc" then
+      if isGrp1 then hasAlloc1 := true
+      if isGrp2 then hasAlloc2 := true
+      let (st', _) := stepTmemSync syncState .alloc
+      syncState := st'
+      if ins.srcs.size ≥ 2 then
+        if let some n := resolveConst? ins.srcs[1]! regConstVal then
+          tmemAllocs := tmemAllocs.push n
+          if isGrp1 && !tmemAllocCols1.contains n then tmemAllocCols1 := tmemAllocCols1.push n
+          if isGrp2 && !tmemAllocCols2.contains n then tmemAllocCols2 := tmemAllocCols2.push n
+    if op.startsWith "tcgen05.dealloc" then
+      if isGrp1 then hasDealloc1 := true
+      if isGrp2 then hasDealloc2 := true
+      let (st', err?) := stepTmemSync syncState .dealloc
+      syncState := st'
+      -- Only flag intra-block unwaited `tcgen05.st` before `dealloc` (missing alloc is checked globally below)
+      if let some em := err? then
+        if hasSub em "wait::st" then
+          syncErrors := syncErrors.push em
+      if ins.srcs.size ≥ 2 then
+        if let some n := resolveConst? ins.srcs[1]! regConstVal then
+          if isGrp1 && !tmemDeallocCols1.contains n then tmemDeallocCols1 := tmemDeallocCols1.push n
+          if isGrp2 && !tmemDeallocCols2.contains n then tmemDeallocCols2 := tmemDeallocCols2.push n
+    if op.startsWith "tcgen05.mma." || op.startsWith "tcgen05.cp." ||
+       op.startsWith "tcgen05.commit." || op.startsWith "tcgen05.relinquish" then
+      if isGrp1 then hasOp1 := true
+      if isGrp2 then hasOp2 := true
+    if op.startsWith "tcgen05.wait::ld" then
+      let (st', _) := stepTmemSync syncState .waitLd
+      syncState := st'
+    if op.startsWith "tcgen05.wait::st" then
+      let (st', _) := stepTmemSync syncState .waitSt
+      syncState := st'
+    if op.startsWith "tcgen05.fence::before_thread_sync" then
+      let (st', _) := stepTmemSync syncState .fenceBeforeSync
+      syncState := st'
+    if op.startsWith "tcgen05.fence::after_thread_sync" then
+      let (st', _) := stepTmemSync syncState .fenceAfterSync
+      syncState := st'
+
     if op.startsWith "tcgen05.cp." then
       if let some cpCols := parseTmemCpCols? op then
         let colOff :=
-          if ins.srcs.size > 0 then
-            let (br, bo) := parseAddrBracket ins.srcs[0]!
-            let base := regConstColOff.getD br 0
-            let sum : Int := Int.ofNat base + bo
-            if sum > 0 then sum.toNat else 0
-          else 0
-        maxEndCol := max maxEndCol (colOff + cpCols)
-    if (op.startsWith "tcgen05.ld." || op.startsWith "tcgen05.st.") && hasSub op ".b32" then
-      if let (some shp, some mult) := (parseTmemShape? op, parseTmemMult? op) then
-        let isSt := op.startsWith "tcgen05.st."
-        let packing : TmemPacking :=
-          if hasSub op ".pack::16b" || hasSub op ".unpack::16b" then .sparse16b else .packed
-        let cols := tmemColsPerInstr shp mult packing
-        let addrSrc? := if isSt then ins.srcs[0]? else ins.srcs[1]?
-        let colOff :=
-          match addrSrc? with
+          match ins.srcs.find? (fun s => (trimS s).startsWith "[") with
           | some tok =>
               let (br, bo) := parseAddrBracket tok
               let base := regConstColOff.getD br 0
               let sum : Int := Int.ofNat base + bo
               if sum > 0 then sum.toNat else 0
           | none => 0
+        maxEndCol := max maxEndCol (colOff + cpCols)
+    if (op.startsWith "tcgen05.ld." || op.startsWith "tcgen05.st.") && hasSub op ".b32" then
+      if let (some shp, some mult) := (parseTmemShape? op, parseTmemMult? op) then
+        let isSt := op.startsWith "tcgen05.st."
+        let (st', _) := stepTmemSync syncState (if isSt then .st else .ld)
+        syncState := st'
+        let packing : TmemPacking :=
+          if hasSub op ".pack::16b" || hasSub op ".unpack::16b" then .sparse16b else .packed
+        let cols := tmemColsPerInstr shp mult packing
+        let addrSrc? := ins.srcs.find? (fun s => (trimS s).startsWith "[")
+        let (rowOff, colOff) :=
+          match addrSrc? with
+          | some tok =>
+              let (br, bo) := parseAddrBracket tok
+              let baseC := regConstColOff.getD br 0
+              let baseR := regConstRowMax.getD br 0
+              let sumC : Int := Int.ofNat baseC + bo
+              (baseR, if sumC > 0 then sumC.toNat else 0)
+          | none => (0, 0)
         maxEndCol := max maxEndCol (colOff + cols)
+        maxEndRow := max maxEndRow (rowOff + shp.datapathRows)
         if isSt then
           hasTmemSt := true
           storeCols := storeCols + cols
@@ -1967,8 +2150,37 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   let allocCols? : Option Nat :=
     if tmemAllocs.isEmpty then none else some (tmemAllocs.foldl max 0)
 
+  let ctaSummary : TmemCtaGroupSummary := {
+    hasAlloc1 := hasAlloc1, hasDealloc1 := hasDealloc1, hasOp1 := hasOp1,
+    hasAlloc2 := hasAlloc2, hasDealloc2 := hasDealloc2, hasOp2 := hasOp2,
+    allocCols1 := tmemAllocCols1.toList, deallocCols1 := tmemDeallocCols1.toList,
+    allocCols2 := tmemAllocCols2.toList, deallocCols2 := tmemDeallocCols2.toList
+  }
+  let mut tmemCtaGroups : Array String := #[]
+  if hasAlloc1 || hasDealloc1 || hasOp1 then tmemCtaGroups := tmemCtaGroups.push "cta_group::1"
+  if hasAlloc2 || hasDealloc2 || hasOp2 then tmemCtaGroups := tmemCtaGroups.push "cta_group::2"
+
   let mut errors : Array String := #[]
   let mut warnings : Array String := #[]
+  for se in syncErrors do
+    errors := errors.push se
+  if !checkTmemCtaGroupConsistent ctaSummary then
+    if hasOp1 && !hasAlloc1 then
+      errors := errors.push "tcgen05 cta_group::1 op without matching tcgen05.alloc.cta_group::1"
+    if hasAlloc1 && !hasDealloc1 then
+      errors := errors.push "tcgen05.alloc.cta_group::1 without matching tcgen05.dealloc.cta_group::1"
+    if hasOp2 && !hasAlloc2 then
+      errors := errors.push "tcgen05 cta_group::2 op without matching tcgen05.alloc.cta_group::2"
+    if hasAlloc2 && !hasDealloc2 then
+      errors := errors.push "tcgen05.alloc.cta_group::2 without matching tcgen05.dealloc.cta_group::2"
+    if !tmemAllocCols1.isEmpty then
+      for dc in tmemDeallocCols1 do
+        if !tmemAllocCols1.contains dc then
+          errors := errors.push s!"tcgen05.dealloc.cta_group::1 frees {dc} cols not matching alloc {tmemAllocCols1.toList}"
+    if !tmemAllocCols2.isEmpty then
+      for dc in tmemDeallocCols2 do
+        if !tmemAllocCols2.contains dc then
+          errors := errors.push s!"tcgen05.dealloc.cta_group::2 frees {dc} cols not matching alloc {tmemAllocCols2.toList}"
   let perInstrOnly := tc05MmaOps > 0
   let packMismatch := hasTmemSt && hasTmemLd && (storePacks != loadPacks)
   if packMismatch then
@@ -1981,8 +2193,10 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   for ac in tmemAllocs do
     if ac > SM100_MAX_TMEM_COLS then
       errors := errors.push s!"tcgen05.alloc requests {ac} cols > SM100 hardware limit 512"
-    else if !(ac == 32 || ac == 64 || ac == 128 || ac == 256 || ac == 512) then
+    else if !validTmemAllocCols ac then
       errors := errors.push s!"tcgen05.alloc requests {ac} cols (must be power-of-2 in 32/64/128/256/512)"
+  if maxEndRow > SM100_MAX_TMEM_ROWS then
+    errors := errors.push s!"TMEM 2D row OOB: row_end={maxEndRow} exceeds SM100 hardware limit 128"
   if maxEndCol > SM100_MAX_TMEM_COLS then
     errors := errors.push s!"TMEM per-instruction OOB: col_end={maxEndCol} exceeds SM100 hardware limit 512"
   if let some ac := allocCols? then
@@ -2305,7 +2519,10 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     smemBoundsViolations := smemBoundsViolations,
     smemUninitReads := smemUninitReads,
     globalMemOps := globalMemOps,
-    sharedMemOps := sharedMemOps
+    sharedMemOps := sharedMemOps,
+    tmemCtaGroups := tmemCtaGroups,
+    tmemMaxRowEnd := maxEndRow,
+    tmemMaxColEnd := maxEndCol
   }
 
 /-- Audit an entire NVPTX module natively in Lean 4 (zero Python). -/
@@ -2361,6 +2578,7 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
   let errsJson := "[" ++ String.intercalate "," (k.errors.toList.map ptxJsonStr) ++ "]"
   let warnsJson := "[" ++ String.intercalate "," (k.warnings.toList.map ptxJsonStr) ++ "]"
   let tmemStr := match k.tmemAllocCols with | some n => toString n | none => "null"
+  let ctaGrpsJson := "[" ++ String.intercalate "," (k.tmemCtaGroups.toList.map ptxJsonStr) ++ "]"
   "{" ++ String.intercalate "," [
     s!"\"name\":{ptxJsonStr k.name}",
     s!"\"arch\":{ptxJsonStr k.arch}",
@@ -2374,6 +2592,9 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
     s!"\"tcgen05_mma_ops\":{k.tcgen05MmaOps}",
     s!"\"tma_ops\":{k.tmaOps}",
     s!"\"tmem_alloc_cols\":{tmemStr}",
+    s!"\"tmem_cta_groups\":{ctaGrpsJson}",
+    s!"\"tmem_max_row_end\":{k.tmemMaxRowEnd}",
+    s!"\"tmem_max_col_end\":{k.tmemMaxColEnd}",
     s!"\"smem_sites_total\":{k.smemSitesTotal}",
     s!"\"smem_sites_sliced\":{k.smemSitesSliced}",
     s!"\"smem_sites_verified_bcf\":{k.smemSitesBcf}",

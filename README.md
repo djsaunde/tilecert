@@ -1,15 +1,16 @@
 # TileCert
 
-A Lean 4 verifier and static analyzer for GPU memory layouts, swizzles, descriptors, and compiled PTX / AMDGPU kernels.
+A Lean 4 verifier and static analyzer for GPU memory layouts, swizzles, descriptors, Triton `.ttgir`, and compiled PTX / AMDGPU kernels.
 
-TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with zero `sorry`, custom axioms, or `native_decide`. The native `tilecert-lean` binary audits `.ptx` and `.s` files directly in Lean without Python in the trusted computing base and emits standalone `.lean` proof certificates (`--emit-cert`).
+TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with zero `sorry`, custom axioms, or `native_decide`. The native `tilecert-lean` binary audits `.ptx`, `.s`, and `.ttgir` files directly in Lean without Python in the trusted computing base and emits standalone `.lean` proof certificates (`--emit-cert`).
 
 ## What it checks
 
 - **Swizzle & layout correctness** ([TileCert/](TileCert.lean), [BoundsModel.lean](TileCert/Hardware/BoundsModel.lean), [ConsistencyModel.lean](TileCert/Hardware/ConsistencyModel.lean), [LinearLayout.lean](TileCert/Hardware/LinearLayout.lean)): non-injective swizzles (silent data collisions), out-of-bounds offsets, 32-bit index overflow, producer-consumer layout mismatches, GF(2) linear-layout rank/bijectivity (including Triton rotating layouts), and CuTe algebra preconditions (`|S| >= B`, partial composition divisibility).
 - **Shared-memory & LDS bank conflicts** ([BankModel.lean](TileCert/Hardware/BankModel.lean), [AmdLdsModel.lean](TileCert/Hardware/AmdLdsModel.lean)): exact conflict counts and replay wavefronts/stall cycles for NVIDIA `sm_80`–`sm_120` (`b8`–`b256`, `ldmatrix`/`stmatrix`) and AMD CDNA3 (`gfx942`) / CDNA4 (`gfx950`, width-dependent 32/64-bank half-wavefront crossbar, `ds_read2`/`ds_write2`, `ds_read_b64_tr_b*`).
 - **Alignment & write-race traps** ([PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [AmdIsa.lean](TileCert/Isa/AmdIsa.lean)): 8B/16B/32B natural vector alignment violations (`cudaErrorMisalignedAddress`) and intra-warp / intra-wavefront overlapping-byte write-write data races.
-- **TMA, `wgmma`, and Blackwell `tcgen05` TMEM** ([DescriptorModel.lean](TileCert/Hardware/DescriptorModel.lean), [TmemModel.lean](TileCert/Hardware/TmemModel.lean), [BlockScaledModel.lean](TileCert/Hardware/BlockScaledModel.lean)): TMA/`wgmma` base/LBO/SBO alignment and swizzle modes (`SW32`–`SW128_32B`), per-arch SMEM/LDS limits, `tcgen05` `.packed` vs. `.sparse16b` mismatches, TMEM column overruns, 4-warp ownership, `cta_group::2`, and MXFP8/MXFP4/NVFP4 scale-factor layouts.
+- **TMA, `wgmma`, and Blackwell `tcgen05` TMEM** ([DescriptorModel.lean](TileCert/Hardware/DescriptorModel.lean), [TmemModel.lean](TileCert/Hardware/TmemModel.lean), [BlockScaledModel.lean](TileCert/Hardware/BlockScaledModel.lean)): TMA/`wgmma` base/LBO/SBO alignment and swizzle modes (`SW32`–`SW128_32B`), per-arch SMEM/LDS limits, `tcgen05` `.packed` vs. `.sparse16b` mismatches, 2D `(row, col)` TMEM bounds (`128×512`), 4-warp ownership, `cta_group::{1,2}` lifecycle consistency, `wait::st` hazards, and MXFP8/MXFP4/NVFP4 scale-factor layouts.
+- **Triton / Gluon `.ttgir` frontend** ([Ttgir.lean](TileCert/Isa/Ttgir.lean)): native Lean 4 MLIR parser and verifier for `#ttg.swizzled_shared`, `#ttg.amd_rotating_shared`, `#ttg.nvmma_shared`, `#ttg.padded_shared`, `#ttg.shared_linear`, and `#ttng.tensor_memory_encoding` / `ttng.tc_gen5_mma` (checking GF(2) bijectivity, `shapePerCTA` bounds, NVIDIA/CDNA3/CDNA4 bank conflicts, and Blackwell TMEM/2-CTA rules before codegen).
 - **Global memory coalescing** ([CoalesceModel.lean](TileCert/Hardware/CoalesceModel.lean), [AmdLdsModel.lean](TileCert/Hardware/AmdLdsModel.lean)): exact 32-byte NVIDIA sectors and AMD 64-byte L1 / 128-byte L2-TCC cache-line requests.
 - **Verified rewrite synthesis & export** ([OptimizerModel.lean](TileCert/Hardware/OptimizerModel.lean), [CppExporter.lean](TileCert/Bridge/CppExporter.lean)): synthesizes conflict-free swizzles or row padding with a Lean 4 proof and exports C++20 CuTe headers.
 
@@ -19,10 +20,11 @@ TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with 
 LEAN_NUM_THREADS=2 lake build
 uv pip install --python .venv/bin/python --no-deps -e .
 
-# Audit compiled PTX or AMDGPU assembly directly (zero Python) and check the emitted proof
+# Audit compiled PTX, AMDGPU assembly, or Triton TTGIR directly (zero Python) and check emitted proofs
 .lake/build/bin/tilecert-lean audit-ptx kernel.ptx --arch sm_100a --emit-cert PtxCert.lean --json
 .lake/build/bin/tilecert-lean audit-amdgpu kernel.s --arch gfx950 --emit-cert AmdCert.lean --json
-lake env lean PtxCert.lean && lake env lean AmdCert.lean
+.lake/build/bin/tilecert-lean audit-ttgir kernel.ttgir --emit-cert TtgirCert.lean --json
+lake env lean PtxCert.lean && lake env lean AmdCert.lean && lake env lean TtgirCert.lean
 
 # Check layouts, 2D swizzles, TMA descriptors, and binaries (optional Python wrapper for .cubin/.so/.hsaco/SARIF)
 .venv/bin/tilecert check kernel.ptx --sarif report.sarif

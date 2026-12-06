@@ -371,4 +371,211 @@ theorem sm100_tmem_cp_and_shapes_verified :
     checkTmemWarpOwnsRowRange 1 64 16 = false := by
   decide
 
+/-! ### 2D `(row, col)` TMEM Address Algebra, `cta_group::2` Lifecycle & Sync Model -/
+
+/-- Encode a Blackwell 2D TMEM address `(row, col)` into its 32-bit packed register layout
+    `bits[31:16] = row`, `bits[15:0] = col`. -/
+def tmemAddrEncode (row col : Nat) : Nat :=
+  (row <<< 16) + (col % 65536)
+
+/-- Exact round-trip decoding of the 16-bit TMEM datapath row (`bits[31:16]`). -/
+theorem tmemAddrRow_encode (row col : Nat) (hRow : row < 65536) :
+    tmemAddrRow (tmemAddrEncode row col) = row := by
+  unfold tmemAddrRow tmemAddrEncode
+  have hshl : row <<< 16 = row * 65536 := by
+    rw [Nat.shiftLeft_eq]
+  rw [hshl]
+  have hdiv : (row * 65536 + col % 65536) >>> 16 = row := by
+    rw [Nat.shiftRight_eq_div_pow]
+    have hlt : col % 65536 < 65536 := Nat.mod_lt col (by decide)
+    omega
+  rw [hdiv]
+  exact Nat.mod_eq_of_lt hRow
+
+/-- Exact round-trip decoding of the 16-bit TMEM column offset (`bits[15:0]`). -/
+theorem tmemAddrCol_encode (row col : Nat) (hCol : col < 65536) :
+    tmemAddrCol (tmemAddrEncode row col) = col := by
+  unfold tmemAddrCol tmemAddrEncode
+  have hshl : row <<< 16 = row * 65536 := by
+    rw [Nat.shiftLeft_eq]
+  rw [hshl]
+  have hmod : col % 65536 = col := Nat.mod_eq_of_lt hCol
+  rw [hmod]
+  omega
+
+/-- Full 2D `(row, col)` in-bounds invariant for a Blackwell `tcgen05.{ld,st}` access. -/
+def tmem2DInBounds (allocCols row col rowSpan colSpan : Nat) : Prop :=
+  rowSpan ≥ 1 ∧
+  colSpan ≥ 1 ∧
+  row + rowSpan ≤ SM100_MAX_TMEM_ROWS ∧
+  col + colSpan ≤ allocCols ∧
+  allocCols ≤ SM100_MAX_TMEM_COLS
+
+/-- Fast executable checker for `tmem2DInBounds`. -/
+def checkTmem2DInBounds (allocCols row col rowSpan colSpan : Nat) : Bool :=
+  decide (rowSpan ≥ 1) &&
+  decide (colSpan ≥ 1) &&
+  decide (row + rowSpan ≤ SM100_MAX_TMEM_ROWS) &&
+  decide (col + colSpan ≤ allocCols) &&
+  decide (allocCols ≤ SM100_MAX_TMEM_COLS)
+
+theorem checkTmem2DInBounds_sound (allocCols row col rowSpan colSpan : Nat)
+    (h : checkTmem2DInBounds allocCols row col rowSpan colSpan = true) :
+    tmem2DInBounds allocCols row col rowSpan colSpan := by
+  unfold checkTmem2DInBounds at h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+  exact ⟨h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+
+/-- Universal CUTLASS SM100 warp-row mask theorem:
+    `((tid <<< 16) &&& 0x600000) >>> 16 = 32 * ((tid / 32) % 4)`,
+    which always fits in `SM100_MAX_TMEM_ROWS = 128` for any `rowSpan ≤ 32` (all 5 `TmemShape`s). -/
+theorem tmem_cutlass_warp_row_in_bounds (tid : Nat) (shape : TmemShape) :
+    let maskedRow := (tid % 128) - (tid % 32)
+    maskedRow + shape.datapathRows ≤ SM100_MAX_TMEM_ROWS := by
+  cases shape <;> simp only [TmemShape.datapathRows, SM100_MAX_TMEM_ROWS] <;> omega
+
+/-- Logical datapath row capacity across a Blackwell CTA group:
+    128 rows for `cta_group::1`, 256 logical rows (2 × 128) for `cta_group::2`. -/
+def TmemCtaGroup.logicalRows : TmemCtaGroup → Nat
+  | .ctaGroup1 => SM100_MAX_TMEM_ROWS
+  | .ctaGroup2 => 2 * SM100_MAX_TMEM_ROWS
+
+theorem tmem_cta_group2_doubles_rows :
+    TmemCtaGroup.ctaGroup2.logicalRows = 256 ∧
+    TmemCtaGroup.ctaGroup1.logicalRows = 128 := by
+  decide
+
+/-- Per-kernel Blackwell `tcgen05` `cta_group::{1,2}` lifecycle summary. -/
+structure TmemCtaGroupSummary where
+  hasAlloc1      : Bool
+  hasDealloc1    : Bool
+  hasOp1         : Bool   -- mma / cp / commit / relinquish with cta_group::1
+  hasAlloc2      : Bool
+  hasDealloc2    : Bool
+  hasOp2         : Bool   -- mma / cp / commit / relinquish with cta_group::2
+  allocCols1     : List Nat
+  deallocCols1   : List Nat
+  allocCols2     : List Nat
+  deallocCols2   : List Nat
+  deriving Repr, BEq, DecidableEq
+
+/-- Blackwell `tcgen05` CTA-group lifecycle consistency invariant:
+    1. Every `cta_group::1` op (`mma`, `cp`, `commit`, `relinquish`) has a matching `alloc.cta_group::1`.
+    2. Every `alloc.cta_group::1` has a matching `dealloc.cta_group::1` (prevents TMEM leaks).
+    3. Every `cta_group::2` op has a matching `alloc.cta_group::2`.
+    4. Every `alloc.cta_group::2` has a matching `dealloc.cta_group::2` (prevents 2-CTA cluster deadlock).
+    5. Every statically known `alloc` column count is a valid power of 2 in `{32, 64, 128, 256, 512}`.
+    6. Every statically known `dealloc` column count matches an allocated count for the same CTA group
+       (when `allocCols` is non-empty). -/
+def tmemCtaGroupConsistent (s : TmemCtaGroupSummary) : Prop :=
+  (s.hasOp1 = true → s.hasAlloc1 = true) ∧
+  (s.hasAlloc1 = true → s.hasDealloc1 = true) ∧
+  (s.hasOp2 = true → s.hasAlloc2 = true) ∧
+  (s.hasAlloc2 = true → s.hasDealloc2 = true) ∧
+  (∀ c ∈ s.allocCols1, validTmemAllocCols c = true) ∧
+  (∀ c ∈ s.allocCols2, validTmemAllocCols c = true) ∧
+  (s.allocCols1 ≠ [] → ∀ c ∈ s.deallocCols1, c ∈ s.allocCols1) ∧
+  (s.allocCols2 ≠ [] → ∀ c ∈ s.deallocCols2, c ∈ s.allocCols2)
+
+/-- Executable checker for `tmemCtaGroupConsistent`. -/
+def checkTmemCtaGroupConsistent (s : TmemCtaGroupSummary) : Bool :=
+  (!s.hasOp1 || s.hasAlloc1) &&
+  (!s.hasAlloc1 || s.hasDealloc1) &&
+  (!s.hasOp2 || s.hasAlloc2) &&
+  (!s.hasAlloc2 || s.hasDealloc2) &&
+  s.allocCols1.all validTmemAllocCols &&
+  s.allocCols2.all validTmemAllocCols &&
+  (s.allocCols1.isEmpty || s.deallocCols1.all (fun c => s.allocCols1.contains c)) &&
+  (s.allocCols2.isEmpty || s.deallocCols2.all (fun c => s.allocCols2.contains c))
+
+theorem checkTmemCtaGroupConsistent_sound (s : TmemCtaGroupSummary)
+    (h : checkTmemCtaGroupConsistent s = true) :
+    tmemCtaGroupConsistent s := by
+  unfold checkTmemCtaGroupConsistent at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+             List.all_eq_true, List.isEmpty_iff, List.contains_eq_mem, decide_eq_true_eq] at h
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro ho; cases h1 : s.hasOp1 <;> simp_all
+  · intro ha; cases h1 : s.hasAlloc1 <;> simp_all
+  · intro ho; cases h1 : s.hasOp2 <;> simp_all
+  · intro ha; cases h1 : s.hasAlloc2 <;> simp_all
+  · exact h.1.1.1.2
+  · exact h.1.1.2
+  · intro hne c hc
+    cases h.1.2 with
+    | inl hempty => exact absurd hempty hne
+    | inr hall => exact hall c hc
+  · intro hne c hc
+    cases h.2 with
+    | inl hempty => exact absurd hempty hne
+    | inr hall => exact hall c hc
+
+/-- Abstract Blackwell `tcgen05` async-operation & fence synchronization state machine. -/
+structure TmemSyncState where
+  tmemAllocated : Bool := false
+  pendingLd     : Bool := false
+  pendingSt     : Bool := false
+  deriving Repr, BEq, DecidableEq
+
+/-- Abstract `tcgen05` synchronization events extracted from PTX. -/
+inductive TmemSyncEvent where
+  | alloc
+  | dealloc
+  | ld
+  | st
+  | waitLd
+  | waitSt
+  | fenceBeforeSync
+  | fenceAfterSync
+  deriving Repr, BEq, DecidableEq
+
+/-- Step function for `TmemSyncState`, returning `(nextState, hazardMsg?)`.
+    Flags deallocating TMEM while a prior `tcgen05.st` has not been waited on (`wait::st`),
+    or issuing `tcgen05.dealloc` without an active allocation. -/
+def stepTmemSync (st : TmemSyncState) (ev : TmemSyncEvent) : TmemSyncState × Option String :=
+  match ev with
+  | .alloc => ({ st with tmemAllocated := true }, none)
+  | .ld => ({ st with pendingLd := true }, none)
+  | .st => ({ st with pendingSt := true }, none)
+  | .waitLd => ({ st with pendingLd := false }, none)
+  | .waitSt => ({ st with pendingSt := false }, none)
+  | .fenceBeforeSync => (st, none)
+  | .fenceAfterSync => (st, none)
+  | .dealloc =>
+      if !st.tmemAllocated then
+        (st, some "tcgen05.dealloc without prior tcgen05.alloc")
+      else if st.pendingSt then
+        ({ st with tmemAllocated := false, pendingSt := false, pendingLd := false },
+         some "tcgen05.dealloc while prior tcgen05.st has not been completed by tcgen05.wait::st")
+      else
+        ({ st with tmemAllocated := false, pendingLd := false }, none)
+
+/-- Check an entire sequence of `TmemSyncEvent`s for synchronization hazards. -/
+def checkTmemSyncTrace (events : List TmemSyncEvent) : Bool :=
+  let rec go (st : TmemSyncState) : List TmemSyncEvent → Bool
+    | [] => true
+    | ev :: rest =>
+        let (st', err?) := stepTmemSync st ev
+        err?.isNone && go st' rest
+  go {} events
+
+/-- Kernel-checked verification of 2D TMEM bounds, CTA-group lifecycle, and sync trace checks. -/
+theorem sm100_2d_and_cta_group2_verified :
+    checkTmem2DInBounds 512 96 496 32 16 = true ∧
+    checkTmem2DInBounds 512 112 0 32 16 = false ∧
+    checkTmem2DInBounds 256 0 248 32 16 = false ∧
+    checkTmemCtaGroupConsistent {
+      hasAlloc1 := false, hasDealloc1 := false, hasOp1 := false,
+      hasAlloc2 := true, hasDealloc2 := true, hasOp2 := true,
+      allocCols1 := [], deallocCols1 := [], allocCols2 := [512], deallocCols2 := [512]
+    } = true ∧
+    checkTmemCtaGroupConsistent {
+      hasAlloc1 := true, hasDealloc1 := true, hasOp1 := true,
+      hasAlloc2 := false, hasDealloc2 := false, hasOp2 := true,
+      allocCols1 := [256], deallocCols1 := [256], allocCols2 := [], deallocCols2 := []
+    } = false ∧
+    checkTmemSyncTrace [.alloc, .st, .waitSt, .ld, .waitLd, .dealloc] = true ∧
+    checkTmemSyncTrace [.alloc, .st, .dealloc] = false := by
+  decide
+
 end TileCert.Hardware
