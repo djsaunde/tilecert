@@ -6,6 +6,7 @@ Upstream PRs and issues found by TileCert's Lean 4 layout verifier, PTX CTA engi
 |---|---|---|
 | `NVIDIA/cutlass` | [#3989](https://github.com/NVIDIA/cutlass/pull/3989) | `hstu_attention.py`: H100 `ncu` bank conflicts `155,662 → 0` (**1.47×** H100 / **1.33×** A100 speedup) |
 | `NVIDIA/cutlass` | [#3990](https://github.com/NVIDIA/cutlass/pull/3990) | `tensorop_gemm.py` FP8: H100 `ncu` bank conflicts `273,457 → 3,331` (-98.8%) |
+| `NVIDIA/cutlass` | [#3995](https://github.com/NVIDIA/cutlass/pull/3995) | CuTeDSL `make_swizzle` & `base_dsl.Swizzle`: validate `b >= 0`, `m >= 0`, `abs(s) >= b` (prevents silent identity compilation of invalid `S<4,3,3>`, B200 `4.10×` conflict slowdown) |
 | `flashinfer-ai/flashinfer` | [#10418](https://github.com/flashinfer-ai/flashinfer/pull/10418) | FA2 prefill 1-byte KV swizzle OOB & silent corruption on `(192,128)` / `(64,128)` (H100) |
 | `HazyResearch/ThunderKittens` | [#225](https://github.com/HazyResearch/ThunderKittens/pull/225) | `shared_to_register.cuh` / `global_to_shared.cuh` layout mismatches (`192/256`, `256/512` → `0`, H100) |
 | `HazyResearch/ThunderKittens` | [#226](https://github.com/HazyResearch/ThunderKittens/pull/226) | `st.cuh` `fp8e4m3` OOB (`1,024B` canary clobbered → `0`) & `st_subtile` mismatches (`992/1024 → 0`, H100) |
