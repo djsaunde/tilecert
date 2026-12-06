@@ -94,7 +94,7 @@ class ParsedKernel:
 @dataclass
 class TmaDescriptorConfig:
     """Host-side `cuTensorMapEncodeTiled` descriptor parameters for cross-proxy verification."""
-    arch: str                # "sm90" | "sm100"
+    arch: str                # "sm90" | "sm100" | "sm120"
     swizzle_mode: str        # "DISABLE" | "SW32" | "SW64" | "SW128" | "SW128_32B" | "SW128_64B"
     elem_bytes: int          # 1, 2, 4
     box_inner_elems: int     # contiguous inner box dimension in elements
@@ -115,6 +115,8 @@ class TmaDescriptorConfig:
         errs: List[str] = []
         if self.arch == "sm90" and self.swizzle_mode in ("SW128_32B", "SW128_64B"):
             errs.append(f"TMA mode {self.swizzle_mode} requires sm100 (Blackwell), not sm90")
+        if self.arch == "sm120" and self.swizzle_mode == "SW128_64B":
+            errs.append("TMA mode SW128_64B requires sm100 (Datacenter Blackwell); traps on GeForce sm120")
         sw_b = self.swizzle_bytes()
         req_align = 16 if self.swizzle_mode == "DISABLE" else 8 * sw_b
         if self.smem_base_addr % req_align != 0:

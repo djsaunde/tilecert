@@ -661,8 +661,16 @@ def test_issues_1_5_6_7_arch_store_b256_and_alignment_traps():
     assert r_sm80.returncode == 1
     r_sm120_ok = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128", "--base", "1024"])
     assert r_sm120_ok.returncode == 0
-    r_sm120_bad = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128_32B", "--base", "1024"])
-    assert r_sm120_bad.returncode == 1
+    # Silicon-verified on physical RTX 5090 (sm_120): SW128_32B executes bit-identically as Swizzle<2,5,2>,
+    # while SW128_64B traps with CUDA_ERROR_ILLEGAL_INSTRUCTION (715) even though cuTensorMapEncodeTiled accepts it.
+    r_sm120_32b = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128_32B", "--base", "1024"])
+    assert r_sm120_32b.returncode == 0
+    r_sm120_64b = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128_64B", "--base", "1024"])
+    assert r_sm120_64b.returncode == 1
+    ok_120_32b, _ = TmaDescriptorConfig("sm120", "SW128_32B", 2, 64, 8, smem_base_addr=1024).check()
+    assert ok_120_32b
+    ok_120_64b, errs_120_64b = TmaDescriptorConfig("sm120", "SW128_64B", 2, 64, 8, smem_base_addr=1024).check()
+    assert not ok_120_64b and any("sm120" in e for e in errs_120_64b)
 
     # Issue #5 (silicon-validated on real H100 sm_90a & B200 sm_100a NCU):
     #   - Sub-word `st.shared.u8` at addr = tid byte-enable-combines (1-way, 0 conflicts!)
@@ -712,7 +720,9 @@ def test_unified_tilecert_check_cli(tmp_path):
     cmds = [
         (["check", "--layout", "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)", "--arch", "sm90", "--width", "b128"], 0),
         (["check", "--tma", "SW128_32B", "--base", "1024", "--arch", "sm100"], 0),
-        (["check", "--tma", "SW128_32B", "--base", "1024", "--arch", "sm120"], 1),
+        (["check", "--tma", "SW128_32B", "--base", "1024", "--arch", "sm120"], 0),
+        (["check", "--tma", "SW128_64B", "--base", "1024", "--arch", "sm100"], 0),
+        (["check", "--tma", "SW128_64B", "--base", "1024", "--arch", "sm120"], 1),
         (["check", "--2d", "fi128", "--rows", "64", "--cols", "12"], 1),
         (["check", "--ptx-expr", "(mul l 32)", "--width", "b256"], 0),
         (["check", "--sf", "nvfp4", "--mn", "128", "--k", "64"], 0),

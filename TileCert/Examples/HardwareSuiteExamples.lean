@@ -133,6 +133,37 @@ example : ValidSmemDescriptor {
   } := by
   prove_valid_descriptor
 
+/-- Silicon-verified GeForce Blackwell RTX 5090 (`sm120`) accepts `SW128_32B` (`Swizzle<2, 5, 2>`). -/
+theorem sm120_sw128_32B_descriptor_valid (stage : Nat) :
+    ValidSmemDescriptor {
+      arch              := .sm120
+      mode              := .b128_32B
+      swizzle           := sm100Sw128_32BBytes
+      baseByteOffset    := stage * 512
+      leadingByteOffset := 128
+      strideByteOffset  := 512
+      elemBytes         := 2
+      rowBytes          := 128
+    } := by
+  prove_valid_descriptor
+
+-- Negative control 3b: `SW128_64B` rejected on GeForce Blackwell SM120 (hardware trap rc=715 on RTX 5090!)
+/--
+error: prove_valid_descriptor failed: unsupported TMA swizzle mode TileCert.Hardware.TmaSwizzleMode.b128_64B on architecture TileCert.Hardware.GpuArch.sm120 (64B-base TMA swizzle requires Datacenter Blackwell SM100; traps on GeForce SM120 with CUDA_ERROR_ILLEGAL_INSTRUCTION)
+-/
+#guard_msgs in
+example : ValidSmemDescriptor {
+    arch              := .sm120
+    mode              := .b128_64B
+    swizzle           := sm100Sw128_64BBytes
+    baseByteOffset    := 0
+    leadingByteOffset := 128
+    strideByteOffset  := 1024
+    elemBytes         := 2
+    rowBytes          := 128
+  } := by
+  prove_valid_descriptor
+
 -- Negative control 4: Non-multiple `rowBytes = 96` under `SW128` (128B period) rejected!
 /--
 error: prove_valid_descriptor failed: misaligned rowBytes=96 for TMA mode TileCert.Hardware.TmaSwizzleMode.b128_16B: must be divisible by swizzle period 128B
