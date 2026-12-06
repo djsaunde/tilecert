@@ -869,16 +869,28 @@ def main(argv: list[str] | None = None) -> int:
     lean_legacy_cmds = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu"}
 
     if not argv or argv[0] in ("-h", "--help"):
-        print("TileCert v0.1.0 — Lean 4 GPU Layout & NVPTX Verifier")
+        print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
         print("\nCommands:")
-        print("  tilecert check     <target|flags>  Verify PTX/binaries, CUDA/headers, layouts, TMA, SF, or 2D swizzles")
-        print("  tilecert optimize  <target|flags>  Synthesize & prove bank-conflict-free swizzle/padding rewrites")
-        print("  tilecert export    --name N --layout \"...\" [-o out.hpp]  Export a verified C++20 CuTe header")
-        print("  tilecert wrap-nvcc [--report-dir DIR] [--strict] [--] <nvcc args...>  Drop-in NVCC build interceptor")
-        print("\nRun `tilecert check --help` or `tilecert optimize --help` for options.")
+        print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .ttgir) with DWARF SARIF & verified fixes")
+        print("  tilecert audit-triton  [--dir D | -- <cmd...>]  Capture & audit Triton .ttgir kernels from a Python/PyTorch run")
+        print("  tilecert check         <target|flags>   Verify PTX/binaries, CUDA/headers, layouts, TMA, SF, or 2D swizzles")
+        print("  tilecert optimize      <target|flags>   Synthesize & prove bank-conflict-free swizzle/padding rewrites")
+        print("  tilecert export        --name N --layout \"...\" [-o out.hpp]  Export a verified C++20 CuTe header")
+        print("  tilecert wrap-nvcc     [--report-dir DIR] [--strict] [--] <nvcc args...>   Drop-in NVCC build interceptor")
+        print("  tilecert wrap-hipcc    [--report-dir DIR] [--strict] [--] <hipcc args...>  Drop-in HIPCC build interceptor")
+        print("\nRun `tilecert audit --help`, `tilecert check --help`, or `tilecert optimize --help` for options.")
         return 0
 
     cmd, rest = argv[0], argv[1:]
+    if cmd == "audit":
+        from tilecert.ergonomics import cmd_audit
+        return cmd_audit(rest)
+    if cmd == "audit-triton":
+        from tilecert.ergonomics import cmd_audit_triton
+        return cmd_audit_triton(rest)
+    if cmd == "wrap-hipcc":
+        from tilecert.ergonomics import cmd_wrap_hipcc
+        return cmd_wrap_hipcc(rest)
     if cmd == "check":
         return _cmd_unified_check(rest)
     if cmd == "optimize":

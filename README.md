@@ -26,11 +26,20 @@ TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with 
 LEAN_NUM_THREADS=2 lake build
 uv pip install --python .venv/bin/python --no-deps -e .
 
+# One-command audit for CUDA (.cu), HIP (.hip), PTX, AMDGPU (.s), and Triton (.ttgir)
+# Auto-compiles with DWARF line info, maps SARIF to source lines, and synthesizes verified fixes
+.venv/bin/tilecert audit kernels/*.cu kernels/*.hip --sarif report.sarif --emit-cert certs/
+.venv/bin/tilecert audit-triton -- python my_triton_kernel.py
+
 # Audit compiled PTX, AMDGPU assembly, or Triton TTGIR directly (zero Python) and check emitted proofs
-.lake/build/bin/tilecert-lean audit-ptx kernel.ptx --arch sm_100a --emit-cert PtxCert.lean --json
-.lake/build/bin/tilecert-lean audit-amdgpu kernel.s --arch gfx950 --emit-cert AmdCert.lean --json
-.lake/build/bin/tilecert-lean audit-ttgir kernel.ttgir --emit-cert TtgirCert.lean --json
+.lake/build/bin/tilecert-lean audit-ptx kernel.ptx --arch sm_100a --suggest-fix --emit-cert PtxCert.lean --json
+.lake/build/bin/tilecert-lean audit-amdgpu kernel.s --arch gfx950 --suggest-fix --emit-cert AmdCert.lean --json
+.lake/build/bin/tilecert-lean audit-ttgir kernel.ttgir --suggest-fix --emit-cert TtgirCert.lean --json
 lake env lean PtxCert.lean && lake env lean AmdCert.lean && lake env lean TtgirCert.lean
+
+# Drop-in compiler wrappers & GitHub Action (action.yml)
+CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake ..
+CMAKE_HIP_COMPILER=$PWD/scripts/tilecert-hipcc cmake ..
 
 # Check layouts, 2D swizzles, TMA descriptors, and binaries (optional Python wrapper for .cubin/.so/.hsaco/SARIF)
 .venv/bin/tilecert check kernel.ptx --sarif report.sarif

@@ -1,5 +1,5 @@
 name: 'TileCert GPU Memory-Layout Verifier'
-description: 'Verify NVPTX (.ptx) and AMDGPU (.s) kernels with prebuilt tilecert-lean, diff-only baseline gating, and SARIF 2.1.0 Code Scanning output.'
+description: 'Verify CUDA (.cu), HIP (.hip), NVPTX (.ptx), AMDGPU (.s), and Triton (.ttgir) kernels with prebuilt tilecert-lean, verified fix suggestions, diff-only baseline gating, and SARIF 2.1.0 Code Scanning output.'
 
 branding:
   icon: 'shield'
@@ -7,7 +7,7 @@ branding:
 
 inputs:
   files:
-    description: 'Glob pattern(s) or whitespace-separated paths to .ptx / .s kernel files to audit'
+    description: 'Glob pattern(s) or whitespace-separated paths to .cu / .hip / .ptx / .s / .ttgir kernel files to audit'
     required: true
   arch:
     description: 'Target GPU architecture (e.g. sm_90a, sm_100a, sm_120, cdna3, cdna4, gfx942, gfx950, or auto)'
@@ -31,6 +31,22 @@ inputs:
     default: 'latest'
   binary-path:
     description: 'Optional path to a prebuilt tilecert-lean executable (skips release download; useful for local/self-test)'
+    required: false
+    default: ''
+  suggest-fix:
+    description: 'Synthesize verified swizzle/padding fixes for bank conflicts'
+    required: false
+    default: 'true'
+  strict:
+    description: 'Fail closed on unsliced SMEM/LDS sites or unresolved generic/flat memory ops'
+    required: false
+    default: 'false'
+  hot-only:
+    description: 'Only report bank conflicts inside loops'
+    required: false
+    default: 'false'
+  emit-cert-dir:
+    description: 'Optional directory to write standalone kernel-checked Lean 4 proof certificates'
     required: false
     default: ''
 
@@ -106,6 +122,10 @@ runs:
         INPUT_BASELINE: ${{ inputs.baseline }}
         INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_SUGGEST_FIX: ${{ inputs.suggest-fix }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_HOT_ONLY: ${{ inputs.hot-only }}
+        INPUT_EMIT_CERT_DIR: ${{ inputs.emit-cert-dir }}
       run: |
         set -euo pipefail
         PYTHONPATH="${TILECERT_ACTION_PATH}${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF'
@@ -115,6 +135,7 @@ runs:
         import re
         import subprocess
         import sys
+        import tempfile
         from pathlib import Path
 
         from tilecert.baseline import (
@@ -123,6 +144,7 @@ runs:
             findings_to_sarif,
             load_baseline,
         )
+        from tilecert.ergonomics import compile_cu_to_ptx, compile_hip_to_asm
 
         tilecert_bin = os.environ["TILECERT_BIN"]
         raw_files = os.environ.get("INPUT_FILES", "")
@@ -130,6 +152,10 @@ runs:
         baseline_path = os.environ.get("INPUT_BASELINE", "").strip()
         sarif_output = os.environ.get("INPUT_SARIF_OUTPUT", "tilecert.sarif").strip() or "tilecert.sarif"
         version_in = os.environ.get("INPUT_VERSION", "latest").strip()
+        suggest_fix = os.environ.get("INPUT_SUGGEST_FIX", "true").strip().lower() == "true"
+        strict_mode = os.environ.get("INPUT_STRICT", "false").strip().lower() == "true"
+        hot_only = os.environ.get("INPUT_HOT_ONLY", "false").strip().lower() == "true"
+        emit_cert_dir = os.environ.get("INPUT_EMIT_CERT_DIR", "").strip()
         tool_ver = version_in.lstrip("v") if version_in and version_in != "latest" else DEFAULT_TOOL_VERSION
 
         patterns = [tok for tok in re.split(r"[\s,]+", raw_files.strip()) if tok]
@@ -157,33 +183,82 @@ runs:
             return m.group(1) if m else "sm_100a"
 
         reports = []
-        for fp in matched_files:
-            low = fp.lower()
-            if low.endswith(".ptx"):
-                eff_arch = detect_ptx_arch(fp) if (not arch_opt or arch_opt.lower() == "auto") else arch_opt
-                cmd = [tilecert_bin, "audit-ptx", fp, "--arch", eff_arch, "--json"]
-            elif low.endswith(".s"):
-                cmd = [tilecert_bin, "audit-amdgpu", fp, "--json"]
-                if arch_opt and arch_opt.lower() != "auto":
-                    cmd.extend(["--arch", arch_opt])
-            else:
-                print(f"::warning::Skipping unsupported file extension: {fp}")
-                continue
+        all_fixes = []
+        with tempfile.TemporaryDirectory(prefix="tilecert_action_") as tmpdir:
+            for idx, fp in enumerate(matched_files):
+                low = fp.lower()
+                artifact = fp
+                is_ptx = False
+                is_amd = False
+                is_ttgir = False
 
-            res = subprocess.run(cmd, text=True, capture_output=True)
-            if res.returncode not in (0, 1) or not res.stdout.strip().startswith("{"):
-                print(
-                    f"::error::tilecert-lean failed on {fp} (rc={res.returncode}): {res.stderr.strip()}",
-                    file=sys.stderr,
-                )
-                sys.exit(2)
+                if low.endswith(".cu"):
+                    out_ptx = os.path.join(tmpdir, f"{idx}_{Path(fp).stem}.ptx")
+                    ok, eff_arch, err = compile_cu_to_ptx(fp, out_ptx, arch=arch_opt or "auto")
+                    if not ok:
+                        print(f"::error::CUDA->PTX compilation failed for {fp}: {err}", file=sys.stderr)
+                        sys.exit(2)
+                    artifact = out_ptx
+                    is_ptx = True
+                elif low.endswith(".hip"):
+                    out_s = os.path.join(tmpdir, f"{idx}_{Path(fp).stem}.s")
+                    ok, eff_arch, err = compile_hip_to_asm(fp, out_s, arch=arch_opt or "auto")
+                    if not ok:
+                        print(f"::error::HIP->AMDGPU compilation failed for {fp}: {err}", file=sys.stderr)
+                        sys.exit(2)
+                    artifact = out_s
+                    is_amd = True
+                elif low.endswith(".ptx"):
+                    eff_arch = detect_ptx_arch(fp) if (not arch_opt or arch_opt.lower() == "auto") else arch_opt
+                    is_ptx = True
+                elif low.endswith(".s"):
+                    eff_arch = arch_opt
+                    is_amd = True
+                elif low.endswith(".ttgir"):
+                    eff_arch = arch_opt
+                    is_ttgir = True
+                else:
+                    print(f"::warning::Skipping unsupported file extension: {fp}")
+                    continue
 
-            rep = json.loads(res.stdout)
-            rep["source"] = fp
-            for k in rep.get("kernels", []):
-                if isinstance(k, dict) and not k.get("source"):
-                    k["source"] = fp
-            reports.append(rep)
+                if is_ptx:
+                    cmd = [tilecert_bin, "audit-ptx", artifact, "--arch", eff_arch, "--json"]
+                elif is_amd:
+                    cmd = [tilecert_bin, "audit-amdgpu", artifact, "--json"]
+                    if eff_arch and eff_arch.lower() != "auto":
+                        cmd.extend(["--arch", eff_arch])
+                else:
+                    cmd = [tilecert_bin, "audit-ttgir", artifact, "--json"]
+                    if eff_arch and eff_arch.lower() != "auto":
+                        cmd.extend(["--arch", eff_arch])
+
+                if suggest_fix:
+                    cmd.append("--suggest-fix")
+                if strict_mode and (is_ptx or is_amd):
+                    cmd.append("--strict")
+                if hot_only and (is_ptx or is_amd):
+                    cmd.append("--hot-only")
+                if emit_cert_dir:
+                    os.makedirs(emit_cert_dir, exist_ok=True)
+                    safe_stem = re.sub(r"[^A-Za-z0-9_]+", "_", Path(fp).stem)
+                    cmd.extend(["--emit-cert", os.path.join(emit_cert_dir, f"{safe_stem}_cert.lean")])
+
+                res = subprocess.run(cmd, text=True, capture_output=True)
+                if res.returncode not in (0, 1) or not res.stdout.strip().startswith("{"):
+                    print(
+                        f"::error::tilecert-lean failed on {fp} (rc={res.returncode}): {res.stderr.strip()}",
+                        file=sys.stderr,
+                    )
+                    sys.exit(2)
+
+                rep = json.loads(res.stdout)
+                rep["source"] = fp
+                for k in rep.get("kernels", []):
+                    if isinstance(k, dict) and not k.get("source"):
+                        k["source"] = fp
+                for fx in rep.get("suggested_fixes") or []:
+                    all_fixes.append((fp, fx))
+                reports.append(rep)
 
         if baseline_path:
             if not os.path.isfile(baseline_path):

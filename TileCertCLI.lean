@@ -446,6 +446,24 @@ private def formatGf2XorExpr (g : AmdGf2Xor) : String :=
   let shifted := if g.outShift == 0 then core else s!"({core} << {g.outShift})"
   s!"off ^ ((({shifted}) & {g.colMask}) << {g.vecShift})  /* row = off >> {g.rowShift} */"
 
+private def detectAmdAffineStride? (addrs : Fin 64 → Nat) : Option (Nat × Nat) := Id.run do
+  let a0 := addrs ⟨0, by decide⟩
+  let a1 := addrs ⟨1, by decide⟩
+  if a1 ≤ a0 then return none
+  let stride := a1 - a0
+  for i in [2:64] do
+    if h : i < 64 then
+      if addrs ⟨i, h⟩ != a0 + i * stride then return none
+  return some (a0, stride)
+
+private def suggestAmdPadStride? (arch : AmdGpuArch) (w : AmdLdsWidth) (addrs : Fin 64 → Nat) : Option (Nat × Nat × Nat) := Id.run do
+  if let some (a0, stride) := detectAmdAffineStride? addrs then
+    for pad in [4, 8, 16] do
+      let newAddr : Fin 64 → Nat := fun l => a0 + l.val * (stride + pad)
+      if checkAmdLdsConflictFree arch w newAddr then
+        return some (a0, stride, pad)
+  return none
+
 private def suggestAmdFixStr (arch : AmdGpuArch) (w : AmdLdsWidth) (sampleAddrs : Array Nat) (bufBytes : Nat) : Option String :=
   if sampleAddrs.size < 64 then none
   else
@@ -459,23 +477,152 @@ private def suggestAmdFixStr (arch : AmdGpuArch) (w : AmdLdsWidth) (sampleAddrs 
         | .gf2Xor g => some s!"GF2_XOR {formatGf2XorExpr g} (stalls CDNA3:{res.beforeStallsCdna3}->{res.afterStallsCdna3}, CDNA4:{res.beforeStallsCdna4}->{res.afterStallsCdna4})"
         | .rotating p v => some s!"ROTATING(period={p}, vecBytes={v})"
         | .pad p => some s!"PAD_BYTES(+{p}B)"
-    | none => none
+    | none =>
+        match suggestAmdPadStride? arch w addrs with
+        | some (_, stride, pad) => some s!"PAD_ROW_STRIDE(+{pad}B: stride {stride}B->{stride + pad}B, stalls->0)"
+        | none => none
+
+private inductive SuggestedPtxFix where
+  | swizzle (sw : Swizzle) (origMaxWay newMaxWay origExcess newExcess : Nat)
+  | padRowStride (base stride pad origMaxWay : Nat)
+
+private def detectAffineStride? (addrs : Fin 32 → Nat) : Option (Nat × Nat) := Id.run do
+  let a0 := addrs ⟨0, by decide⟩
+  let a1 := addrs ⟨1, by decide⟩
+  if a1 ≤ a0 then return none
+  let stride := a1 - a0
+  for i in [2:32] do
+    if h : i < 32 then
+      if addrs ⟨i, h⟩ != a0 + i * stride then return none
+  return some (a0, stride)
+
+private def suggestPtxFix? (archStr : String) (w : AccessWidth) (sampleAddrs : Array Nat) : Option SuggestedPtxFix := Id.run do
+  if sampleAddrs.size < 32 then return none
+  let addrs : Fin 32 → Nat := fun l => sampleAddrs[l.val]?.getD 0
+  let arch : GpuArch :=
+    if archStr.startsWith "sm_10" || archStr.startsWith "sm_12" then .sm100
+    else if archStr.startsWith "sm_9" then .sm90
+    else .sm80
+  let rep := optimizeWarpSwizzle arch w addrs none
+  if rep.verifiedBcf then
+    match rep.strategy with
+    | .swizzle sw _ => return some (.swizzle sw rep.origMaxWay rep.newMaxWay rep.origExcess rep.newExcess)
+    | _ => pure ()
+  if let some (a0, stride) := detectAffineStride? addrs then
+    let origMw := warpMaxWay w addrs
+    for pad in [4, 8, 16] do
+      let newAddr : Fin 32 → Nat := fun l => a0 + l.val * (stride + pad)
+      if checkBankConflictFree w newAddr then
+        return some (.padRowStride a0 stride pad origMw)
+  return none
+
+private def formatSuggestedPtxFix : SuggestedPtxFix → String
+  | .swizzle sw om nm oe ne =>
+      s!"Swizzle<{sw.B},{sw.M},{sw.S}> (maxWay {om}->{nm}, excess {oe}->{ne})"
+  | .padRowStride _ stride pad om =>
+      s!"PAD_ROW_STRIDE(+{pad}B: stride {stride}B->{stride + pad}B, maxWay {om}->1)"
 
 private def suggestPtxFixStr (archStr : String) (w : AccessWidth) (sampleAddrs : Array Nat) : Option String :=
-  if sampleAddrs.size < 32 then none
-  else
-    let addrs : Fin 32 → Nat := fun l => sampleAddrs[l.val]?.getD 0
-    let arch : GpuArch :=
-      if archStr.startsWith "sm_10" || archStr.startsWith "sm_12" then .sm100
-      else if archStr.startsWith "sm_9" then .sm90
-      else .sm80
-    let rep := optimizeWarpSwizzle arch w addrs none
-    if rep.verifiedBcf then
-      match rep.strategy with
-      | .swizzle sw _ => some s!"Swizzle<{sw.B},{sw.M},{sw.S}> (maxWay {rep.origMaxWay}->{rep.newMaxWay}, excess {rep.origExcess}->{rep.newExcess})"
-      | .padStride p _ => some s!"PAD_STRIDE(+{p} elems, maxWay {rep.origMaxWay}->{rep.newMaxWay})"
-      | _ => none
-    else none
+  (suggestPtxFix? archStr w sampleAddrs).map formatSuggestedPtxFix
+
+private def jsonEscapeCli (s : String) : String :=
+  s.foldl (fun acc c =>
+    match c with
+    | '"'  => acc ++ "\\\""
+    | '\\' => acc ++ "\\\\"
+    | '\n' => acc ++ "\\n"
+    | '\r' => acc ++ "\\r"
+    | '\t' => acc ++ "\\t"
+    | _    => acc.push c) ""
+
+private def injectJsonFixes (baseJson : String) (fixes : List (String × Nat × String × String)) : String :=
+  let fixObjs := fixes.map fun (kn, pc, op, fx) =>
+    s!"\{\"kernel\":\"{jsonEscapeCli kn}\",\"pc\":{pc},\"opcode\":\"{jsonEscapeCli op}\",\"fix\":\"{jsonEscapeCli fx}\"}"
+  let arr := "[" ++ String.intercalate "," fixObjs ++ "]"
+  if baseJson.endsWith "}" then
+    (baseJson.dropEnd 1).toString ++ s!",\"suggested_fixes\":{arr}}"
+  else baseJson
+
+private def appendPtxSuggestedFixCerts (certTxt : String) (kernels : Array PtxKernelResult) (hotOnly : Bool) : String := Id.run do
+  let mut thms : Array String := #[]
+  let mut kIdx := 0
+  for k in kernels do
+    for s in k.sites do
+      if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+        if let some fx := suggestPtxFix? k.arch s.accessWidth s.sampleAddrs then
+          let wStr := widthName s.accessWidth
+          match fx with
+          | .swizzle sw _ _ _ _ =>
+              let addrList := (List.finRange 32).map (fun l => toString (s.sampleAddrs[l.val]?.getD 0))
+              let arrStr := "#[" ++ String.intercalate ", " addrList ++ "]"
+              let nm := s!"k{kIdx}_pc{s.pc}_suggested_swizzle"
+              thms := thms.push s!"/-- Verified suggested fix for `{k.name}` pc={s.pc} (`{s.opcode}`): `Swizzle<{sw.B},{sw.M},{sw.S}>`. -/"
+              thms := thms.push s!"theorem {nm}_valid : (⟨{sw.B}, {sw.M}, {sw.S}⟩ : TileCert.Swizzle).Valid := by decide"
+              thms := thms.push s!"theorem {nm}_bcf :"
+              thms := thms.push s!"    BankConflictFree .{wStr} (fun l : Fin 32 => (⟨{sw.B}, {sw.M}, {sw.S}⟩ : TileCert.Swizzle).applyNat ({arrStr}[l.val]!)) := by"
+              thms := thms.push "  decide"
+              thms := thms.push ""
+          | .padRowStride base stride pad _ =>
+              let nm := s!"k{kIdx}_pc{s.pc}_suggested_pad"
+              thms := thms.push s!"/-- Verified suggested row-stride padding fix for `{k.name}` pc={s.pc} (`{s.opcode}`): +{pad}B. -/"
+              thms := thms.push s!"theorem {nm}_bcf :"
+              thms := thms.push s!"    BankConflictFree .{wStr} (fun l : Fin 32 => {base} + l.val * {stride + pad}) := by"
+              thms := thms.push "  decide"
+              thms := thms.push ""
+    kIdx := kIdx + 1
+  if thms.isEmpty then return certTxt
+  let withImport := certTxt.replace "import TileCert.Hardware.BankModel\n" "import TileCert.Hardware.BankModel\nimport TileCert.Hardware.OptimizerModel\n"
+  let body := String.intercalate "\n" thms.toList
+  withImport.replace "end TileCert.Cert.Ptx" (body ++ "end TileCert.Cert.Ptx")
+
+private def appendAmdSuggestedFixCerts (certTxt : String) (kernels : Array AmdKernelResult) (hotOnly : Bool) : String := Id.run do
+  let mut thms : Array String := #[]
+  let mut kIdx := 0
+  for k in kernels do
+    let archStr := match k.arch with | .cdna3 => ".cdna3" | .cdna4 => ".cdna4"
+    let target : AmdOptTarget := match k.arch with | .cdna3 => .cdna3 | .cdna4 => .cdna4
+    for s in k.sites do
+      if !s.bankConflictFree && (!hotOnly || s.inLoop) && s.sampleAddrs.size ≥ 64 then
+        let addrs : Fin 64 → Nat := fun l => s.sampleAddrs[l.val]?.getD 0
+        if let some res := optimizeAmdWave target s.width addrs k.staticLdsBytes then
+          let wStr := match s.width with
+            | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32"
+            | .b64 => ".b64" | .b96 => ".b96" | .b128 => ".b128"
+          let addrList := (List.finRange 64).map (fun l => toString (addrs l))
+          let arrStr := "#[" ++ String.intercalate ", " addrList ++ "]"
+          let nm := s!"k{kIdx}_pc{s.pc}_suggested_fix"
+          match res.rewrite with
+          | .swizzle sw =>
+              thms := thms.push s!"/-- Verified suggested AMD LDS fix for `{k.name}` pc={s.pc} (`{s.opcode}`): `Swizzle<{sw.B},{sw.M},{sw.S}>`. -/"
+              thms := thms.push s!"theorem {nm}_valid : (⟨{sw.B}, {sw.M}, {sw.S}⟩ : TileCert.Swizzle).Valid := by decide"
+              thms := thms.push s!"theorem {nm}_bcf :"
+              thms := thms.push s!"    AmdLdsConflictFree {archStr} {wStr} (fun l : Fin 64 => (⟨{sw.B}, {sw.M}, {sw.S}⟩ : TileCert.Swizzle).applyNat ({arrStr}[l.val]!)) := by"
+              thms := thms.push "  decide"
+              thms := thms.push ""
+          | .gf2Xor g =>
+              let gExpr := s!"(\{ rowShift := {g.rowShift}, vecShift := {g.vecShift}, mask1 := {g.mask1}, shift2 := {g.shift2}, mask2 := {g.mask2}, outShift := {g.outShift} } : AmdGf2Xor)"
+              thms := thms.push s!"/-- Verified suggested AMD GF(2) XOR LDS fix for `{k.name}` pc={s.pc} (`{s.opcode}`). -/"
+              thms := thms.push s!"theorem {nm}_valid : {gExpr}.Valid := by decide"
+              thms := thms.push s!"theorem {nm}_bcf :"
+              thms := thms.push s!"    AmdLdsConflictFree {archStr} {wStr} (fun l : Fin 64 => {gExpr}.apply ({arrStr}[l.val]!)) := by"
+              thms := thms.push "  decide"
+              thms := thms.push ""
+          | _ => pure ()
+        else if let some (a0, stride, pad) := suggestAmdPadStride? k.arch s.width addrs then
+          let wStr := match s.width with
+            | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32"
+            | .b64 => ".b64" | .b96 => ".b96" | .b128 => ".b128"
+          let nm := s!"k{kIdx}_pc{s.pc}_suggested_fix"
+          thms := thms.push s!"/-- Verified suggested AMD LDS row-stride padding fix for `{k.name}` pc={s.pc} (`{s.opcode}`): +{pad}B. -/"
+          thms := thms.push s!"theorem {nm}_bcf :"
+          thms := thms.push s!"    AmdLdsConflictFree {archStr} {wStr} (fun l : Fin 64 => {a0} + l.val * {stride + pad}) := by"
+          thms := thms.push "  decide"
+          thms := thms.push ""
+    kIdx := kIdx + 1
+  if thms.isEmpty then return certTxt
+  let withImport := certTxt.replace "import TileCert.Hardware.AmdLdsModel\n" "import TileCert.Hardware.AmdLdsModel\nimport TileCert.Hardware.OptimizerModel\n"
+  let body := String.intercalate "\n" thms.toList
+  withImport.replace "end TileCert.Cert.AmdGpu" (body ++ "end TileCert.Cert.AmdGpu")
 
 private def cmdScan (args : List String) : IO UInt32 := do
   match parseFlags args with
@@ -1244,7 +1391,9 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         else errs1
       { k with errors := errs2 }
   if let some cp := certOut then
-    IO.FS.writeFile cp (emitAmdLeanCert kernels maxCertSites)
+    let baseCert := emitAmdLeanCert kernels maxCertSites
+    let finalCert := if suggestFix then appendAmdSuggestedFixCerts baseCert kernels hotOnly else baseCert
+    IO.FS.writeFile cp finalCert
   if sarifMode then
     let mut findings : List SarifFinding := []
     for k in kernels do
@@ -1271,7 +1420,17 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         findings := findings ++ [{ ruleId := "tilecert/bounds-violation", level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
     IO.println (emitSarifJson findings)
   else if jsonMode then
-    IO.println (auditAmdResultsToJson kernels)
+    let baseJson := auditAmdResultsToJson kernels
+    if suggestFix then
+      let mut fixes : List (String × Nat × String × String) := []
+      for k in kernels do
+        for s in k.sites do
+          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+            if let some f := suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes then
+              fixes := fixes ++ [(k.name, s.pc, s.opcode, f)]
+      IO.println (injectJsonFixes baseJson fixes)
+    else
+      IO.println baseJson
   else
     let mut totSites := 0
     let mut totConf := 0
@@ -1380,7 +1539,9 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         else errs1
       { k with errors := errs2 }
   if let some cp := certOut then
-    IO.FS.writeFile cp (emitPtxLeanCert kernels maxCertSites)
+    let baseCert := emitPtxLeanCert kernels maxCertSites
+    let finalCert := if suggestFix then appendPtxSuggestedFixCerts baseCert kernels hotOnly else baseCert
+    IO.FS.writeFile cp finalCert
   if sarifMode then
     let mut findings : List SarifFinding := []
     for k in kernels do
@@ -1408,7 +1569,17 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         findings := findings ++ [{ ruleId := rid, level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
     IO.println (emitSarifJson findings)
   else if jsonMode then
-    IO.println (auditPtxResultsToJson kernels)
+    let baseJson := auditPtxResultsToJson kernels
+    if suggestFix then
+      let mut fixes : List (String × Nat × String × String) := []
+      for k in kernels do
+        for s in k.sites do
+          if !s.bankConflictFree && (!hotOnly || s.inLoop) then
+            if let some f := suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs then
+              fixes := fixes ++ [(k.name, s.pc, s.opcode, f)]
+      IO.println (injectJsonFixes baseJson fixes)
+    else
+      IO.println baseJson
   else
     let mut totSites := 0
     let mut totConf := 0

@@ -2206,7 +2206,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
                   if inLp then sitesHotConf := sitesHotConf + 1
                   errors := errors.push s!"LDS {mw}-way store bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w}, direct-to-LDS)"
                 let sampleArr : Array Nat :=
-                  if bcf then (Array.range 64).map (fun i => (m0Base + immOff + i * elemBytes) % 0x100000000) else #[]
+                  (Array.range 64).map (fun i => (m0Base + immOff + i * elemBytes) % 0x100000000)
                 sites := sites.push {
                   pc := pc, opcode := opcode, width := w, isStore := true, kind := .store,
                   accessBytes := elemBytes, offset := immOff,
@@ -2659,9 +2659,9 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
                   let kindLbl := match kind with | .store => "store" | .load => "load" | .atomic => "atomic"
                   errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w}, dual offsets {o0}/{o1})"
                 let sampleArr0 : Array Nat :=
-                  if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + o0) % 0x100000000) else #[]
+                  (Array.range 64).map (fun i => (va[i]!.toNat + o0) % 0x100000000)
                 let sampleArr1 : Array Nat :=
-                  if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + o1) % 0x100000000) else #[]
+                  (Array.range 64).map (fun i => (va[i]!.toNat + o1) % 0x100000000)
                 sites := sites.push {
                   pc := pc, opcode := opcode, width := w, isStore := (kind == .store), kind := kind,
                   accessBytes := w.bytesPerAccess * 2, offset := o0, offset1 := some o1,
@@ -2740,7 +2740,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
                     let kindLbl := match kind with | .store => "store" | .load => "load" | .atomic => "atomic"
                     errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w})"
                   let sampleArr : Array Nat :=
-                    if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000) else #[]
+                    (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000)
                   sites := sites.push {
                     pc := pc, opcode := opcode, width := w, isStore := (kind == .store), kind := kind,
                     accessBytes := w.bytesPerAccess, offset := off,

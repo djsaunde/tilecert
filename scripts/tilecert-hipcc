@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Drop-in `hipcc` wrapper for zero-config ROCm TileCert auditing.
+# Usage:
+#   CMAKE_HIP_COMPILER=/path/to/scripts/tilecert-hipcc cmake ..
+#   HIPCC=/path/to/scripts/tilecert-hipcc pip install --no-build-isolation -e .
+# Optional env vars:
+#   TILECERT_REAL_HIPCC=/opt/rocm/bin/hipcc
+#   TILECERT_REPORT_DIR=.tilecert_reports
+#   TILECERT_STRICT=1        (fail build on TileCert errors)
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+PY="${TILECERT_PYTHON:-${REPO_ROOT}/.venv/bin/python}"
+if [ ! -x "${PY}" ]; then
+  PY="python3"
+fi
+exec "${PY}" -m tilecert.cli wrap-hipcc -- "$@"
