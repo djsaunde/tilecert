@@ -44,7 +44,7 @@ lake env lean PtxCert.lean && lake env lean AmdCert.lean && lake env lean TtgirC
 
 - **Silicon validation:** 170/170 exact counter matches against `ncu` and `rocprofv3` across NVIDIA A100 (20/20), A10G (20/20), L40S (20/20), H100 (22/22), B200 (22/22), B300 (22/22), AMD MI300X (20/20), and MI350X (24/24), plus live TMA/ISA/bank calibration on RTX PRO 6000 Blackwell, GeForce RTX 5090 (`sm_120`), and GB10 DGX Spark (`sm_121a`) — 11 physical GPU SKUs total. See [docs/SILICON_HARDWARE_MODELS.md](docs/SILICON_HARDWARE_MODELS.md).
 - **Differential oracles & proofs:** 447 Lean 4 theorems (standard axioms only) and 29,185 differential checks against `pycute`, host C++20 CUTLASS, and Python reference models.
-- **Upstream fixes:** Bugs and bank-conflict speedups found in CUTLASS, FlashInfer, FlashAttention, ThunderKittens, ROCm/aiter, Triton, TileLang, and CuTe are listed in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
+- **Upstream fixes:** Bugs and bank-conflict speedups found in CUTLASS, FlashInfer, FlashAttention, ThunderKittens, HipKittens, vLLM, ROCm/aiter, Triton, TileLang, and CuTe are listed in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Tests
 
