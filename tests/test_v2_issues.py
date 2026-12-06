@@ -41,13 +41,25 @@ def _check_lean_file(path: Path):
     stripped = "\n".join(ln.split("--")[0] for ln in stripped.splitlines())
     for forbidden in ("sorry", "admit", "native_decide"):
         assert not re.search(rf"\b{forbidden}\b", stripped), f"Forbidden token '{forbidden}' in emitted cert {path}"
+    ns_m = re.search(r"^namespace\s+([A-Za-z0-9_.]+)", stripped, flags=re.M)
+    ns_prefix = f"{ns_m.group(1)}." if ns_m else ""
+    thms = re.findall(r"^theorem\s+([A-Za-z0-9_']+)", stripped, flags=re.M)
+    assert thms, f"No theorems found in emitted cert {path}"
+    check_path = path.with_suffix(".axiom_check.lean")
+    axiom_cmds = "\n".join(f"#print axioms {ns_prefix}{t}" for t in thms)
+    check_path.write_text(txt + "\n" + axiom_cmds + "\n")
     r = subprocess.run(
-        ["lake", "env", "lean", str(path)],
+        ["lake", "env", "lean", str(check_path)],
         text=True,
         capture_output=True,
         cwd=str(REPO_ROOT),
     )
     assert r.returncode == 0, f"lake env lean failed on {path}:\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}"
+    allowed = {"propext", "Classical.choice", "Quot.sound"}
+    for ln in r.stdout.splitlines():
+        if "depends on axioms:" in ln:
+            axs = {a.strip() for a in ln.split("[", 1)[1].split("]", 1)[0].split(",") if a.strip()}
+            assert axs <= allowed, f"Unexpected non-standard axioms in {path}: {axs - allowed}\n{ln}"
 
 
 # ---------------------------------------------------------------------------
@@ -220,6 +232,52 @@ cert_clean_amd:
     assert "import TileCert.Isa.Soundness" in amd_cert_txt
     assert "amd_ast_cert_theorem" in amd_cert_txt
     _check_lean_file(amd_cert)
+
+    # Explicit `(base : Nat) (hBase : base % 128 = 0)` hypothesis when a dynamic 128B-aligned base pointer is used
+    ptx_base_src = """.version 8.5
+.target sm_90a
+.address_size 64
+.visible .entry cert_aligned_base(.param .u32 smem_base) {
+    .shared .align 128 .b8 buf[4096];
+    .reg .u32 %tid, %base, %off, %addr;
+    .reg .u32 %r<4>;
+    mov.u32 %tid, %tid.x;
+    ld.param.u32 %base, [smem_base];
+    shl.b32 %off, %tid, 4;
+    add.u32 %addr, %base, %off;
+    ld.shared.v4.u32 {%r0, %r1, %r2, %r3}, [%addr];
+    ret;
+}
+"""
+    base_cert = tmp_path / "PtxBaseCert.lean"
+    r_base = _run_lean(
+        ["audit-ptx", "-", "--arch", "sm_90a", "--align-arg", "smem_base:128", "--strict", "--emit-cert", str(base_cert)],
+        stdin_text=ptx_base_src,
+    )
+    assert r_base.returncode == 0, f"{r_base.stdout}\n{r_base.stderr}"
+    base_txt = base_cert.read_text()
+    assert "(base : Nat) (hBase : base % 128 = 0)" in base_txt, base_txt
+    _check_lean_file(base_cert)
+
+    # `--strict` fails closed when an SMEM site uses an unmodeled/unsliced dynamic address
+    ptx_unsliced = """.version 8.5
+.target sm_90a
+.address_size 64
+.visible .entry unsliced_dyn(.param .u64 gptr) {
+    .shared .align 128 .b8 buf[4096];
+    .reg .u64 %rd0;
+    .reg .u32 %idx, %val;
+    ld.param.u64 %rd0, [gptr];
+    ld.global.u32 %idx, [%rd0];
+    ld.shared.u32 %val, [%idx];
+    ret;
+}
+"""
+    r_lenient = _run_lean(["audit-ptx", "-", "--arch", "sm_90a"], stdin_text=ptx_unsliced)
+    assert r_lenient.returncode == 0
+    r_strict = _run_lean(["audit-ptx", "-", "--arch", "sm_90a", "--strict", "--json"], stdin_text=ptx_unsliced)
+    assert r_strict.returncode == 1, f"expected --strict to fail closed:\n{r_strict.stdout}"
+    assert "strict mode:" in r_strict.stdout
 
 
 # ---------------------------------------------------------------------------

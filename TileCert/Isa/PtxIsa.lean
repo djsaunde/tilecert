@@ -2695,11 +2695,19 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
       let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_bcf"
       let baseFn : Fin 32 → Nat := fun l => s.sampleAddrs[l.val]!
       if !s.hasLoopIv then
-        lines := lines.push s!"/-- Verified NVPTX `{s.opcode}` at pc={s.pc} (active_lanes={s.activeLanes}). -/"
-        lines := lines.push s!"theorem {thmName} :"
-        lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
-        lines := lines.push s!"  (fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
-        lines := lines.push ""
+        if s.hasAlignedBase then
+          lines := lines.push s!"/-- Verified NVPTX `{s.opcode}` at pc={s.pc} (active_lanes={s.activeLanes}, explicit 128B base-alignment hypothesis). -/"
+          lines := lines.push s!"theorem {thmName} (base : Nat) (hBase : base % 128 = 0) :"
+          lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]! + base) :="
+          lines := lines.push s!"  (TileCert.Hardware.maskedBankConflictFree_add_aligned128 {kindCtor} {wCtor} {s.activeMask} _ base hBase).mpr"
+          lines := lines.push s!"    ((fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {s.activeMask} _).mp (by decide))"
+          lines := lines.push ""
+        else
+          lines := lines.push s!"/-- Verified NVPTX `{s.opcode}` at pc={s.pc} (active_lanes={s.activeLanes}). -/"
+          lines := lines.push s!"theorem {thmName} :"
+          lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
+          lines := lines.push s!"  (fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
+          lines := lines.push ""
         -- Emit AST-linked string-free `PtxCertInstr` soundness theorem via `ptx_ast_cert_theorem`
         let useShifted := s.hasAlignedBase && s.sampleAddrs.all (fun a => a < 2 ^ 31)
         let compiled? := match s.certExpr? with

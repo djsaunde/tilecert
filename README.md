@@ -14,6 +14,12 @@ TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with 
 - **Global memory coalescing** ([CoalesceModel.lean](TileCert/Hardware/CoalesceModel.lean), [AmdLdsModel.lean](TileCert/Hardware/AmdLdsModel.lean)): exact 32-byte NVIDIA sectors and AMD 64-byte L1 / 128-byte L2-TCC cache-line requests.
 - **Verified rewrite synthesis & export** ([OptimizerModel.lean](TileCert/Hardware/OptimizerModel.lean), [CppExporter.lean](TileCert/Bridge/CppExporter.lean)): synthesizes conflict-free swizzles or row padding with a Lean 4 proof and exports C++20 CuTe headers.
 
+## Scope & Trusted Computing Base
+
+- **Proved in Lean 4:** CuTe layout/swizzle algebra, GF(2) bijectivity, warp/wavefront bank-conflict freedom, vector alignment, static bounds/overflow, intra-warp write-race freedom, TMA/TMEM descriptor rules, and abstract-interpreter soundness (`Soundness.lean`) over extracted straight-line/predicated instruction slices. Emitted `.lean` certificates typecheck independently with standard Lean axioms only (`propext`, `Classical.choice`, `Quot.sound`).
+- **Trusted (in the TCB):** The Lean text parsers and CFG slicers (`PtxIsa.lean`, `AmdIsa.lean`, `Ttgir.lean`), `ptxas` lowering from PTX to SASS, the C++20 text printer (`CppExporter.lean`, differential-tested by compiling and running against CUTLASS), and optional Python wrappers (`cuobjdump`/`llvm-objdump` for `.cubin`/`.hsaco`). Pass `--strict` to `audit-ptx` / `audit-amdgpu` to fail closed if any SMEM/LDS site cannot be sliced.
+- **Out of scope:** Full functional kernel equivalence, inter-warp/CTA memory-model data-race freedom, and general barrier/deadlock verification (see full-kernel verifiers such as TensorLean or Koska et al.).
+
 ## Quickstart
 
 ```bash

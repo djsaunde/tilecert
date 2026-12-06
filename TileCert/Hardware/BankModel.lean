@@ -936,6 +936,16 @@ theorem maskedBankConflictFree_add_const_mul_128 (kind : AccessKind) (w : Access
     rw [hbankEq, hbankEq] at hb
     exact (hwordEq _ _ _ _).mpr (h p k1 k2 j1 j2 ha1 ha2 hb)
 
+/-- Shifting every lane's byte address by any 128-byte-aligned base (`base % 128 = 0`)
+    preserves bank-conflict-freedom under any active-lane mask. -/
+theorem maskedBankConflictFree_add_aligned128 (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) (base : Nat) (hBase : base % 128 = 0) :
+    MaskedBankConflictFree kind w mask (fun l => addr l + base) ↔
+      MaskedBankConflictFree kind w mask addr := by
+  have h : base = 128 * (base / 128) := by omega
+  rw [h]
+  exact maskedBankConflictFree_add_const_mul_128 kind w mask addr (base / 128)
+
 /-- **Universal Loop-IV Periodicity Theorem (General Stride):**
     Checking an affine loop address `base(l) + k * stride` for `k < 128` proves
     `MaskedBankConflictFree` for **ALL `k : Nat`** (unbounded loop iterations). -/

@@ -208,8 +208,8 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
-  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--format sarif] [--hot-only] [--suggest-fix] [--emit-cert Out.lean]"
-  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--max-sites N] [--json] [--format sarif] [--hot-only] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_121a] [--max-sites N] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--format sarif] [--suggest-fix] [--emit-cert Out.lean]"
 
 private structure CliOpts where
@@ -1160,6 +1160,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let mut jsonMode := false
   let mut sarifMode := false
   let mut hotOnly := false
+  let mut strictMode := false
   let mut suggestFix := false
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
@@ -1176,6 +1177,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     | "--format" :: "json" :: tl => jsonMode := true; rest := tl
     | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
     | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | "--strict" :: tl => strictMode := true; rest := tl
     | "--suggest-fix" :: tl => suggestFix := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
     | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
@@ -1194,7 +1196,14 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
-  let kernels := auditAmdAsmText text archOpt
+  let rawKernels := auditAmdAsmText text archOpt
+  let kernels :=
+    if !strictMode then rawKernels
+    else rawKernels.map fun k =>
+      if k.ldsSitesTotal > k.ldsSitesSliced then
+        let unsliced := k.ldsSitesTotal - k.ldsSitesSliced
+        { k with errors := k.errors.push s!"strict mode: {unsliced} of {k.ldsSitesTotal} LDS site(s) could not be sliced/modeled" }
+      else k
   if let some cp := certOut then
     IO.FS.writeFile cp (emitAmdLeanCert kernels maxCertSites)
   if sarifMode then
@@ -1266,6 +1275,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let mut jsonMode := false
   let mut sarifMode := false
   let mut hotOnly := false
+  let mut strictMode := false
   let mut suggestFix := false
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
@@ -1284,6 +1294,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     | "--format" :: "json" :: tl => jsonMode := true; rest := tl
     | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
     | "--hot-only" :: tl => hotOnly := true; rest := tl
+    | "--strict" :: tl => strictMode := true; rest := tl
     | "--suggest-fix" :: tl => suggestFix := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
     | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
@@ -1309,7 +1320,14 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
-  let kernels := auditPtxText text arch maxSites alignedArgs
+  let rawKernels := auditPtxText text arch maxSites alignedArgs
+  let kernels :=
+    if !strictMode then rawKernels
+    else rawKernels.map fun k =>
+      if k.smemSitesTotal > k.smemSitesSliced then
+        let unsliced := k.smemSitesTotal - k.smemSitesSliced
+        { k with errors := k.errors.push s!"strict mode: {unsliced} of {k.smemSitesTotal} SMEM site(s) could not be sliced/modeled" }
+      else k
   if let some cp := certOut then
     IO.FS.writeFile cp (emitPtxLeanCert kernels maxCertSites)
   if sarifMode then

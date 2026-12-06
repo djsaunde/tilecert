@@ -322,12 +322,19 @@ def test_ttgir_emit_cert_typechecks_in_lean(tmp_path: Path):
     assert "theorem ttgir_shared_bcf_1" in cert_txt
     assert "theorem ttgir_tmem_valid_1" in cert_txt
 
-    # Independently check the emitted certificate with the Lean 4 kernel
+    # Independently check the emitted certificate with the Lean 4 kernel + standard axioms only
+    import re
+    thms = re.findall(r"^theorem\s+([A-Za-z0-9_']+)", cert_txt, flags=re.M)
+    assert thms
+    ns_m = re.search(r"^namespace\s+([A-Za-z0-9_.]+)", cert_txt, flags=re.M)
+    ns_prefix = f"{ns_m.group(1)}." if ns_m else ""
+    ax_path = tmp_path / "TtgirCertAxioms.lean"
+    ax_path.write_text(cert_txt + "\n" + "\n".join(f"#print axioms {ns_prefix}{t}" for t in thms) + "\n", encoding="utf-8")
     env = os.environ.copy()
     elan_bin = str(Path.home() / ".elan" / "bin")
     env["PATH"] = elan_bin + ":" + env.get("PATH", "")
     chk = subprocess.run(
-        ["lake", "env", "lean", str(cert_path)],
+        ["lake", "env", "lean", str(ax_path)],
         cwd=str(REPO_ROOT),
         env=env,
         text=True,
@@ -335,3 +342,8 @@ def test_ttgir_emit_cert_typechecks_in_lean(tmp_path: Path):
         timeout=120,
     )
     assert chk.returncode == 0, f"Lean failed to check emitted TTGIR cert:\n{chk.stdout}\n{chk.stderr}"
+    allowed = {"propext", "Classical.choice", "Quot.sound"}
+    for ln in chk.stdout.splitlines():
+        if "depends on axioms:" in ln:
+            axs = {a.strip() for a in ln.split("[", 1)[1].split("]", 1)[0].split(",") if a.strip()}
+            assert axs <= allowed, f"Non-standard axioms in TtgirCert: {axs - allowed}\n{ln}"
