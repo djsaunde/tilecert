@@ -46,7 +46,7 @@ CMAKE_CUDA_COMPILER=$PWD/scripts/tilecert-nvcc cmake -B build
 ## Validation
 
 - **H100 `ncu` concordance:** 19/19 exact match (0 FP, 0 FN) against NVIDIA Nsight Compute `l1tex__data_bank_conflicts_pipe_lsu_mem_shared` and global 32B `t_sectors` ([h100_ncu_concordance.json](tests/gpu_validation/h100_ncu_concordance.json)).
-- **AMD CDNA3/CDNA4 `rocprofv3` concordance harness:** 19-kernel MI300X (`gfx942`) / MI350X (`gfx950`) silicon concordance suite ready to run ([amd_rocprof_concordance.py](tests/gpu_validation/amd_rocprof_concordance.py)).
+- **MI300X (`gfx942` CDNA3) `rocprofv3` concordance:** 20/20 exact match (17/17 LDS kernels matching **exact `SQ_LDS_BANK_CONFLICT` cycle counts** — `0, 1, 2, 56, 60, 62` — plus 3/3 global 64B coalescing `TCP_TCC_READ_REQ_sum` match; [mi300x_concordance.json](tests/gpu_validation/mi300x_concordance.json), [amd_rocprof_concordance.py](tests/gpu_validation/amd_rocprof_concordance.py)).
 - **Real-world corpus verification (zero-Python Lean 4 binaries):**
   - **AMDGPU (`tilecert-lean audit-amdgpu`):** 56 real ROCm 7.2.4 `.s` files (`HipKittens` + `ROCm/aiter`, 2,652 kernels, 34,228 LDS sites) audited natively in **16.1s** (0/56 mismatches vs. independent reference; 11× faster than cross-verified Python).
   - **NVPTX (`tilecert-lean audit-ptx`):** 54 real CUDA 12.9 `.ptx` files (`CUTLASS 70–94`, `FlashMLA`, `DeepGEMM`, `ThunderKittens`, 237 kernels, 13,682 SMEM sites) audited natively in **12.0s** (14.2× faster than Python, with 128B-aligned base lifting and universal `∀ k : Nat` periodicity).

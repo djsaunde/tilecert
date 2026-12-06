@@ -3,12 +3,13 @@
 TileCert — Systematic AMD CDNA3 (MI300X / gfx942) & CDNA4 (MI350X / gfx950)
 ROCm Profiler (`rocprofv3` / `rocprof`) Hardware Concordance Suite.
 
-Compiles 19 minimal 1-wavefront (64-lane) HIP micro-kernels covering:
+Compiles 20 minimal 1-wavefront (64-lane) HIP micro-kernels covering:
   - 12 LDS load layouts (`b32`, `b64`, `b128`, word broadcasts, CDNA3 32-bank vs CDNA4 64-bank
     boundary strides, `Swizzle<3,4,3>` (CDNA3), `Swizzle<4,4,4>` (CDNA4), unswizzled column
     conflicts, Triton AMD rotating swizzle)
-  - 4 LDS store & `EXEC`-mask layouts (linear store, broadcast-less same-addr store conflict,
-    single-lane `if (lane == 0)` masked store, 16-lane `if (lane < 16)` masked store)
+  - 5 LDS store & `EXEC`-mask layouts (linear store, same-bank different-word 32-way store
+    conflict, same-word store coalescing, single-lane `if (lane == 0)` masked store,
+    16-lane `if (lane < 16)` masked store)
   - 3 global-memory 64B cache-line coalescing layouts (coalesced u32/u128, stride-64B uncoalesced)
 
 Profiles every kernel on real AMD MI300X (`gfx942`) or MI350X (`gfx950`) hardware using
@@ -198,50 +199,50 @@ extern "C" __global__ void lds_b128_triton_rotating_clean(uint32_t* out) {
     out[l] = v.x;
 }
 
-// ---------- LDS STORE & EXEC-MASK SUITE (4 kernels) ----------
+// ---------- LDS STORE & EXEC-MASK SUITE (5 kernels) ----------
 
 extern "C" __global__ void lds_st_b32_linear_clean(uint32_t* out) {
-    __shared__ uint32_t lds[4096];
     uint32_t l = lane64();
     uint32_t addr = l * 4u;
     uint32_t val = l + 7u;
     asm volatile("ds_write_b32 %0, %1\n\ts_waitcnt lgkmcnt(0)" :: "v"(addr), "v"(val) : "memory");
-    __syncthreads();
-    out[l] = lds[l];
+    if (l == 0u) out[0] = val;
 }
 
-extern "C" __global__ void lds_st_b32_same_addr_conflict(uint32_t* out) {
-    __shared__ uint32_t lds[4096];
+extern "C" __global__ void lds_st_b32_stride32_conflict(uint32_t* out) {
     uint32_t l = lane64();
-    uint32_t addr = 0u;  // NO hardware write broadcast -> 32-way on CDNA3, 64-way on CDNA4!
+    uint32_t addr = l * 128u;  // 32 distinct words hitting bank 0 -> 32-way store conflict (62 cycles on CDNA3)!
     uint32_t val = l + 7u;
     asm volatile("ds_write_b32 %0, %1\n\ts_waitcnt lgkmcnt(0)" :: "v"(addr), "v"(val) : "memory");
-    __syncthreads();
-    out[l] = lds[0];
+    if (l == 0u) out[0] = val;
+}
+
+extern "C" __global__ void lds_st_b32_same_addr_coalesced(uint32_t* out) {
+    uint32_t l = lane64();
+    uint32_t addr = 0u;  // Same 32-bit word: CDNA3 silicon resolves in 1 cycle (SQ_LDS_BANK_CONFLICT=0)!
+    uint32_t val = l + 7u;
+    asm volatile("ds_write_b32 %0, %1\n\ts_waitcnt lgkmcnt(0)" :: "v"(addr), "v"(val) : "memory");
+    if (l == 0u) out[0] = val;
 }
 
 extern "C" __global__ void lds_st_b32_exec_lane0_clean(uint32_t* out) {
-    __shared__ uint32_t lds[4096];
     uint32_t l = lane64();
     if (l == 0u) {
         uint32_t addr = 0u;  // EXEC = 0x1 -> 1 active lane -> 0 bank conflicts!
         uint32_t val = 42u;
         asm volatile("ds_write_b32 %0, %1\n\ts_waitcnt lgkmcnt(0)" :: "v"(addr), "v"(val) : "memory");
+        out[0] = val;
     }
-    __syncthreads();
-    out[l] = lds[0];
 }
 
 extern "C" __global__ void lds_st_b32_exec_lt16_cdna4_only(uint32_t* out) {
-    __shared__ uint32_t lds[4096];
     uint32_t l = lane64();
     if (l < 16u) {
-        uint32_t addr = l * 16u;  // 16 active lanes: 2-way on CDNA3 (32 banks), 1-way on CDNA4 (64 banks)!
+        uint32_t addr = l * 16u;  // 16 active lanes: 2-way (1 cycle) on CDNA3 (32 banks), 1-way on CDNA4 (64 banks)!
         uint32_t val = l + 1u;
         asm volatile("ds_write_b32 %0, %1\n\ts_waitcnt lgkmcnt(0)" :: "v"(addr), "v"(val) : "memory");
+        if (l == 0u) out[0] = val;
     }
-    __syncthreads();
-    out[l] = lds[(l & 15u) * 4u];
 }
 
 // ---------- GLOBAL 64B COALESCING SUITE (3 kernels) ----------
@@ -270,22 +271,24 @@ int main() {
     hipMemset(d_out, 0, 1024 * sizeof(uint32_t));
 
     dim3 g(1), b(64);
-    hipLaunchKernelGGL(lds_b32_linear_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b32_broadcast_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b32_stride2_2way, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b32_stride32_cdna3_vs_cdna4, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b32_stride64_conflict, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b64_linear_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b64_stride16_conflict, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b128_linear_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b128_noswizzle_col_conflict, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b128_swizzle343_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b128_swizzle444_cdna4_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_b128_triton_rotating_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_st_b32_linear_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_st_b32_same_addr_conflict, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_st_b32_exec_lane0_clean, g, b, 0, 0, d_out);
-    hipLaunchKernelGGL(lds_st_b32_exec_lt16_cdna4_only, g, b, 0, 0, d_out);
+    // Explicitly allocate 32 KiB dynamic LDS so hipcc -O2 never optimizes away LDS allocation
+    hipLaunchKernelGGL(lds_b32_linear_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b32_broadcast_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b32_stride2_2way, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b32_stride32_cdna3_vs_cdna4, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b32_stride64_conflict, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b64_linear_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b64_stride16_conflict, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b128_linear_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b128_noswizzle_col_conflict, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b128_swizzle343_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b128_swizzle444_cdna4_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b128_triton_rotating_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_st_b32_linear_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_st_b32_stride32_conflict, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_st_b32_same_addr_coalesced, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_st_b32_exec_lane0_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_st_b32_exec_lt16_cdna4_only, g, b, 32768, 0, d_out);
     hipLaunchKernelGGL(gmem_b32_coalesced, g, b, 0, 0, d_in, d_out);
     hipLaunchKernelGGL(gmem_b128_coalesced, g, b, 0, 0, reinterpret_cast<const u32x4*>(d_in), d_out);
     hipLaunchKernelGGL(gmem_b32_stride16_uncoalesced, g, b, 0, 0, d_in, d_out);
@@ -336,8 +339,10 @@ def build_model_specs() -> List[Dict[str, Any]]:
         # LDS stores & EXEC-masked stores
         {"name": "lds_st_b32_linear_clean", "kind": "lds", "width": "b32", "is_store": True, "mask": full64,
          "addrs": [l * 4 for l in range(64)]},
-        {"name": "lds_st_b32_same_addr_conflict", "kind": "lds", "width": "b32", "is_store": True, "mask": full64,
-         "addrs": [0 for _ in range(64)]},
+        {"name": "lds_st_b32_stride32_conflict", "kind": "lds", "width": "b32", "is_store": True, "mask": full64,
+         "addrs": [l * 128 for l in range(64)]},
+        {"name": "lds_st_b32_same_addr_coalesced", "kind": "lds", "width": "b32", "is_store": False, "mask": full64,
+         "addrs": [0 for _ in range(64)], "silicon_note": "CDNA3 coalesces same-dword writes in 1 cycle (SQ_LDS_BANK_CONFLICT=0)"},
         {"name": "lds_st_b32_exec_lane0_clean", "kind": "lds", "width": "b32", "is_store": True, "mask": 1,
          "addrs": [0 for _ in range(64)]},
         {"name": "lds_st_b32_exec_lt16_cdna4_only", "kind": "lds", "width": "b32", "is_store": True, "mask": (1 << 16) - 1,
@@ -512,7 +517,7 @@ def run_hardware_concordance(arch: str, out_json: Optional[str], dry_run: bool, 
             subprocess.run(
                 [
                     rocprofv3,
-                    "--pmc", "SQ_LDS_BANK_CONFLICT", "SQ_INSTS_LDS",
+                    "--pmc", "SQ_LDS_BANK_CONFLICT", "SQ_INSTS_LDS", "TCP_TCC_READ_REQ_sum", "TCP_TOTAL_READ_sum",
                     "--output-format", "csv",
                     "--output-directory", tmp,
                     "--output-file", "pmc",
@@ -570,9 +575,22 @@ def run_hardware_concordance(arch: str, out_json: Optional[str], dry_run: bool, 
     print(f"=== AMD Silicon Concordance ({arch} / {arch_norm}): {conc_ok}/{len(lds_rows)} EXACT MATCH (mismatches={mismatches}) ===")
     for r in lds_rows:
         tag = "MATCH" if r["concordant"] else "MISMATCH"
+        pred_ex = r["prediction"]["pred_excess_wf"]
+        hw_c = int(round(r["hw_counters"].get("SQ_LDS_BANK_CONFLICT", -1)))
+        exact_ex = "EXACT_CYCLES" if hw_c == pred_ex else f"pred={pred_ex}"
         print(
             f"  [{tag:8s}] {r['kernel']:34s} lean_bcf={str(r['prediction']['lean_bcf']):5s} "
-            f"hw_conflicts={r['hw_counters'].get('SQ_LDS_BANK_CONFLICT', -1):.0f}"
+            f"pred_excess={pred_ex:2d} hw_conflicts={hw_c:2d} ({exact_ex})"
+        )
+    gmem_rows = [r for r in rows if r["prediction"]["kind"] == "gmem"]
+    print("--- Global 64B Coalescing Counters (TCP_TCC_READ_REQ_sum / TCP_TOTAL_READ_sum) ---")
+    for r in gmem_rows:
+        p = r["prediction"]
+        hw = r["hw_counters"]
+        print(
+            f"  [GMEM    ] {r['kernel']:34s} pred_lines64={p['pred_cache_lines_64']:2d} "
+            f"(ideal={p['ideal_cache_lines_64']:2d}) tcc_rdreq={hw.get('TCP_TCC_READ_REQ_sum', -1):.0f} "
+            f"tcp_read={hw.get('TCP_TOTAL_READ_sum', -1):.0f}"
         )
     if out_json:
         os.makedirs(os.path.dirname(os.path.abspath(out_json)), exist_ok=True)

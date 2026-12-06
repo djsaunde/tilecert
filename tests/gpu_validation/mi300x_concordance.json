@@ -1,0 +1,1463 @@
+{
+  "arch": "gfx942",
+  "arch_norm": "cdna3",
+  "lds_kernels": 17,
+  "lds_concordant": 17,
+  "mismatches": 0,
+  "results": [
+    {
+      "kernel": "lds_b32_linear_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b32_linear_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 12,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 7,
+            "opcode": "ds_read_b32",
+            "width": "b32",
+            "is_store": false,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 10,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_broadcast_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b32_broadcast_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 13,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 8,
+            "opcode": "ds_read_b32",
+            "width": "b32",
+            "is_store": false,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 11,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_stride2_2way",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 2
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 2.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b32_stride2_2way",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 13,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 8,
+            "opcode": "ds_read_b32",
+            "width": "b32",
+            "is_store": false,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 2,
+            "excess_wavefronts": 2,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 11,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [
+          "LDS 2-way load bank conflict on cdna3 at pc=8 `ds_read_b32` (b32)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_stride32_cdna3_vs_cdna4",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 62
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 62.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b32_stride32_cdna3_vs_cdna4",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 13,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 8,
+            "opcode": "ds_read_b32",
+            "width": "b32",
+            "is_store": false,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 32,
+            "excess_wavefronts": 62,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 11,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [
+          "LDS 32-way load bank conflict on cdna3 at pc=8 `ds_read_b32` (b32)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_stride64_conflict",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 62
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 62.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b32_stride64_conflict",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 13,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 8,
+            "opcode": "ds_read_b32",
+            "width": "b32",
+            "is_store": false,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 32,
+            "excess_wavefronts": 62,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 11,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [
+          "LDS 32-way load bank conflict on cdna3 at pc=8 `ds_read_b32` (b32)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b64_linear_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b64",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b64_linear_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 14,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 3,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 7,
+            "opcode": "ds_read_b64",
+            "width": "b64",
+            "is_store": false,
+            "access_bytes": 8,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 12,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b64_stride16_conflict",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b64",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 16,
+        "pred_excess_wf": 60
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 60.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b64_stride16_conflict",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 14,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 3,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 7,
+            "opcode": "ds_read_b64",
+            "width": "b64",
+            "is_store": false,
+            "access_bytes": 8,
+            "offset": 0,
+            "max_way": 16,
+            "excess_wavefronts": 60,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 12,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [
+          "LDS 16-way load bank conflict on cdna3 at pc=7 `ds_read_b64` (b64)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_linear_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b128_linear_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 14,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 5,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 7,
+            "opcode": "ds_read_b128",
+            "width": "b128",
+            "is_store": false,
+            "access_bytes": 16,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 12,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_noswizzle_col_conflict",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 8,
+        "pred_excess_wf": 56
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 56.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b128_noswizzle_col_conflict",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 15,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 5,
+        "sgpr_count": 2,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 8,
+            "opcode": "ds_read_b128",
+            "width": "b128",
+            "is_store": false,
+            "access_bytes": 16,
+            "offset": 0,
+            "max_way": 8,
+            "excess_wavefronts": 56,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 13,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [
+          "LDS 8-way load bank conflict on cdna3 at pc=8 `ds_read_b128` (b128)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_swizzle343_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b128_swizzle343_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 17,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 5,
+        "sgpr_count": 3,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 10,
+            "opcode": "ds_read_b128",
+            "width": "b128",
+            "is_store": false,
+            "access_bytes": 16,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 15,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_swizzle444_cdna4_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b128_swizzle444_cdna4_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 17,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 5,
+        "sgpr_count": 3,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 10,
+            "opcode": "ds_read_b128",
+            "width": "b128",
+            "is_store": false,
+            "access_bytes": 16,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 15,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_triton_rotating_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_b128_triton_rotating_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 19,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 5,
+        "sgpr_count": 3,
+        "ds_read_ops": 1,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 12,
+            "opcode": "ds_read_b128",
+            "width": "b128",
+            "is_store": false,
+            "access_bytes": 16,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [
+          {
+            "pc": 17,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_linear_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_st_b32_linear_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 18,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 3,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 1,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 5,
+            "opcode": "ds_write_b32",
+            "width": "b32",
+            "is_store": true,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_stride32_conflict",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 62
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 62.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_st_b32_stride32_conflict",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 18,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 3,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 1,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 5,
+            "opcode": "ds_write_b32",
+            "width": "b32",
+            "is_store": true,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 32,
+            "excess_wavefronts": 62,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [],
+        "errors": [
+          "LDS 32-way store bank conflict on cdna3 at pc=5 `ds_write_b32` (b32)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_same_addr_coalesced",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_st_b32_same_addr_coalesced",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 17,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 3,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 1,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [
+          {
+            "pc": 5,
+            "opcode": "ds_write_b32",
+            "width": "b32",
+            "is_store": true,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 32,
+            "excess_wavefronts": 62,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 18446744073709551615,
+            "active_lanes": 64,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [],
+        "errors": [
+          "LDS 32-way store bank conflict on cdna3 at pc=5 `ds_write_b32` (b32)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_exec_lane0_clean",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 1,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_st_b32_exec_lane0_clean",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 17,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 1,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 1,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 1,
+        "lds_site_reports": [
+          {
+            "pc": 10,
+            "opcode": "ds_write_b32",
+            "width": "b32",
+            "is_store": true,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 1,
+            "excess_wavefronts": 0,
+            "bank_conflict_free": true,
+            "aligned": true,
+            "active_mask": 1,
+            "active_lanes": 1,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [],
+        "errors": [],
+        "warnings": []
+      },
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_exec_lt16_cdna4_only",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 16,
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 1
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 1.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": {
+        "name": "lds_st_b32_exec_lt16_cdna4_only",
+        "arch": "cdna3",
+        "ok": false,
+        "isa_lines": 22,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 3,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 1,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 1,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 1,
+        "lds_sites_sliced": 1,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 1,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 1,
+        "lds_site_reports": [
+          {
+            "pc": 9,
+            "opcode": "ds_write_b32",
+            "width": "b32",
+            "is_store": true,
+            "access_bytes": 4,
+            "offset": 0,
+            "max_way": 2,
+            "excess_wavefronts": 1,
+            "bank_conflict_free": false,
+            "aligned": true,
+            "active_mask": 65535,
+            "active_lanes": 16,
+            "in_loop": false,
+            "lean_verified": true
+          }
+        ],
+        "global_site_reports": [],
+        "errors": [
+          "LDS 2-way store bank conflict on cdna3 at pc=9 `ds_write_b32` (b32)"
+        ],
+        "warnings": []
+      },
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "gmem_b32_coalesced",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "gmem",
+        "elem_bytes": 4,
+        "pred_cache_lines_64": 4,
+        "ideal_cache_lines_64": 4,
+        "lean_coalesced": true
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 0.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 2.0,
+        "TCP_TOTAL_READ_sum": 16.0
+      },
+      "lean_asm_audit": {
+        "name": "gmem_b32_coalesced",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 9,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 2,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 0,
+        "lds_sites_sliced": 0,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [],
+        "global_site_reports": [
+          {
+            "pc": 5,
+            "opcode": "global_load_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          },
+          {
+            "pc": 7,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "kernel": "gmem_b128_coalesced",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "gmem",
+        "elem_bytes": 16,
+        "pred_cache_lines_64": 16,
+        "ideal_cache_lines_64": 16,
+        "lean_coalesced": true
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 0.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 8.0,
+        "TCP_TOTAL_READ_sum": 64.0
+      },
+      "lean_asm_audit": {
+        "name": "gmem_b128_coalesced",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 13,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 5,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 2,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 0,
+        "lds_sites_sliced": 0,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [],
+        "global_site_reports": [
+          {
+            "pc": 5,
+            "opcode": "global_load_dwordx4",
+            "access_bytes": 16,
+            "distinct_cache_lines_64": 16,
+            "ideal_cache_lines_64": 16,
+            "coalesced": true
+          },
+          {
+            "pc": 11,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": []
+      }
+    },
+    {
+      "kernel": "gmem_b32_stride16_uncoalesced",
+      "arch": "gfx942",
+      "arch_norm": "cdna3",
+      "prediction": {
+        "kind": "gmem",
+        "elem_bytes": 4,
+        "pred_cache_lines_64": 64,
+        "ideal_cache_lines_64": 4,
+        "lean_coalesced": false
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 0.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 32.0,
+        "TCP_TOTAL_READ_sum": 64.0
+      },
+      "lean_asm_audit": {
+        "name": "gmem_b32_stride16_uncoalesced",
+        "arch": "cdna3",
+        "ok": true,
+        "isa_lines": 10,
+        "static_lds_bytes": 0,
+        "private_scratch_bytes": 0,
+        "vgpr_count": 2,
+        "sgpr_count": 4,
+        "ds_read_ops": 0,
+        "ds_write_ops": 0,
+        "ds_transpose_ops": 0,
+        "global_mem_ops": 2,
+        "buffer_lds_ops": 0,
+        "mfma_ops": 0,
+        "scratch_ops": 0,
+        "lds_sites_total": 0,
+        "lds_sites_sliced": 0,
+        "lds_sites_verified_bcf": 0,
+        "lds_sites_bank_conflicts": 0,
+        "lds_sites_hot_loop_conflicts": 0,
+        "lds_sites_misaligned": 0,
+        "masked_sites": 0,
+        "lds_site_reports": [],
+        "global_site_reports": [
+          {
+            "pc": 6,
+            "opcode": "global_load_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 64,
+            "ideal_cache_lines_64": 4,
+            "coalesced": false
+          },
+          {
+            "pc": 8,
+            "opcode": "global_store_dword",
+            "access_bytes": 4,
+            "distinct_cache_lines_64": 4,
+            "ideal_cache_lines_64": 4,
+            "coalesced": true
+          }
+        ],
+        "errors": [],
+        "warnings": [
+          "Uncoalesced global access at pc=6 `global_load_dword` (4B/lane): 64 64B cache lines (ideal 4)"
+        ]
+      }
+    }
+  ]
+}
