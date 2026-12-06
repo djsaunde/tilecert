@@ -1,0 +1,157 @@
+{
+  "sku": "B300",
+  "eff_arch": "sm_103a",
+  "device": {
+    "gpu_name": "NVIDIA B300 SXM6 AC",
+    "compute_cap_major": 10,
+    "compute_cap_minor": 3,
+    "multiprocessor_count": 148,
+    "l2_cache_bytes": 132644864,
+    "warp_size": 32,
+    "max_smem_per_sm": 233472,
+    "max_smem_per_block_optin": 232448,
+    "max_smem_per_block_default": 49152,
+    "reserved_smem_per_block": 1024,
+    "cuda_driver_version": 13050,
+    "cuda_runtime_version": 12090
+  },
+  "isa_probes": {
+    "ldmatrix_x4": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp3od_kn71/ldmatrix_x4.ptx, line 2; error   : PTX .version 8.0 does not support .target sm_103a\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "stmatrix_x4": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp3od_kn71/stmatrix_x4.ptx, line 2; error   : PTX .version 8.0 does not support .target sm_103a\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "tma_2d": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp3od_kn71/tma_2d.ptx, line 5; error   : Feature 'cp.async.bulk.tensor with destination state space as .shared::cta' requires PTX ISA .version 8.6 or later\nptxas /tmp/tmp3od_kn71/tma_2d.ptx, line 2; error   :"
+    },
+    "wgmma_fence": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp3od_kn71/wgmma_fence.ptx, line 5; error   : Instruction 'wgmma.fence' not supported on .target 'sm_103a'\nptxas /tmp/tmp3od_kn71/wgmma_fence.ptx, line 5; error   : Instruction 'wgmma.fence' not supported on "
+    },
+    "tcgen05_alloc": {
+      "supported": true
+    },
+    "ld_global_v8_u32_ptx88": {
+      "supported": true
+    },
+    "ld_global_v4_b64_ptx88": {
+      "supported": true
+    },
+    "ld_shared_v8_u32_ptx88": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp3od_kn71/ld_shared_v8_u32_ptx88.ptx, line 5; error   : global state space expected for feature '256 bit wide load/store'\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "ld_shared_v4_b64_ptx88": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp3od_kn71/ld_shared_v4_b64_ptx88.ptx, line 5; error   : global state space expected for feature '256 bit wide load/store'\nptxas fatal   : Ptx assembly aborted due to errors"
+    }
+  },
+  "tma_modes": [
+    {
+      "sid": 0,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 0,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 4,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S252": 0
+    },
+    {
+      "sid": 4,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S252": 0
+    },
+    {
+      "sid": 5,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 715,
+      "error": "cudaErrorIllegalInstruction"
+    },
+    {
+      "sid": 5,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_flip8b": 0
+    },
+    {
+      "sid": 6,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S161": 0,
+      "mismatches_S262": 192
+    },
+    {
+      "sid": 6,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 715,
+      "error": "cudaErrorIllegalInstruction"
+    }
+  ],
+  "ncu_exact": 0,
+  "ncu_total": 0,
+  "ncu_rows": []
+}

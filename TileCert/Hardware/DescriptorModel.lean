@@ -26,8 +26,9 @@ inductive GpuArch where
   | sm86   -- Ampere GA102/GA104 RTX 3090 / Orin (100 KiB SMEM, no TMA/WGMMA/TMEM)
   | sm89   -- Ada L40S/RTX 4090 (100 KiB SMEM, no TMA/WGMMA/TMEM)
   | sm90   -- Hopper H100/H200 (228 KiB SMEM, `wgmma` + SM90 TMA 16B-base swizzles)
-  | sm100  -- Datacenter Blackwell B200/GB200 (228 KiB SMEM, `tcgen05`/TMEM + SM100 TMA 16B/32B/64B-base swizzles + b256 SMEM)
-  | sm120  -- GeForce Blackwell RTX 5090 (100 KiB SMEM, full Blackwell TMA swizzles incl. 32B/store-only 64B, no `tcgen05` / TMEM / `wgmma` / `b256`)
+  | sm100  -- Datacenter Blackwell B200/GB200 (228 KiB SMEM, `tcgen05`/TMEM + Blackwell TMA + 256-bit global load/store)
+  | sm103  -- Blackwell Ultra B300 SXM6 AC (`cc 10.3`, 228 KiB SMEM, `tcgen05`/TMEM + Blackwell TMA + 256-bit global load/store)
+  | sm120  -- GeForce Blackwell RTX 5090 (100 KiB SMEM, Blackwell TMA + 256-bit global load/store, no `tcgen05` / TMEM / `wgmma`)
   deriving Repr, BEq, DecidableEq
 
 /-- Per-SM maximum configurable shared-memory capacity in bytes. -/
@@ -37,12 +38,13 @@ def GpuArch.maxSmemBytes : GpuArch → Nat
   | .sm89  => 100 * 1024
   | .sm90  => 228 * 1024
   | .sm100 => 228 * 1024
+  | .sm103 => 228 * 1024
   | .sm120 => 100 * 1024
 
 /-- Whether the target architecture supports hardware TMA (`cp.async.bulk.tensor`). -/
 def GpuArch.supportsTma : GpuArch → Bool
   | .sm80 | .sm86 | .sm89 => false
-  | .sm90 | .sm100 | .sm120 => true
+  | .sm90 | .sm100 | .sm103 | .sm120 => true
 
 /-- Whether the target architecture supports Hopper `wgmma.mma_async`. -/
 def GpuArch.supportsWgmma : GpuArch → Bool
@@ -51,13 +53,20 @@ def GpuArch.supportsWgmma : GpuArch → Bool
 
 /-- Whether the target architecture supports Datacenter Blackwell `tcgen05` / TMEM. -/
 def GpuArch.supportsTcgen05 : GpuArch → Bool
-  | .sm100 => true
+  | .sm100 | .sm103 => true
   | _ => false
 
-/-- Whether the target architecture supports 256-bit shared-memory vector loads/stores
-    (`ld.shared.b256` / `st.shared.b256` / `.v8.b32`, datacenter SM100+ only). -/
+/-- Whether the target architecture supports PTX 8.8 256-bit **global** vector loads/stores
+    (`ld/st.global.v8.u32`, `ld/st.global.v4.b64`; silicon-verified on B200, B300, RTX 5090). -/
+def GpuArch.supportsB256Global : GpuArch → Bool
+  | .sm100 | .sm103 | .sm120 => true
+  | _ => false
+
+/-- Whether the target architecture supports 256-bit **shared-memory** vector loads/stores
+    (`ld/st.shared.v8.u32` / `.v4.b64`). Silicon-verified via `ptxas` CUDA 12.9.1 on A100, A10G,
+    L40S, B200 (`sm_100a`), B300 (`sm_103a`), and RTX 5090 (`sm_120`): PTX 8.8 restricts 256-bit
+    wide load/store strictly to `.global` state space (`false` on all SM80–SM120). -/
 def GpuArch.supportsB256Smem : GpuArch → Bool
-  | .sm100 => true
   | _ => false
 
 /-- Hardware TMA / WGMMA / UMMA shared-memory swizzle mode. -/
@@ -97,7 +106,31 @@ inductive TmaDirection where
   | store
   deriving Repr, BEq, DecidableEq
 
-/-- Direction compatibility for TMA swizzle modes (CUDA Driver API & RTX 5090 silicon-verified):
+/-- All 7 CUDA Driver API `CUtensorMapSwizzle` hardware enum values (`0..6`),
+    including the composite `128B_ATOM_32B_FLIP_8B` (`Swizzle<2,5,2>(x) ^ (((x >> 7) & 1) << 3)`). -/
+inductive TmaHwSwizzle where
+  | none             -- enum 0: Load & Store
+  | b32              -- enum 1: Load & Store
+  | b64              -- enum 2: Load & Store
+  | b128             -- enum 3: Load & Store
+  | b128_atom_32B    -- enum 4: Load & Store (Blackwell SM100/SM103/SM120)
+  | b128_atom_32B_flip_8B -- enum 5: Load-only (Store traps `cudaErrorIllegalInstruction` on B200/B300!)
+  | b128_atom_64B    -- enum 6: Store-only (`Swizzle<1,6,1>`; Load traps `cudaErrorIllegalInstruction` on B200/B300/RTX 5090!)
+  deriving Repr, BEq, DecidableEq
+
+/-- Exact Blackwell TMA direction matrix verified on physical B200 (`sm_100a`), B300 (`sm_103a`),
+    and RTX 5090 (`sm_120`): `128B_ATOM_32B_FLIP_8B` is Load-only and `128B_ATOM_64B` is Store-only. -/
+def ValidTmaHwDirection (m : TmaHwSwizzle) (dir : TmaDirection) : Prop :=
+  match m, dir with
+  | .b128_atom_32B_flip_8B, .store => False
+  | .b128_atom_64B, .load => False
+  | _, _ => True
+
+instance instDecidableValidTmaHwDirection (m : TmaHwSwizzle) (dir : TmaDirection) :
+    Decidable (ValidTmaHwDirection m dir) := by
+  cases m <;> cases dir <;> unfold ValidTmaHwDirection <;> infer_instance
+
+/-- Direction compatibility for CuTe `TmaSwizzleMode` (CUDA Driver API & B200/B300/RTX 5090 silicon-verified):
     `b128_64B` (`CU_TENSOR_MAP_SWIZZLE_128B_ATOM_64B`) is **Store-only** on Blackwell
     (executing TMA Load traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION`). All other modes support Load & Store. -/
 def ValidTmaDirection (mode : TmaSwizzleMode) (dir : TmaDirection) : Prop :=
@@ -254,16 +287,34 @@ theorem sm86_arch_invariants :
   refine ⟨rfl, rfl, rfl, ?_⟩
   intro mode; cases mode <;> simp [ValidTmaModeForArch]
 
+/-- SM103 (Blackwell Ultra B300 SXM6 AC, `cc 10.3`) silicon-verified invariants:
+    228 KiB SMEM, `tcgen05`/TMEM, full Blackwell TMA swizzles, 256-bit global (not shared) loads/stores. -/
+theorem sm103_arch_invariants :
+    GpuArch.sm103.maxSmemBytes = 228 * 1024 ∧
+    GpuArch.sm103.supportsTma = true ∧
+    GpuArch.sm103.supportsWgmma = false ∧
+    GpuArch.sm103.supportsTcgen05 = true ∧
+    GpuArch.sm103.supportsB256Global = true ∧
+    GpuArch.sm103.supportsB256Smem = false ∧
+    ValidTmaModeForArch .sm103 .b128_32B ∧
+    ValidTmaModeForArch .sm103 .b128_64B ∧
+    (ValidTmaHwDirection .b128_atom_32B_flip_8B .load ∧ ¬ ValidTmaHwDirection .b128_atom_32B_flip_8B .store) ∧
+    (¬ ValidTmaHwDirection .b128_atom_64B .load ∧ ValidTmaHwDirection .b128_atom_64B .store) := by
+  decide
+
 /-- SM120 (GeForce Blackwell RTX 5090) silicon-verified invariants:
     100 KiB SMEM, supports all Blackwell TMA swizzle modes (`b128_32B` = `Swizzle<2,5,2>`,
-    `b128_64B` = `Swizzle<1,6,1>` store-only), and has no `wgmma`, `tcgen05`/TMEM, or `b256` SMEM. -/
+    `b128_64B` = `Swizzle<1,6,1>` store-only), 256-bit global (not shared) loads/stores, and has no `wgmma` or `tcgen05`/TMEM. -/
 theorem sm120_arch_invariants :
     GpuArch.sm120.maxSmemBytes = 100 * 1024 ∧
     GpuArch.sm120.supportsTma = true ∧
     GpuArch.sm120.supportsWgmma = false ∧
     GpuArch.sm120.supportsTcgen05 = false ∧
+    GpuArch.sm120.supportsB256Global = true ∧
     GpuArch.sm120.supportsB256Smem = false ∧
-    GpuArch.sm100.supportsB256Smem = true ∧
+    GpuArch.sm100.supportsB256Global = true ∧
+    GpuArch.sm100.supportsB256Smem = false ∧
+    GpuArch.sm90.supportsB256Global = false ∧
     ValidTmaModeForArch .sm120 .b128_16B ∧
     ValidTmaModeForArch .sm120 .b128_32B ∧
     ValidTmaModeForArch .sm120 .b128_64B ∧

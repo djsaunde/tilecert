@@ -447,7 +447,8 @@ private def ptxAccessBytes (op : String) : Nat :=
     else if hasSub op ".u8" || hasSub op ".s8" || hasSub op ".b8" then 8
     else 32
   else if hasSub op ".v4." then
-    if hasSub op ".u32" || hasSub op ".s32" || hasSub op ".b32" || hasSub op ".f32" then 16
+    if hasSub op ".u64" || hasSub op ".s64" || hasSub op ".b64" || hasSub op ".f64" then 32
+    else if hasSub op ".u32" || hasSub op ".s32" || hasSub op ".b32" || hasSub op ".f32" then 16
     else if hasSub op ".u16" || hasSub op ".s16" || hasSub op ".b16" || hasSub op ".f16" then 8
     else if hasSub op ".u8" || hasSub op ".s8" || hasSub op ".b8" then 4
     else 16
@@ -1884,7 +1885,8 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   let mut localSpills := 0
   let mut ldmOps := 0
   let mut stmOps := 0
-  let mut b256Ops := 0
+  let mut b256SmemOps := 0
+  let mut b256GlobalOps := 0
   let mut wgmmaOps := 0
   let mut tc05MmaOps := 0
   let mut mmaSyncOps := 0
@@ -1953,7 +1955,10 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
       hasAsyncDma := true
     if (op.startsWith "ld.shared" || op.startsWith "ld.volatile.shared" ||
         op.startsWith "st.shared" || op.startsWith "st.volatile.shared") && ptxAccessBytes op ≥ 32 then
-      b256Ops := b256Ops + 1
+      b256SmemOps := b256SmemOps + 1
+    if (op.startsWith "ld.global" || op.startsWith "ld.volatile.global" ||
+        op.startsWith "st.global" || op.startsWith "st.volatile.global") && ptxAccessBytes op ≥ 32 then
+      b256GlobalOps := b256GlobalOps + 1
     if op.startsWith "wgmma.mma_async" then wgmmaOps := wgmmaOps + 1
     if op.startsWith "tcgen05.mma." then tc05MmaOps := tc05MmaOps + 1
     if op.startsWith "mma.sync" then mmaSyncOps := mmaSyncOps + 1
@@ -2209,8 +2214,10 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     errors := errors.push s!"static .shared {k.staticSmem}B exceeds {arch} SMEM capacity {smemLimit}B"
   if isSm120 && (tc05MmaOps > 0 || !tmemAllocs.isEmpty || hasTmemSt || hasTmemLd) then
     errors := errors.push s!"tcgen05 / TMEM instructions are unsupported on {arch} (GeForce Blackwell); requires datacenter sm_100a"
-  if !isSm100 && b256Ops > 0 then
-    errors := errors.push s!"ld/st.shared.b256 / .v8.b32 instructions are unsupported on {arch}; requires datacenter sm_100a+"
+  if b256SmemOps > 0 then
+    errors := errors.push s!"ld/st.shared.b256 / .v8.b32 instructions are unsupported on {arch} (PTX 8.8 256-bit load/store requires .global state space)"
+  if !(isSm100 || isSm120) && b256GlobalOps > 0 then
+    errors := errors.push s!"ld/st.global 256-bit (.v8.b32 / .v4.b64) instructions are unsupported on {arch}; requires Blackwell sm_100+/sm_120 (PTX 8.8)"
   if isPreSm90 && (tmaOps > 0 || wgmmaOps > 0 || tc05MmaOps > 0 || !tmemAllocs.isEmpty) then
     errors := errors.push s!"TMA / wgmma / tcgen05 instructions are unsupported on {arch} (requires sm_90a+)"
   if tmaOps > 0 then

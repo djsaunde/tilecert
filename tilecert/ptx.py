@@ -3679,12 +3679,18 @@ def audit_ptx_module(
         if is_sm120 and (tc05_mma_ops > 0 or tmem_allocs or tmem_rep.stores or tmem_rep.loads):
             errors.append(f"tcgen05 / TMEM instructions are unsupported on {arch} (GeForce Blackwell); requires datacenter sm_100a")
         is_sm100 = ("100" in arch.lower()) or ("103" in arch.lower())
-        b256_ops = sum(
+        b256_smem_ops = sum(
             1 for ln in klines
-            if re.search(r"\b(?:ld|st)(?:\.volatile)?\.shared\S*(?:\.b256|\.v8\.(?:u32|s32|b32|f32))", ln)
+            if re.search(r"\b(?:ld|st)(?:\.volatile)?\.shared\S*(?:\.b256|\.v8\.(?:u32|s32|b32|f32)|\.v4\.(?:u64|s64|b64|f64))", ln)
         )
-        if not is_sm100 and b256_ops > 0:
-            errors.append(f"ld/st.shared.b256 / .v8.b32 instructions are unsupported on {arch}; requires datacenter sm_100a+")
+        b256_global_ops = sum(
+            1 for ln in klines
+            if re.search(r"\b(?:ld|st)(?:\.volatile)?\.global\S*(?:\.b256|\.v8\.(?:u32|s32|b32|f32)|\.v4\.(?:u64|s64|b64|f64))", ln)
+        )
+        if b256_smem_ops > 0:
+            errors.append(f"ld/st.shared.b256 / .v8.b32 instructions are unsupported on {arch} (PTX 8.8 256-bit load/store requires .global state space)")
+        if not (is_sm100 or is_sm120) and b256_global_ops > 0:
+            errors.append(f"ld/st.global 256-bit (.v8.b32 / .v4.b64) instructions are unsupported on {arch}; requires Blackwell sm_100+/sm_120 (PTX 8.8)")
         if is_pre_sm90 and (tma_ops > 0 or wgmma_ops > 0 or tc05_mma_ops > 0 or tmem_allocs):
             errors.append(f"TMA / wgmma / tcgen05 instructions are unsupported on {arch} (requires sm_90a+)")
         if tma_ops > 0 and large_smem_min_align is not None and large_smem_min_align < 16:

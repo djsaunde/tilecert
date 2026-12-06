@@ -1004,22 +1004,22 @@ $L_LOOP:
 
 
 def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
-    """Verify `ldmatrix.x1`/`.x2` only check active pointer phases (lanes 0..7 / 0..15)
-    and `ld.shared.b256` is rejected on sm_90a / sm_120 while accepted on sm_100a."""
+    """Verify `ldmatrix.x1`/`.x2` only check active pointer phases (lanes 0..7 / 0..15),
+    `ld.shared.v8.b32` is rejected on ALL NVIDIA targets (PTX 8.8 256-bit load/store is .global-only,
+    verified via ptxas CUDA 12.9.1 on A100/A10G/L40S/B200/B300/RTX 5090), and `ld.global.v8.u32`
+    is accepted on Blackwell (sm_100a / sm_103a / sm_120) while rejected on sm_80..sm_90a."""
     import json
 
     lean_cli = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
     ptx_ldm = tmp_path / "ldmatrix_x1_x2.ptx"
-    ptx_ldm.write_text(""".version 8.7
-.target sm_90a
+    ptx_ldm.write_text(""".version 8.8
+.target sm_100a
 .address_size 64
 .visible .entry ldm_x1_clean(.param .u32 n) {
     .shared .align 128 .b8 smem[4096];
     .reg .pred %p<2>;
     .reg .b32 %r<10>;
     mov.u32 %r0, %tid.x;
-    // Lanes 0..7 get contiguous 16B rows (0, 16, ..., 112 -> conflict-free in phase 0);
-    // Lanes 8..31 get conflicting addr = (lane - 8) * 128 (ignored by hardware ldmatrix.x1!).
     setp.lt.u32 %p1, %r0, 8;
     shl.b32 %r1, %r0, 4;
     shl.b32 %r2, %r0, 7;
@@ -1028,7 +1028,7 @@ def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
     ret;
 }
 
-.visible .entry b256_sm100_only(.param .u32 n) {
+.visible .entry b256_shared_invalid(.param .u32 n) {
     .shared .align 128 .b8 smem[4096];
     .reg .b32 %r<12>;
     mov.u32 %r0, %tid.x;
@@ -1036,40 +1036,47 @@ def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
     ld.shared.v8.b32 {%r2,%r3,%r4,%r5,%r6,%r7,%r8,%r9}, [%r1];
     ret;
 }
+
+.visible .entry b256_global_blackwell(.param .u64 ptr) {
+    .reg .u64 %rd0;
+    .reg .b32 %r<10>;
+    ld.param.u64 %rd0, [ptr];
+    ld.global.v8.u32 {%r0,%r1,%r2,%r3,%r4,%r5,%r6,%r7}, [%rd0];
+    ret;
+}
 """)
-    # On sm_90a: ldm_x1_clean MUST pass (0 false positives from lanes 8..31!), b256 MUST fail arch guard!
+    # On sm_90a: ldm_x1_clean passes; BOTH b256_shared_invalid AND b256_global_blackwell fail!
     r90 = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", "sm_90a", "--json"], capture_output=True, text=True)
     assert r90.returncode == 1
     k90 = {k["name"]: k for k in json.loads(r90.stdout)["kernels"]}
     assert k90["ldm_x1_clean"]["ok"] is True
     assert k90["ldm_x1_clean"]["smem_sites_verified_bcf"] == 1
-    assert k90["b256_sm100_only"]["ok"] is False
-    assert any("b256" in e for e in k90["b256_sm100_only"]["errors"])
+    assert k90["b256_shared_invalid"]["ok"] is False and any("b256" in e for e in k90["b256_shared_invalid"]["errors"])
+    assert k90["b256_global_blackwell"]["ok"] is False and any("256-bit" in e for e in k90["b256_global_blackwell"]["errors"])
 
-    # On sm_120 (GeForce Blackwell): b256 MUST also be rejected!
-    r120 = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", "sm_120", "--json"], capture_output=True, text=True)
-    k120 = {k["name"]: k for k in json.loads(r120.stdout)["kernels"]}
-    assert k120["b256_sm100_only"]["ok"] is False
-    assert any("b256" in e for e in k120["b256_sm100_only"]["errors"])
+    # On sm_100a, sm_103a (B300), and sm_120 (RTX 5090):
+    # b256_shared_invalid MUST fail (global state space expected!), while b256_global_blackwell MUST pass!
+    for bw_arch in ("sm_100a", "sm_103a", "sm_120"):
+        rbw = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", bw_arch, "--json"], capture_output=True, text=True)
+        kbw = {k["name"]: k for k in json.loads(rbw.stdout)["kernels"]}
+        assert kbw["ldm_x1_clean"]["ok"] is True
+        assert kbw["b256_shared_invalid"]["ok"] is False and any("global" in e for e in kbw["b256_shared_invalid"]["errors"])
+        assert kbw["b256_global_blackwell"]["ok"] is True
 
-    # On sm_100a (Datacenter Blackwell): BOTH kernels pass!
-    r100 = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", "sm_100a", "--json"], capture_output=True, text=True)
-    assert r100.returncode == 0
-    k100 = {k["name"]: k for k in json.loads(r100.stdout)["kernels"]}
-    assert k100["ldm_x1_clean"]["ok"] is True
-    assert k100["b256_sm100_only"]["ok"] is True
-
-    # Python `audit_ptx_module` agrees 100% on both!
+    # Python `audit_ptx_module` agrees 100% on sm_90a, sm_100a, sm_103a, sm_120!
     py_90 = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch="sm_90a")}
     assert py_90["ldm_x1_clean"].ok is True and py_90["ldm_x1_clean"].smem_sites_verified_bcf == 1
-    assert py_90["b256_sm100_only"].ok is False and any("b256" in e for e in py_90["b256_sm100_only"].errors)
-    py_100 = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch="sm_100a")}
-    assert py_100["b256_sm100_only"].ok is True
+    assert py_90["b256_shared_invalid"].ok is False and py_90["b256_global_blackwell"].ok is False
+    for bw_arch in ("sm_100a", "sm_103a", "sm_120"):
+        py_bw = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch=bw_arch)}
+        assert py_bw["b256_shared_invalid"].ok is False
+        assert py_bw["b256_global_blackwell"].ok is True
 
 
 def test_h100_and_b200_silicon_concordance_exact():
-    """Replay real NVIDIA H100 (sm_90a, 22 kernels) and B200 (sm_100a, 22 kernels) `ncu`
-    silicon captures against compiled Lean 4 `tilecert-oracle` and verify 44/44 EXACT match."""
+    """Replay ALL 104 captured NVIDIA `ncu` kernels across 5 architectures
+    (A100 sm_80: 20, A10G sm_86: 20, L40S sm_89: 20, H100 sm_90a: 22, B200 sm_100a: 22)
+    against compiled Lean 4 `tilecert-oracle`, plus verify B200/B300 TMA Load/Store captures."""
     import importlib.util
     import json
 
@@ -1079,6 +1086,7 @@ def test_h100_and_b200_silicon_concordance_exact():
     spec.loader.exec_module(mod)
     preds = mod.query_lean_predictions(include_b256=False)
 
+    # H100 & B200 (22 kernels each = 44 exact)
     for json_name in ("h100_ncu_concordance.json", "b200_ncu_concordance.json"):
         cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
         assert os.path.isfile(cap_path), f"Missing silicon capture {cap_path}"
@@ -1096,6 +1104,34 @@ def test_h100_and_b200_silicon_concordance_exact():
                 assert pr["pred_excess_wf"] == int(round(row["ncu_conf"])), (
                     f"{json_name} {nm}: Lean pred_excess_wf={pr['pred_excess_wf']} != ncu {row['ncu_conf']}"
                 )
+
+    # A100 (sm_80), A10G (sm_86), L40S (sm_89) (20 kernels each = 60 exact)
+    for json_name in ("a100_calibration.json", "a10g_calibration.json", "l40s_calibration.json"):
+        cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
+        assert os.path.isfile(cap_path), f"Missing silicon capture {cap_path}"
+        raw = json.loads(open(cap_path).read())
+        rows = raw["ncu_rows"]
+        assert len(rows) == 20 and raw["ncu_exact"] == 20
+        for row in rows:
+            nm = row["kernel"]
+            pr = preds[nm]
+            if pr["cat"] == "gmem":
+                assert pr["pred_sectors"] == int(round(row["ncu_sectors"]))
+            else:
+                assert pr["pred_excess_wf"] == int(round(row["ncu_conf"]))
+                assert pr["pred_total_wf"] == int(round(row["ncu_wf"]))
+
+    # B200 (sm_100a) & B300 (sm_103a) TMA all-7-modes Load+Store matrix
+    for json_name in ("b200_calibration.json", "b300_calibration.json"):
+        cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
+        raw = json.loads(open(cap_path).read())
+        by_key = {(m["sid"], m["dir"]): m for m in raw["tma_modes"]}
+        assert by_key[(4, "load")]["mismatches_S252"] == 0
+        assert by_key[(4, "store")]["mismatches_S252"] == 0
+        assert by_key[(5, "load")]["mismatches_flip8b"] == 0
+        assert by_key[(5, "store")]["sync_rc"] == 715
+        assert by_key[(6, "store")]["mismatches_S161"] == 0
+        assert by_key[(6, "load")]["sync_rc"] == 715
 
 
 

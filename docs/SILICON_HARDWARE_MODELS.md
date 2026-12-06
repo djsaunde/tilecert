@@ -1,16 +1,20 @@
-# Silicon-Validated GPU Memory Models (H100, B200, RTX 5090, MI300X, MI350X)
+# Silicon-Validated GPU Memory Models (9 SKUs: A100, A10G, L40S, H100, B200, B300, RTX 5090, MI300X, MI350X)
 
-Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters and live Driver API / PTX JIT execution across five GPU microarchitectures:
+Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **nine GPU SKUs** spanning every NVIDIA generation from Ampere through Blackwell Ultra plus AMD CDNA3 and CDNA4:
 
 | GPU | ISA Target | Profiler / Method | Calibration Result | Raw Capture |
 |---|---|---|---|---|
-| **NVIDIA Hopper H100** | `sm_90a` | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [h100_ncu_concordance.json](../tests/gpu_validation/h100_ncu_concordance.json) |
-| **NVIDIA Blackwell B200** | `sm_100a` | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [b200_ncu_concordance.json](../tests/gpu_validation/b200_ncu_concordance.json) |
-| **NVIDIA GeForce RTX 5090** | `sm_120` | Driver API + PTX 8.7/8.8 JIT + live TMA execution + volatile `ld.shared` timing | **7 / 7 TMA modes + ISA + SMEM + bank scaling** | [rtx5090_calibration.json](../tests/gpu_validation/rtx5090_calibration.json) |
+| **NVIDIA A100 SXM4** | `sm_80` (Ampere) | `ncu` + `ptxas` + device attrs (`164 KiB` SMEM) | **20 / 20 exact** | [a100_calibration.json](../tests/gpu_validation/a100_calibration.json) |
+| **NVIDIA A10G / A10** | `sm_86` (Ampere) | `ncu` + `ptxas` + device attrs (`100 KiB` SMEM) | **20 / 20 exact** | [a10g_calibration.json](../tests/gpu_validation/a10g_calibration.json) |
+| **NVIDIA L40S** | `sm_89` (Ada) | `ncu` + `ptxas` + device attrs (`100 KiB` SMEM) | **20 / 20 exact** | [l40s_calibration.json](../tests/gpu_validation/l40s_calibration.json) |
+| **NVIDIA Hopper H100** | `sm_90a` (Hopper) | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [h100_ncu_concordance.json](../tests/gpu_validation/h100_ncu_concordance.json) |
+| **NVIDIA Blackwell B200** | `sm_100a` (Blackwell) | `ncu` + all 7 TMA Load/Store modes + `ptxas` CUDA 12.9.1 | **22 / 22 exact + 7/7 TMA** | [b200_ncu_concordance.json](../tests/gpu_validation/b200_ncu_concordance.json), [b200_calibration.json](../tests/gpu_validation/b200_calibration.json) |
+| **NVIDIA Blackwell Ultra B300** | `sm_103a` (Blackwell Ultra) | Live all 7 TMA Load/Store modes + `ptxas` CUDA 12.9.1 + device attrs (`148 SMs`, `228 KiB` SMEM) | **7 / 7 TMA + ISA + SMEM** | [b300_calibration.json](../tests/gpu_validation/b300_calibration.json) |
+| **NVIDIA GeForce RTX 5090** | `sm_120` (GeForce Blackwell) | Driver API + PTX 8.7/8.8 JIT + all 7 TMA modes + volatile `ld.shared` timing (`100 KiB` SMEM) | **7 / 7 TMA + ISA + bank scaling** | [rtx5090_calibration.json](../tests/gpu_validation/rtx5090_calibration.json) |
 | **AMD Instinct MI300X** | `gfx942` (CDNA3) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **20 / 20 exact** | [mi300x_concordance.json](../tests/gpu_validation/mi300x_concordance.json) |
 | **AMD Instinct MI350X** | `gfx950` (CDNA4) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **24 / 24 exact** | [mi350x_concordance.json](../tests/gpu_validation/mi350x_concordance.json) |
 
-Total: **88 / 88 exact integer matches** (replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`).
+Total hardware counter concordance: **148 / 148 exact integer matches** (`104/104` NVIDIA `ncu` across 5 architectures + `44/44` AMD `rocprofv3` across 2 architectures), replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`.
 
 ---
 
@@ -52,20 +56,22 @@ TileCert separates **hardware bank-conflict stalls** (`MaskedBankConflictFree` /
 
 As specified in the PTX ISA manual (and verified on H100 and B200), `ldmatrix.x1` and `stmatrix.x1` read pointer operands only from lanes `0..7` (1 phase), and `ldmatrix.x2` reads only from lanes `0..15` (2 phases). Passing worst-case conflicting addresses in unused lanes `8..31` (or `16..31`) produces **0 bank conflicts and 1 (or 2) wavefronts**, which static 32-lane checkers must respect to avoid false positives.
 
-### Calibration Finding: GeForce Blackwell RTX 5090 (`sm_120`) Supports Full Blackwell TMA Swizzles (`128B_ATOM_32B` Load/Store, `128B_ATOM_64B` Store-Only as `Swizzle<1,6,1>`)
+### Calibration Finding: Blackwell Family (`B200 sm_100a`, `B300 sm_103a`, `RTX 5090 sm_120`) TMA Direction Matrix & PTX 8.8 256-Bit Global-Only Rule
 
-Live execution on a physical **NVIDIA GeForce RTX 5090** (`cc 12.0`, Driver `621.14`, 170 SMs, 96 MiB L2) caught two spec bugs in our earlier model (and a copy-paste bug in CUTLASS's `copy_traits_sm90_tma_swizzle.hpp`):
+Live execution across all three Blackwell silicon variants — **B200** (`cc 10.0`, 148 SMs, 228 KiB SMEM), **B300 SXM6 AC** (`cc 10.3`, 148 SMs, 228 KiB SMEM), and **GeForce RTX 5090** (`cc 12.0`, 170 SMs, 100 KiB SMEM) — established three architectural ground truths:
 
-- **Hardware limits & ISA gates (confirmed via `cuDeviceGetAttribute` and PTX 8.7/8.8 JIT on `.target sm_120` / `sm_120a`):**
-  - `MAX_SMEM_PER_SM = 102,400 B` (`100 KiB`), `MAX_SMEM_PER_BLOCK_OPTIN = 101,376 B` (`99 KiB` usable, `1,024 B` reserved).
-  - `ld.global.v8.u32` (256-bit **global** load, PTX 8.8): **supported**.
-  - `ld.shared.v8.u32` (256-bit **shared** load `b256`), `tcgen05.alloc`, and `wgmma.fence`: **rejected** by PTX JIT (`rc=218`).
-- **TMA swizzle modes (`cuTensorMapEncodeTiled` + live `cp.async.bulk.tensor.2d` load & store byte readback):**
-  - `NONE` (`0`), `32B` (`1`), `64B` (`2`), `128B` (`3`): Load & Store execute cleanly and match `Swizzle<0..3, 4, 3>` (`0` byte mismatches).
-  - **`128B_ATOM_32B` (`4`)**: Load & Store execute cleanly and match **`Swizzle<2, 5, 2>` (`0 / 256` word mismatches)** (also used by FlashInfer's production `sm_120` MXFP4 MoE kernels).
-  - **`128B_ATOM_32B_FLIP_8B` (`5`)**: Load & Store execute cleanly and match `Swizzle<2, 5, 2>(x) ^ (((x >> 7) & 1) << 3)` (`0 / 256` word mismatches).
-  - **`128B_ATOM_64B` (`6`)**: **Store-only by architectural specification** (NVIDIA CUDA Driver API Reference Manual; `cuTensorMapEncodeTiled` is direction-agnostic and returns `0`). On physical RTX 5090, TMA **Load** traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION (715)` while TMA **Store** (`shared::cta -> global`) succeeds cleanly (`rc=0`) and matches **`Swizzle<1, 6, 1>` (`0 / 256` word mismatches**, vs. `192 / 256` mismatches for `Swizzle<2, 6, 2>`). Formalized in `ValidTmaDirection`, `sm100Sw128_64BBytes := ⟨1, 6, 1⟩`, and `sm120_arch_invariants` ([Swizzle.lean](../TileCert/Swizzle.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean)).
-- **Shared-memory bank-conflict latency scaling (`ld.volatile.shared`, cycles/load over 256 loads):**
+- **Complete 7-mode `CUtensorMapSwizzle` Load vs. Store matrix (identical on B200, B300, and RTX 5090):**
+  - `NONE` (`0`), `32B` (`1`), `64B` (`2`), `128B` (`3`): **Load & Store**, `Swizzle<0..3, 4, 3>` (`0 / 256` word mismatches).
+  - `128B_ATOM_32B` (`4`): **Load & Store**, `Swizzle<2, 5, 2>` (`0 / 256` word mismatches).
+  - **`128B_ATOM_32B_FLIP_8B` (`5`)**: **Load-only!** TMA Load succeeds with `0 / 256` mismatches (`Swizzle<2, 5, 2>(x) ^ (((x >> 7) & 1) << 3)`), while TMA Store traps with `cudaErrorIllegalInstruction (715)` on B200 and B300.
+  - **`128B_ATOM_64B` (`6`)**: **Store-only!** TMA Store succeeds with **`0 / 256` mismatches vs. `Swizzle<1, 6, 1>`** (and `192 / 256` mismatches vs. `Swizzle<2, 6, 2>`, leading to upstream fix [NVIDIA/cutlass#3996](https://github.com/NVIDIA/cutlass/pull/3996)), while TMA Load traps with `cudaErrorIllegalInstruction (715)` on all three Blackwell GPUs.
+  - Formalized in `TmaHwSwizzle`, `ValidTmaHwDirection`, `ValidTmaDirection`, `sm100Sw128_64BBytes := ⟨1, 6, 1⟩`, `sm103_arch_invariants`, and `sm120_arch_invariants` ([Swizzle.lean](../TileCert/Swizzle.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean)).
+- **PTX 8.8 256-bit vector load/store (`.v8.u32` / `.v4.b64`) is `.global`-only across all Blackwell targets:**
+  - `ptxas` (CUDA 12.9.1) accepts `ld.global.v8.u32` and `ld.global.v4.b64` on `sm_100a`, `sm_103a`, and `sm_120` (and rejects them on `sm_80`, `sm_86`, `sm_89`).
+  - `ptxas` **rejects** `ld.shared.v8.u32` and `ld.shared.v4.b64` on **every** architecture including `sm_100a` and `sm_103a` (`global state space expected for feature '256 bit wide load/store'`). Modeled via `GpuArch.supportsB256Global` vs. `GpuArch.supportsB256Smem` in [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean) and enforced in [PtxIsa.lean](../TileCert/Isa/PtxIsa.lean) & [ptx.py](../tilecert/ptx.py).
+- **Ampere (`A100 sm_80`, `A10G sm_86`) & Ada (`L40S sm_89`) `ncu` concordance (`60 / 60` exact):**
+  - Same-word `st.shared.u32` (`0 conf / 1 wf`), two-word same-bank `st.shared.u32` (`1 conf / 2 wf`), sub-word `st.shared.u8` / `st.shared.u16` byte-enable write-combining (`0 conf / 1 wf`), and `ldmatrix.x1` / `ldmatrix.x2` inactive-lane masking (`0 conf`) match Hopper and Blackwell identically on all three pre-Hopper architectures.
+- **RTX 5090 volatile `ld.shared` bank-conflict latency scaling (cycles/load over 256 loads):**
   - `b32`: broadcast `4.14`, 1-way `4.12`, 4-way `8.12`, 8-way `16.12`, 16-way `32.12`, 32-way `64.12` (exact 2× scaling per doubling).
   - `b64`: broadcast `4.14`, 1-way `4.16`, 2-way `8.14`, 8-way `32.13`, 16-way `64.13` (exact 2-phase × 16-lane × 2-bank scaling).
   - `b128`: broadcast `4.17`, 1-way `8.65`, unswizzled 8-way `64.15`, `Swizzle<3,4,3>` on 128B stride `8.65` (identical to 1-way, 7.4× faster than unswizzled).
