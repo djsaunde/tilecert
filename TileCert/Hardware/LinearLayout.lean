@@ -319,6 +319,7 @@ private theorem tritonAmdRot32x64_eq :
       { inBits := 11, outBits := 11, bases := [1, 2, 4, 8, 16, 32, 72, 144, 288, 520, 1040] } := by
   decide
 
+set_option maxRecDepth 4096 in
 theorem amd_rotating_shared_cdna3_cdna4_bcf :
     let colAddr : Fin 64 → Nat := fun l =>
       tritonAmdRot32x64.apply (((l.val % 16) * 64) + ((l.val / 16) * 8)) * 2

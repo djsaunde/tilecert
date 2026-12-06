@@ -203,21 +203,24 @@ big_lds_and_store_and_align:
     assert not any("exceeds cdna4 CU limit" in e for e in a_cdna4.errors)
 
     # Load broadcast passes, same-dword store coalesces, distinct-dword same-bank store fails, misaligned b128 fails
+    # Silicon-validated on MI350X (gfx950): b32 runs as 2 half-wavefronts (32 lanes each) on 32 banks -> 32-way (62 excess cycles)
     assert a_cdna4.lds_site_reports[0].bank_conflict_free is True
     assert a_cdna4.lds_site_reports[1].bank_conflict_free is True
     assert a_cdna4.lds_site_reports[1].is_store is True
     assert a_cdna4.lds_site_reports[2].bank_conflict_free is False
     assert a_cdna4.lds_site_reports[2].is_store is True
-    assert a_cdna4.lds_site_reports[2].max_way == 64
+    assert a_cdna4.lds_site_reports[2].max_way == 32
+    assert a_cdna4.lds_site_reports[2].excess_wavefronts == 62
     assert a_cdna3.lds_site_reports[2].max_way == 32
     assert a_cdna4.lds_site_reports[3].aligned is False
     assert a_cdna4.ds_transpose_ops == 1
     assert a_cdna4.buffer_lds_ops == 1
 
-    # Scratch spill + uncoalesced global load warnings
+    # Scratch spill + uncoalesced global load warnings (64B lines on CDNA3 -> 64, 128B lines on CDNA4 -> 32)
     assert any("private scratch" in w for w in a_cdna4.warnings)
     assert any("Uncoalesced global access" in w for w in a_cdna4.warnings)
-    assert a_cdna4.global_site_reports[0].distinct_cache_lines_64 == 64
+    assert a_cdna3.global_site_reports[0].distinct_cache_lines_64 == 64
+    assert a_cdna4.global_site_reports[0].distinct_cache_lines_64 == 32
 
 
 def test_tilecert_cli_amdgpu_hsaco_and_sarif(tmp_path):
@@ -274,12 +277,14 @@ DISASM
     assert recs[0]["lds_site_reports"][0]["lean_verified"] is True
     assert recs[0]["global_site_reports"][0]["coalesced"] is True
     assert recs[1]["name"] == "cdna4_conflict_gemm" and recs[1]["ok"] is False
-    assert recs[1]["lds_site_reports"][0]["max_way"] == 16
+    # CDNA4 b128 half-wavefront has baselineCycles=2: 16 distinct dwords on bank 0 -> 14 excess (15-way effective)
+    assert recs[1]["lds_site_reports"][0]["max_way"] == 15
+    assert recs[1]["lds_site_reports"][0]["excess_wavefronts"] == 28
 
     sarif = json.loads(sarif_out.read_text())
     assert sarif["version"] == "2.1.0"
     assert len(sarif["runs"][0]["results"]) == 1
-    assert "16-way load bank conflict on cdna4" in sarif["runs"][0]["results"][0]["message"]["text"]
+    assert "15-way load bank conflict on cdna4" in sarif["runs"][0]["results"][0]["message"]["text"]
 
 
 def test_amdgpu_llvm_ir_auditing(tmp_path):
@@ -392,12 +397,12 @@ exec_masked_cdna4:
 \tds_write_b32 v2, v1
 .LBB0_1:
 \ts_or_b64 exec, exec, s[0:1]
-\t; 2. 16-lane guarded write (`if (lane < 16) lds[lane*16] = v1`) -> 16 active lanes, 1-way on 64-bank CDNA4!
+\t; 2. 16-lane guarded b64 write (`if (lane < 16) lds[lane*16] = v[1:2]`) -> 16 active lanes, 1-way on 64-bank CDNA4 b64!
 \tv_lshlrev_b32_e32 v3, 4, v0
 \tv_cmp_gt_u32_e32 vcc, 16, v0
 \ts_and_saveexec_b64 s[2:3], vcc
 \ts_cbranch_execz .LBB0_2
-\tds_write_b32 v3, v1
+\tds_write_b64 v3, v[1:2]
 .LBB0_2:
 \ts_or_b64 exec, exec, s[2:3]
 \t; 3. Hot-loop 16-way conflicting store across all 64 lanes (`addr = lane * 64`, stride 16 banks -> 4 banks hit by 64 lanes = 16-way)
@@ -528,6 +533,43 @@ dual_cross_offset_conflict:
     assert "MaskedAmdDualLdsConflictFree" in cert_txt
     r_lean = subprocess.run(["lake", "env", "lean", str(cert_path)], cwd=REPO_ROOT, capture_output=True, text=True)
     assert r_lean.returncode == 0, f"Emitted dual-offset cert failed Lean check:\n{r_lean.stdout}\n{r_lean.stderr}"
+
+
+def test_mi300x_and_mi350x_silicon_concordance_exact():
+    """Replay real AMD MI300X (gfx942, 20 kernels) and MI350X (gfx950, 24 kernels) `rocprofv3`
+    silicon captures against compiled Lean 4 `tilecert-oracle` and verify 44/44 EXACT match."""
+    import importlib.util
+
+    harness_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", "amd_rocprof_concordance.py")
+    spec = importlib.util.spec_from_file_location("amd_rocprof_concordance", harness_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    for json_name, arch_norm, expected_n in [
+        ("mi300x_concordance.json", "cdna3", 20),
+        ("mi350x_concordance.json", "cdna4", 24),
+    ]:
+        cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
+        assert os.path.isfile(cap_path), f"Missing silicon capture {cap_path}"
+        raw = json.loads(open(cap_path).read())
+        preds = mod.query_lean_predictions(arch_norm)
+        rows = raw["results"]
+        assert len(rows) == expected_n
+        for row in rows:
+            nm = row["kernel"]
+            pr = preds[nm]
+            hw = row["hw_counters"]
+            if pr["kind"] == "lds":
+                assert pr["pred_excess_wf"] == int(round(hw["SQ_LDS_BANK_CONFLICT"])), (
+                    f"{arch_norm} {nm}: Lean pred_excess_wf={pr['pred_excess_wf']} "
+                    f"!= silicon SQ_LDS_BANK_CONFLICT={hw['SQ_LDS_BANK_CONFLICT']}"
+                )
+            else:
+                assert pr["pred_tcc_lines_128"] == int(round(hw["TCP_TCC_READ_REQ_sum"])), (
+                    f"{arch_norm} {nm}: Lean pred_tcc_lines_128={pr['pred_tcc_lines_128']} "
+                    f"!= silicon TCP_TCC_READ_REQ_sum={hw['TCP_TCC_READ_REQ_sum']}"
+                )
+
 
 
 

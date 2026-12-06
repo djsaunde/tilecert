@@ -911,12 +911,13 @@ private def isUniform64 (arr : Array UInt32) : Bool := Id.run do
     if arr[i]! != v0 then return false
   return true
 
-private def fastDistinctCacheLines64 (addrs : Array Nat) (elemBytes : Nat) : Nat := Id.run do
+private def fastDistinctCacheLines (lineBytes : Nat) (addrs : Array Nat) (elemBytes : Nat) : Nat := Id.run do
+  let lb := max 1 lineBytes
   let eb := max 1 elemBytes
   let mut seen : List Nat := []
   for a in addrs do
-    let lo := a / 64
-    let hi := (a + eb - 1) / 64
+    let lo := a / lb
+    let hi := (a + eb - 1) / lb
     for cl in [lo : hi + 1] do
       if !seen.contains cl then seen := cl :: seen
   return seen.length
@@ -1101,7 +1102,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
         match kind with
         | .store => dsWriteOps := dsWriteOps + 1
         | .load  => dsReadOps  := dsReadOps + 1
-        if hasSubstr opcode "read_tr" then
+        if hasSubstr opcode "read_tr" || hasSubstr opcode "_tr_" then
           dsTransposeOps := dsTransposeOps + 1
           if arch == .cdna3 then
             errors := errors.push s!"CDNA4-only transpose LDS instruction `{opcode}` at pc={pc} is unsupported on CDNA3 (gfx942)"
@@ -1191,11 +1192,12 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
           let effU32 := va.map (fun a => a + UInt32.ofNat off)
           if !isUniform64 effU32 then
             let effNat := effU32.map (fun a => a.toNat)
-            let distinct := fastDistinctCacheLines64 effNat eb
-            let ideal := max 1 ((64 * eb + 63) / 64)
+            let lb := arch.cacheLineBytes
+            let distinct := fastDistinctCacheLines lb effNat eb
+            let ideal := max 1 ((64 * eb + lb - 1) / lb)
             let coal := distinct ≤ ideal
             if distinct > ideal * 2 then
-              warnings := warnings.push s!"Uncoalesced global access at pc={pc} `{opcode}` ({eb}B/lane): {distinct} 64B cache lines (ideal {ideal})"
+              warnings := warnings.push s!"Uncoalesced global access at pc={pc} `{opcode}` ({eb}B/lane): {distinct} {lb}B cache lines (ideal {ideal})"
             globalSites := globalSites.push {
               pc := pc, opcode := opcode, accessBytes := eb,
               distinctCacheLines64 := distinct, idealCacheLines64 := ideal, coalesced := coal

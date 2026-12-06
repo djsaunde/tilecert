@@ -26,10 +26,10 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 MASK32 = 0xFFFFFFFF
 
-# Hardware parameters mirroring TileCert/Hardware/AmdLdsModel.lean
+# Hardware parameters mirroring TileCert/Hardware/AmdLdsModel.lean (silicon-validated on MI300X & MI350X)
 ARCH_SPECS: Dict[str, Dict[str, int]] = {
-    "cdna3": {"num_banks": 32, "cycle_bytes": 128, "lds_bytes_per_cu": 65536},
-    "cdna4": {"num_banks": 64, "cycle_bytes": 256, "lds_bytes_per_cu": 163840},
+    "cdna3": {"num_banks": 32, "cycle_bytes": 128, "lds_bytes_per_cu": 65536, "cache_line_bytes": 64},
+    "cdna4": {"num_banks": 64, "cycle_bytes": 256, "lds_bytes_per_cu": 163840, "cache_line_bytes": 128},
 }
 
 WIDTH_SPECS: Dict[str, Dict[str, int]] = {
@@ -43,19 +43,35 @@ WIDTH_SPECS: Dict[str, Dict[str, int]] = {
 
 PHASE_TABLE: Dict[Tuple[str, str], Tuple[int, int]] = {
     # (arch, width) -> (num_phases, lanes_per_phase)
+    # Validated via rocprofv3 SQ_LDS_BANK_CONFLICT on MI300X (gfx942) and MI350X (gfx950):
+    # CDNA4 executes every ds_* instruction as 2 half-wavefronts (lanes 0..31, 32..63).
     ("cdna3", "b8"): (2, 32),
     ("cdna3", "b16"): (2, 32),
     ("cdna3", "b32"): (2, 32),
     ("cdna3", "b64"): (4, 16),
     ("cdna3", "b96"): (8, 8),
     ("cdna3", "b128"): (8, 8),
-    ("cdna4", "b8"): (1, 64),
-    ("cdna4", "b16"): (1, 64),
-    ("cdna4", "b32"): (1, 64),
+    ("cdna4", "b8"): (2, 32),
+    ("cdna4", "b16"): (2, 32),
+    ("cdna4", "b32"): (2, 32),
     ("cdna4", "b64"): (2, 32),
-    ("cdna4", "b96"): (4, 16),
-    ("cdna4", "b128"): (4, 16),
+    ("cdna4", "b96"): (2, 32),
+    ("cdna4", "b128"): (2, 32),
 }
+
+
+def amd_effective_banks(arch: str, width: str) -> int:
+    """Effective LDS bank count for `(arch, width)` (silicon-validated on MI300X & MI350X)."""
+    a = normalize_amd_arch(arch)
+    if a == "cdna3":
+        return 32
+    return 32 if width in ("b8", "b16", "b32") else 64
+
+
+def amd_baseline_cycles(arch: str, width: str) -> int:
+    """Conflict-free baseline cycles per phase (2 on CDNA4 b96/b128 half-wavefront, 1 otherwise)."""
+    a = normalize_amd_arch(arch)
+    return 2 if (a == "cdna4" and width in ("b96", "b128")) else 1
 
 
 def normalize_amd_arch(arch: Optional[str]) -> str:
@@ -85,13 +101,7 @@ def check_amd_lds_bank_conflicts(
 ) -> Tuple[int, int, Optional[Tuple[int, int, int, int]]]:
     """
     Exact bit-for-bit mirror of `TileCert/Hardware/AmdLdsModel.lean` (`fastMaskedAmdLdsStats`),
-    validated on real AMD MI300X (`gfx942`) silicon via `rocprofv3 --pmc SQ_LDS_BANK_CONFLICT`.
-
-    On AMD CDNA3/CDNA4 silicon, hardware LDS bank-conflict stalls count distinct 32-bit dwords
-    hitting each bank for BOTH loads (`ds_read_*`) and stores (`ds_write_*`): same-dword writes
-    coalesce in 1 cycle (`SQ_LDS_BANK_CONFLICT = 0`). Intra-wavefront write-write collisions
-    (same 32-bit dword written by multiple active lanes) are checked separately via
-    `check_amd_lds_store_collisions`.
+    validated on real AMD MI300X (`gfx942`) and MI350X (`gfx950`) silicon via `rocprofv3`.
 
     Returns `(max_way, excess_wavefronts, first_witness)` where `first_witness` is
     `(phase, lane1, lane2, bank)` or `None` if conflict-free.
@@ -99,7 +109,8 @@ def check_amd_lds_bank_conflicts(
     _ = is_store  # Retained in API signature for parity with `MaskedAmdLdsConflictFree`
     a = normalize_amd_arch(arch)
     assert len(addrs) == 64, f"Expected 64-lane wavefront addresses, got {len(addrs)}"
-    nbanks = ARCH_SPECS[a]["num_banks"]
+    nbanks = amd_effective_banks(a, width)
+    bc = amd_baseline_cycles(a, width)
     words = WIDTH_SPECS[width]["words"]
     num_phases, lpp = PHASE_TABLE[(a, width)]
 
@@ -110,7 +121,7 @@ def check_amd_lds_bank_conflicts(
     for p in range(num_phases):
         # Distinct 4B dwords hitting each bank (same-dword broadcast/write-coalescing is 1-way)
         bank_words: Dict[int, Dict[int, int]] = {}  # bank -> {word_addr: first_lane}
-        phase_max = 1
+        raw_max = 1
         for k in range(lpp):
             lane = p * lpp + k
             if not ((exec_mask >> lane) & 1):
@@ -121,15 +132,16 @@ def check_amd_lds_bank_conflicts(
                 bk = wa % nbanks
                 d = bank_words.setdefault(bk, {})
                 if wa not in d:
-                    if d and first_witness is None:
+                    d[wa] = lane
+                    if len(d) > bc and first_witness is None:
                         other_lane = next(iter(d.values()))
                         first_witness = (p, other_lane, lane, bk)
-                    d[wa] = lane
-                    if len(d) > phase_max:
-                        phase_max = len(d)
-        if phase_max > max_way:
-            max_way = phase_max
-        excess += phase_max - 1
+                    if len(d) > raw_max:
+                        raw_max = len(d)
+        eff_phase_max = 1 + max(0, raw_max - bc)
+        if eff_phase_max > max_way:
+            max_way = eff_phase_max
+        excess += eff_phase_max - 1
 
     return max_way, excess, first_witness
 
@@ -155,15 +167,28 @@ def check_amd_lds_dual_bank_conflicts(
     """
     Exact bit-for-bit mirror of `TileCert/Hardware/AmdLdsModel.lean:fastMaskedAmdDualLdsStats`
     for dual-offset AMDGPU `ds_read2_*` / `ds_write2_*` (and `st64` variants).
-    Both `addrs0[lane]` and `addrs1[lane]` issue in the SAME sub-wavefront phase (`DUAL_WIDTH_MAP[width]`:
-    4x16 on CDNA3 / 2x32 on CDNA4 for `b32`, 8x8 on CDNA3 / 4x16 on CDNA4 for `b64`).
+    - On CDNA4 (`gfx950`), `ds_read2_b32`/`ds_write2_b32` (and `b8`/`b16`) execute `offset0`
+      and `offset1` as two sequential 32-bank half-wavefront passes (validated on MI350X silicon).
+    - On CDNA3 (`gfx942`) and on `b64`/`b96`/`b128` dual ops, both offsets issue in the same
+      sub-wavefront phase (`DUAL_WIDTH_MAP[width]`).
     """
     _ = is_store
     a = normalize_amd_arch(arch)
     assert len(addrs0) == 64 and len(addrs1) == 64
-    nbanks = ARCH_SPECS[a]["num_banks"]
+    if a == "cdna4" and width in ("b8", "b16", "b32"):
+        mw0, ex0, wit0 = check_amd_lds_bank_conflicts(
+            a, width, addrs0, is_store=is_store, exec_mask=exec_mask
+        )
+        mw1, ex1, wit1 = check_amd_lds_bank_conflicts(
+            a, width, addrs1, is_store=is_store, exec_mask=exec_mask
+        )
+        return max(mw0, mw1), ex0 + ex1, wit0 if wit0 is not None else wit1
+
+    dual_w = DUAL_WIDTH_MAP[width]
+    nbanks = amd_effective_banks(a, dual_w)
+    bc = amd_baseline_cycles(a, dual_w)
     words = WIDTH_SPECS[width]["words"]
-    num_phases, lpp = PHASE_TABLE[(a, DUAL_WIDTH_MAP[width])]
+    num_phases, lpp = PHASE_TABLE[(a, dual_w)]
 
     max_way = 1
     excess = 0
@@ -171,7 +196,7 @@ def check_amd_lds_dual_bank_conflicts(
 
     for p in range(num_phases):
         bank_words: Dict[int, Dict[int, int]] = {}
-        phase_max = 1
+        raw_max = 1
         for k in range(lpp):
             lane = p * lpp + k
             if not ((exec_mask >> lane) & 1):
@@ -182,15 +207,16 @@ def check_amd_lds_dual_bank_conflicts(
                     bk = wa % nbanks
                     d = bank_words.setdefault(bk, {})
                     if wa not in d:
-                        if d and first_witness is None:
+                        d[wa] = lane
+                        if len(d) > bc and first_witness is None:
                             other_lane = next(iter(d.values()))
                             first_witness = (p, other_lane, lane, bk)
-                        d[wa] = lane
-                        if len(d) > phase_max:
-                            phase_max = len(d)
-        if phase_max > max_way:
-            max_way = phase_max
-        excess += phase_max - 1
+                        if len(d) > raw_max:
+                            raw_max = len(d)
+        eff_phase_max = 1 + max(0, raw_max - bc)
+        if eff_phase_max > max_way:
+            max_way = eff_phase_max
+        excess += eff_phase_max - 1
 
     return max_way, excess, first_witness
 
@@ -227,17 +253,23 @@ def check_amd_lds_store_collisions(
     return (max_writers == 1), max_writers, colliding_words, first_witness
 
 
-def amd_distinct_cache_lines_64(addrs: Sequence[int], elem_bytes: int) -> int:
-    """Exact mirror of `AmdLdsModel.lean:amdDistinctCacheLines64`."""
+def amd_distinct_cache_lines(addrs: Sequence[int], elem_bytes: int, line_bytes: int = 64) -> int:
+    """Exact mirror of `AmdLdsModel.lean:amdDistinctCacheLines` (64B on CDNA3, 128B on CDNA4)."""
     assert len(addrs) == 64
     eb = max(1, elem_bytes)
+    lb = max(1, line_bytes)
     lines = set()
     for a in addrs:
-        lo = a // 64
-        hi = (a + eb - 1) // 64
+        lo = a // lb
+        hi = (a + eb - 1) // lb
         for cl in range(lo, hi + 1):
             lines.add(cl)
     return len(lines)
+
+
+def amd_distinct_cache_lines_64(addrs: Sequence[int], elem_bytes: int) -> int:
+    """Exact mirror of `AmdLdsModel.lean:amdDistinctCacheLines64`."""
+    return amd_distinct_cache_lines(addrs, elem_bytes, line_bytes=64)
 
 
 @dataclasses.dataclass
@@ -1056,13 +1088,14 @@ def audit_amdgpu_kernel(
                 eff_addrs = [(a + off) & MASK32 for a in addr_vals]
                 # Skip uniform broadcast loads (`all same address`)
                 if not _is_uniform(eff_addrs):
-                    distinct = amd_distinct_cache_lines_64(eff_addrs, eb)
-                    ideal = max(1, (64 * eb + 63) // 64)
+                    lb = ARCH_SPECS[eff_arch]["cache_line_bytes"]
+                    distinct = amd_distinct_cache_lines(eff_addrs, eb, line_bytes=lb)
+                    ideal = max(1, (64 * eb + lb - 1) // lb)
                     coalesced = distinct <= ideal
                     if distinct > ideal * 2:
                         warnings.append(
                             f"Uncoalesced global access at pc={pc} `{opcode}` ({eb}B/lane): "
-                            f"{distinct} 64B cache lines (ideal {ideal})"
+                            f"{distinct} {lb}B cache lines (ideal {ideal})"
                         )
                     global_reports.append(
                         AmdGlobalSiteReport(

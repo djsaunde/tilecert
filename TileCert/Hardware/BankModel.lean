@@ -1168,6 +1168,198 @@ theorem phaseLoadMaxWay_ge_one (nBanks : Nat) (entries : List (Fin nBanks × Nat
     (fun bk wa => by rw [Vector.getElem_replicate]; simp)
     (by simp)).1
 
+private theorem phaseLoadFold_le2_inv {nBanks : Nat} :
+    ∀ (rest seen : List (Fin nBanks × Nat)) (buckets : Vector (List Nat) nBanks) (pm : Nat),
+      pm ≥ 1 →
+      (∀ bk : Fin nBanks, buckets[bk.val].Nodup) →
+      (∀ bk : Fin nBanks, ∀ wa : Nat, wa ∈ buckets[bk.val] ↔ (bk, wa) ∈ seen) →
+      (pm ≤ 2 ↔ ∀ e1 ∈ seen, ∀ e2 ∈ seen, ∀ e3 ∈ seen,
+        e1.1 = e2.1 → e2.1 = e3.1 → e1.2 = e2.2 ∨ e1.2 = e3.2 ∨ e2.2 = e3.2) →
+      ((rest.foldl phaseLoadStep (buckets, pm)).2 ≤ 2 ↔ ∀ e1 ∈ rest ++ seen, ∀ e2 ∈ rest ++ seen, ∀ e3 ∈ rest ++ seen,
+        e1.1 = e2.1 → e2.1 = e3.1 → e1.2 = e2.2 ∨ e1.2 = e3.2 ∨ e2.2 = e3.2) := by
+  intro rest
+  induction rest with
+  | nil =>
+      intro seen buckets pm _ _ _ hiff
+      simpa using hiff
+  | cons e tl ih =>
+      intro seen buckets pm hge hnd hmem hiff
+      dsimp only [List.foldl, phaseLoadStep]
+      by_cases hc : (buckets[e.1.val]).contains e.2 = true
+      · simp only [hc, ite_true]
+        have heIn : e ∈ seen := by
+          have : e.2 ∈ buckets[e.1.val] := List.contains_iff_mem.mp hc
+          have h := (hmem e.1 e.2).mp this
+          simpa using h
+        have hrec := ih seen buckets pm hge hnd hmem hiff
+        rw [hrec]
+        have hsub : ∀ x, x ∈ (e :: tl) ++ seen ↔ x ∈ tl ++ seen := by
+          intro x
+          constructor
+          · intro hx
+            rcases List.mem_cons.mp hx with rfl | hx'
+            · exact List.mem_append_right _ heIn
+            · exact hx'
+          · exact List.mem_cons_of_mem _
+        constructor
+        · intro hall e1 h1 e2 h2 e3 h3
+          exact hall e1 ((hsub e1).mp h1) e2 ((hsub e2).mp h2) e3 ((hsub e3).mp h3)
+        · intro hall e1 h1 e2 h2 e3 h3
+          exact hall e1 ((hsub e1).mpr h1) e2 ((hsub e2).mpr h2) e3 ((hsub e3).mpr h3)
+      · simp only [hc, Bool.false_eq_true, ite_false]
+        let cur := buckets[e.1.val]
+        have heNotCur : e.2 ∉ cur := by
+          intro h; exact hc (List.contains_iff_mem.mpr h)
+        have heNotIn : e ∉ seen := by
+          intro h
+          have hm : e.2 ∈ buckets[e.1.val] := (hmem e.1 e.2).mpr h
+          exact heNotCur hm
+        let cur' := e.2 :: cur
+        let buckets' := buckets.set e.1.val cur' e.1.isLt
+        let pm' := max pm cur'.length
+        have hge' : pm' ≥ 1 := Nat.le_trans hge (Nat.le_max_left _ _)
+        have hnd' : ∀ bk : Fin nBanks, buckets'[bk.val].Nodup := by
+          intro bk
+          by_cases hbk : bk = e.1
+          · rw [hbk]
+            change (buckets.set e.1.val (e.2 :: cur) e.1.isLt)[e.1.val].Nodup
+            rw [Vector.getElem_set_self, List.nodup_cons]
+            exact ⟨heNotCur, hnd e.1⟩
+          · have hne : e.1.val ≠ bk.val := fun hv => hbk (Fin.ext hv.symm)
+            change (buckets.set e.1.val (e.2 :: cur) e.1.isLt)[bk.val].Nodup
+            rw [Vector.getElem_set_ne e.1.isLt bk.isLt hne]
+            exact hnd bk
+        have hmem' : ∀ bk : Fin nBanks, ∀ wa : Nat, wa ∈ buckets'[bk.val] ↔ (bk, wa) ∈ e :: seen := by
+          intro bk wa
+          by_cases hbk : bk = e.1
+          · rw [hbk]
+            change wa ∈ (buckets.set e.1.val (e.2 :: cur) e.1.isLt)[e.1.val] ↔ (e.1, wa) ∈ e :: seen
+            rw [Vector.getElem_set_self]
+            constructor
+            · intro hwa
+              rcases List.mem_cons.mp hwa with rfl | hcur
+              · exact List.mem_cons_self
+              · exact List.mem_cons_of_mem _ ((hmem e.1 wa).mp hcur)
+            · intro hwa
+              rcases List.mem_cons.mp hwa with heq | hs
+              · have hweq : wa = e.2 := congrArg Prod.snd heq
+                rw [hweq]; exact List.mem_cons_self
+              · exact List.mem_cons_of_mem _ ((hmem e.1 wa).mpr hs)
+          · have hne : e.1.val ≠ bk.val := fun hv => hbk (Fin.ext hv.symm)
+            change wa ∈ (buckets.set e.1.val (e.2 :: cur) e.1.isLt)[bk.val] ↔ (bk, wa) ∈ e :: seen
+            rw [Vector.getElem_set_ne e.1.isLt bk.isLt hne, hmem bk wa]
+            constructor
+            · exact List.mem_cons_of_mem _
+            · intro hwa
+              rcases List.mem_cons.mp hwa with heq | hs
+              · exfalso; exact hbk (congrArg Prod.fst heq)
+              · exact hs
+        have hiff' : pm' ≤ 2 ↔ ∀ e1 ∈ e :: seen, ∀ e2 ∈ e :: seen, ∀ e3 ∈ e :: seen,
+            e1.1 = e2.1 → e2.1 = e3.1 → e1.2 = e2.2 ∨ e1.2 = e3.2 ∨ e2.2 = e3.2 := by
+          constructor
+          · intro hpm2
+            have hpm : pm ≤ 2 := by omega
+            have hlen : (e.2 :: cur).length ≤ 2 := by
+              change cur'.length ≤ 2
+              omega
+            have hcurOne : ∀ x ∈ seen, ∀ y ∈ seen, x.1 = e.1 → y.1 = e.1 → x.2 = y.2 := by
+              intro x hx y hy hxe hye
+              have hxm : x.2 ∈ cur := by
+                have := (hmem x.1 x.2).mpr hx; rw [hxe] at this; exact this
+              have hym : y.2 ∈ cur := by
+                have := (hmem y.1 y.2).mpr hy; rw [hye] at this; exact this
+              cases hcur : cur with
+              | nil => rw [hcur] at hxm; simp at hxm
+              | cons w0 ws =>
+                  cases ws with
+                  | nil =>
+                      rw [hcur] at hxm hym
+                      simp only [List.mem_singleton] at hxm hym
+                      rw [hxm, hym]
+                  | cons _ _ => simp [hcur] at hlen
+            have hallOld := hiff.mp hpm
+            intro e1 he1 e2 he2 e3 he3 hb12 hb23
+            rcases List.mem_cons.mp he1 with rfl | h1 <;>
+            rcases List.mem_cons.mp he2 with rfl | h2 <;>
+            rcases List.mem_cons.mp he3 with rfl | h3
+            · exact Or.inl rfl
+            · exact Or.inl rfl
+            · exact Or.inr (Or.inl rfl)
+            · exact Or.inr (Or.inr (hcurOne e2 h2 e3 h3 hb12.symm (hb12.trans hb23).symm))
+            · exact Or.inr (Or.inr rfl)
+            · exact Or.inr (Or.inl (hcurOne e1 h1 e3 h3 hb12 hb23.symm))
+            · exact Or.inl (hcurOne e1 h1 e2 h2 (hb12.trans hb23) hb23)
+            · exact hallOld e1 h1 e2 h2 e3 h3 hb12 hb23
+          · intro hall
+            have hallOld : ∀ e1 ∈ seen, ∀ e2 ∈ seen, ∀ e3 ∈ seen,
+                e1.1 = e2.1 → e2.1 = e3.1 → e1.2 = e2.2 ∨ e1.2 = e3.2 ∨ e2.2 = e3.2 :=
+              fun e1 h1 e2 h2 e3 h3 =>
+                hall e1 (List.mem_cons_of_mem _ h1) e2 (List.mem_cons_of_mem _ h2) e3 (List.mem_cons_of_mem _ h3)
+            have hpm : pm ≤ 2 := hiff.mpr hallOld
+            have hcurLe1 : cur.length ≤ 1 := by
+              cases hcur : cur with
+              | nil => simp
+              | cons w0 ws =>
+                  cases ws with
+                  | nil => simp
+                  | cons w1 ws' =>
+                      exfalso
+                      have hndCur : (w0 :: w1 :: ws').Nodup := by
+                        have := hnd e.1; change cur.Nodup at this; rwa [hcur] at this
+                      have hw01 : w0 ≠ w1 := by
+                        rw [List.nodup_cons] at hndCur
+                        intro heq; subst heq; exact hndCur.1 List.mem_cons_self
+                      have hw0m : w0 ∈ buckets[e.1.val] := by
+                        change w0 ∈ cur; rw [hcur]; exact List.mem_cons_self
+                      have hw1m : w1 ∈ buckets[e.1.val] := by
+                        change w1 ∈ cur; rw [hcur]; exact List.mem_cons_of_mem _ List.mem_cons_self
+                      have hw0s : (e.1, w0) ∈ seen := (hmem e.1 w0).mp hw0m
+                      have hw1s : (e.1, w1) ∈ seen := (hmem e.1 w1).mp hw1m
+                      have hew0 : e.2 ≠ w0 := fun heq => heNotCur (by rw [heq, hcur]; exact List.mem_cons_self)
+                      have hew1 : e.2 ≠ w1 := fun heq => heNotCur (by rw [heq, hcur]; exact List.mem_cons_of_mem _ List.mem_cons_self)
+                      rcases hall e List.mem_cons_self (e.1, w0) (List.mem_cons_of_mem _ hw0s)
+                        (e.1, w1) (List.mem_cons_of_mem _ hw1s) rfl rfl with h | h | h
+                      · exact hew0 h
+                      · exact hew1 h
+                      · exact hw01 h
+            show max pm (e.2 :: cur).length ≤ 2
+            simp only [List.length_cons]
+            omega
+        have hrec := ih (e :: seen) buckets' pm' hge' hnd' hmem' hiff'
+        rw [hrec]
+        have lift : ∀ x, x ∈ (e :: tl) ++ seen ↔ x ∈ tl ++ e :: seen := by
+          intro x
+          constructor
+          · intro hx
+            rcases List.mem_cons.mp hx with rfl | hx'
+            · exact List.mem_append_right _ List.mem_cons_self
+            · rcases List.mem_append.mp hx' with htl | hs
+              · exact List.mem_append_left _ htl
+              · exact List.mem_append_right _ (List.mem_cons_of_mem _ hs)
+          · intro hx
+            rcases List.mem_append.mp hx with htl | hcs
+            · exact List.mem_cons_of_mem _ (List.mem_append_left _ htl)
+            · rcases List.mem_cons.mp hcs with rfl | hs
+              · exact List.mem_cons_self
+              · exact List.mem_cons_of_mem _ (List.mem_append_right _ hs)
+        constructor
+        · intro hall e1 h1 e2 h2 e3 h3
+          exact hall e1 ((lift e1).mp h1) e2 ((lift e2).mp h2) e3 ((lift e3).mp h3)
+        · intro hall e1 h1 e2 h2 e3 h3
+          exact hall e1 ((lift e1).mpr h1) e2 ((lift e2).mpr h2) e3 ((lift e3).mpr h3)
+
+/-- Exact soundness & completeness of `phaseLoadMaxWay ≤ 2` (used by AMD CDNA4 `gfx950`
+    `ds_read_b96`/`ds_read_b128` 2-cycle half-wavefront 64-bank arbitration). -/
+theorem phaseLoadMaxWay_le_two_iff (nBanks : Nat) (entries : List (Fin nBanks × Nat)) :
+    phaseLoadMaxWay nBanks entries ≤ 2 ↔
+      ∀ e1 ∈ entries, ∀ e2 ∈ entries, ∀ e3 ∈ entries,
+        e1.1 = e2.1 → e2.1 = e3.1 → e1.2 = e2.2 ∨ e1.2 = e3.2 ∨ e2.2 = e3.2 := by
+  have h := phaseLoadFold_le2_inv entries [] (Vector.replicate nBanks []) 1 (Nat.le_refl 1)
+    (fun bk => by rw [Vector.getElem_replicate]; exact List.nodup_nil)
+    (fun bk wa => by rw [Vector.getElem_replicate]; simp)
+    (by simp)
+  simpa [phaseLoadMaxWay] using h
+
 private theorem phaseStoreFold_inv {nBanks : Nat} :
     ∀ (rest seen : List (Fin nBanks)) (counts : Vector Nat nBanks) (pm : Nat),
       pm ≥ 1 →

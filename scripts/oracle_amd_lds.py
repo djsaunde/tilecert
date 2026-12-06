@@ -19,36 +19,36 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"
 
-# (num_banks, {width: (num_phases, lanes_per_phase, words_per_lane, bytes)})
+# (default_banks, {width: (num_phases, lanes_per_phase, words_per_lane, bytes, eff_banks, base_cycles)})
 ARCH_SPECS = {
     "cdna3": (
         32,
         {
-            "b8":   (2, 32, 1, 1),
-            "b16":  (2, 32, 1, 2),
-            "b32":  (2, 32, 1, 4),
-            "b64":  (4, 16, 2, 8),
-            "b96":  (8,  8, 3, 12),
-            "b128": (8,  8, 4, 16),
+            "b8":   (2, 32, 1,  1, 32, 1),
+            "b16":  (2, 32, 1,  2, 32, 1),
+            "b32":  (2, 32, 1,  4, 32, 1),
+            "b64":  (4, 16, 2,  8, 32, 1),
+            "b96":  (8,  8, 3, 12, 32, 1),
+            "b128": (8,  8, 4, 16, 32, 1),
         },
     ),
     "cdna4": (
         64,
         {
-            "b8":   (1, 64, 1, 1),
-            "b16":  (1, 64, 1, 2),
-            "b32":  (1, 64, 1, 4),
-            "b64":  (2, 32, 2, 8),
-            "b96":  (4, 16, 3, 12),
-            "b128": (4, 16, 4, 16),
+            "b8":   (2, 32, 1,  1, 32, 1),
+            "b16":  (2, 32, 1,  2, 32, 1),
+            "b32":  (2, 32, 1,  4, 32, 1),
+            "b64":  (2, 32, 2,  8, 64, 1),
+            "b96":  (2, 32, 3, 12, 64, 2),
+            "b128": (2, 32, 4, 16, 64, 2),
         },
     ),
 }
 
 
 def ref_amd_lds(arch: str, width: str, addrs: list[int]) -> tuple[int, int, int]:
-    num_banks, wmap = ARCH_SPECS[arch]
-    num_phases, lanes_per_phase, words_per_lane, _ = wmap[width]
+    _, wmap = ARCH_SPECS[arch]
+    num_phases, lanes_per_phase, words_per_lane, _, eff_banks, base_cycles = wmap[width]
     max_way = 1
     excess = 0
     for p in range(num_phases):
@@ -58,8 +58,9 @@ def ref_amd_lds(arch: str, width: str, addrs: list[int]) -> tuple[int, int, int]
             base_w = addrs[lane] // 4
             for j in range(words_per_lane):
                 w = base_w + j
-                bank_words[w % num_banks].add(w)
-        pmw = max((len(ws) for ws in bank_words.values()), default=1)
+                bank_words[w % eff_banks].add(w)
+        raw = max((len(ws) for ws in bank_words.values()), default=1)
+        pmw = 1 + max(0, raw - base_cycles)
         max_way = max(max_way, pmw)
         excess += pmw - 1
     bcf = 1 if max_way == 1 else 0
@@ -68,8 +69,8 @@ def ref_amd_lds(arch: str, width: str, addrs: list[int]) -> tuple[int, int, int]
 
 def ref_amd_lds_masked(arch: str, width: str, kind: str, mask: int, addrs: list[int]) -> tuple[int, int, int]:
     _ = kind  # CDNA3/CDNA4 silicon counts distinct 32-bit dwords per bank for both loads and stores
-    num_banks, wmap = ARCH_SPECS[arch]
-    num_phases, lanes_per_phase, words_per_lane, _ = wmap[width]
+    _, wmap = ARCH_SPECS[arch]
+    num_phases, lanes_per_phase, words_per_lane, _, eff_banks, base_cycles = wmap[width]
     max_way = 1
     excess = 0
     for p in range(num_phases):
@@ -81,8 +82,9 @@ def ref_amd_lds_masked(arch: str, width: str, kind: str, mask: int, addrs: list[
             base_w = addrs[lane] // 4
             for j in range(words_per_lane):
                 w = base_w + j
-                bank_words[w % num_banks].add(w)
-        pmw = max((len(ws) for ws in bank_words.values()), default=1)
+                bank_words[w % eff_banks].add(w)
+        raw = max((len(ws) for ws in bank_words.values()), default=1)
+        pmw = 1 + max(0, raw - base_cycles)
         max_way = max(max_way, pmw)
         excess += pmw - 1
     bcf = 1 if max_way == 1 else 0
@@ -91,7 +93,7 @@ def ref_amd_lds_masked(arch: str, width: str, kind: str, mask: int, addrs: list[
 
 def ref_amd_write_collision(width: str, mask: int, addrs: list[int]) -> tuple[int, int, int]:
     _, wmap = ARCH_SPECS["cdna3"]
-    _, _, words_per_lane, _ = wmap[width]
+    _, _, words_per_lane, _, _, _ = wmap[width]
     counts: dict[int, int] = defaultdict(int)
     for lane in range(64):
         if not ((mask >> lane) & 1):
@@ -109,10 +111,14 @@ def ref_amd_lds_dual_masked(
     arch: str, width: str, kind: str, mask: int, addrs0: list[int], addrs1: list[int]
 ) -> tuple[int, int, int]:
     _ = kind
-    num_banks, wmap = ARCH_SPECS[arch]
+    if arch == "cdna4" and width in ("b8", "b16", "b32"):
+        bcf0, mw0, ex0 = ref_amd_lds_masked(arch, width, kind, mask, addrs0)
+        bcf1, mw1, ex1 = ref_amd_lds_masked(arch, width, kind, mask, addrs1)
+        return (1 if (bcf0 and bcf1) else 0), max(mw0, mw1), ex0 + ex1
+    _, wmap = ARCH_SPECS[arch]
     dual_w = "b64" if width in ("b8", "b16", "b32") else "b128"
-    num_phases, lanes_per_phase, _, _ = wmap[dual_w]
-    _, _, words_per_lane, _ = wmap[width]
+    num_phases, lanes_per_phase, _, _, eff_banks, base_cycles = wmap[dual_w]
+    _, _, words_per_lane, _, _, _ = wmap[width]
     max_way = 1
     excess = 0
     for p in range(num_phases):
@@ -125,19 +131,21 @@ def ref_amd_lds_dual_masked(
                 base_w = base_a // 4
                 for j in range(words_per_lane):
                     w = base_w + j
-                    bank_words[w % num_banks].add(w)
-        pmw = max((len(ws) for ws in bank_words.values()), default=1)
+                    bank_words[w % eff_banks].add(w)
+        raw = max((len(ws) for ws in bank_words.values()), default=1)
+        pmw = 1 + max(0, raw - base_cycles)
         max_way = max(max_way, pmw)
         excess += pmw - 1
     bcf = 1 if max_way == 1 else 0
     return bcf, max_way, excess
 
 
-def ref_amd_coalesce64(bpl: int, addrs: list[int]) -> int:
+def ref_amd_coalesce(arch: str, bpl: int, addrs: list[int]) -> int:
+    lb = 64 if arch == "cdna3" else 128
     lines: set[int] = set()
     for a in addrs:
         for b in range(bpl):
-            lines.add((a + b) // 64)
+            lines.add((a + b) // lb)
     return len(lines)
 
 
@@ -149,7 +157,7 @@ def main() -> int:
     rng = random.Random(20261205)
     lds_cases: list[tuple[str, str, list[int]]] = []
     for arch in ("cdna3", "cdna4"):
-        for w, (_, _, _, nbytes) in ARCH_SPECS[arch][1].items():
+        for w, (_, _, _, nbytes, _, _) in ARCH_SPECS[arch][1].items():
             # Structured patterns: contiguous, broadcast, strided, XOR-swizzled, shifted
             lds_cases.append((arch, w, [l * nbytes for l in range(64)]))
             lds_cases.append((arch, w, [0 for _ in range(64)]))
@@ -174,16 +182,17 @@ def main() -> int:
                     addrs = [rng.randrange(0, 2048) for _ in range(64)]
                 lds_cases.append((arch, w, addrs))
 
-    coal_cases: list[tuple[int, list[int]]] = []
-    for bpl in (1, 2, 4, 8, 16):
-        coal_cases.append((bpl, [l * bpl for l in range(64)]))
-        coal_cases.append((bpl, [l * bpl + 4 for l in range(64)]))
-        coal_cases.append((bpl, [l * bpl * 2 for l in range(64)]))
-        coal_cases.append((bpl, [0 for _ in range(64)]))
-        for _ in range(100):
-            stride = rng.choice([1, 2, 4, 8, 16, 32, 64, 128])
-            base = rng.randrange(0, 256)
-            coal_cases.append((bpl, [base + l * stride for l in range(64)]))
+    coal_cases: list[tuple[str, int, list[int]]] = []
+    for arch in ("cdna3", "cdna4"):
+        for bpl in (1, 2, 4, 8, 16):
+            coal_cases.append((arch, bpl, [l * bpl for l in range(64)]))
+            coal_cases.append((arch, bpl, [l * bpl + 4 for l in range(64)]))
+            coal_cases.append((arch, bpl, [l * bpl * 2 for l in range(64)]))
+            coal_cases.append((arch, bpl, [0 for _ in range(64)]))
+            for _ in range(60):
+                stride = rng.choice([1, 2, 4, 8, 16, 32, 64, 128])
+                base = rng.randrange(0, 256)
+                coal_cases.append((arch, bpl, [base + l * stride for l in range(64)]))
 
     masked_cases: list[tuple[str, str, str, int, list[int]]] = []
     full64 = (1 << 64) - 1
@@ -232,8 +241,8 @@ def main() -> int:
     lines_in = []
     for arch, w, addrs in lds_cases:
         lines_in.append(f"amd_lds\t{arch}\t{w}\t" + ",".join(map(str, addrs)))
-    for bpl, addrs in coal_cases:
-        lines_in.append(f"amd_coalesce\t{bpl}\t" + ",".join(map(str, addrs)))
+    for arch, bpl, addrs in coal_cases:
+        lines_in.append(f"amd_coalesce_arch\t{arch}\t{bpl}\t" + ",".join(map(str, addrs)))
     for arch, w, kind, m, addrs in masked_cases:
         lines_in.append(f"amd_lds_masked\t{arch}\t{w}\t{kind}\t{m}\t" + ",".join(map(str, addrs)))
     for w, m, addrs in wc_cases:
@@ -264,13 +273,13 @@ def main() -> int:
                 print(f"LDS MISMATCH #{i} ({arch}, {w}): Lean={got} vs Ref={exp}", file=sys.stderr)
 
     off = len(lds_cases)
-    for j, (bpl, addrs) in enumerate(coal_cases):
+    for j, (arch, bpl, addrs) in enumerate(coal_cases):
         got = int(out_lines[off + j])
-        exp = ref_amd_coalesce64(bpl, addrs)
+        exp = ref_amd_coalesce(arch, bpl, addrs)
         if got != exp:
             mism += 1
             if mism <= 5:
-                print(f"COALESCE MISMATCH #{j} (bpl={bpl}): Lean={got} vs Ref={exp}", file=sys.stderr)
+                print(f"COALESCE MISMATCH #{j} ({arch}, bpl={bpl}): Lean={got} vs Ref={exp}", file=sys.stderr)
 
     off2 = off + len(coal_cases)
     for k, (arch, w, kind, m, addrs) in enumerate(masked_cases):

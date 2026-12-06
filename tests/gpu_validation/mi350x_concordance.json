@@ -1,0 +1,549 @@
+{
+  "arch": "gfx950",
+  "arch_norm": "cdna4",
+  "lds_kernels": 21,
+  "lds_concordant": 18,
+  "mismatches": 3,
+  "results": [
+    {
+      "kernel": "lds_b32_linear_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_broadcast_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_stride2_2way",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 1
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 2.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_stride32_cdna3_vs_cdna4",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 62.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b32_stride64_conflict",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 64,
+        "pred_excess_wf": 63
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 62.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b64_linear_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b64",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b64_stride16_conflict",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b64",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 16,
+        "pred_excess_wf": 30
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 30.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_linear_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_noswizzle_col_conflict",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 8,
+        "pred_excess_wf": 28
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 28.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_swizzle343_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 4
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 4.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_swizzle444_cdna4_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b128_triton_rotating_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b128",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 4
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": false
+    },
+    {
+      "kernel": "lds_st_b32_linear_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_stride32_conflict",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 64,
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 62.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_same_addr_coalesced",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_exec_lane0_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 1,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_st_b32_exec_lt16_cdna4_only",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": true,
+        "active_lanes": 16,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 1.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": false
+    },
+    {
+      "kernel": "lds_read2_b32_clean_phase_split",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 4.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": false,
+      "concordant": false
+    },
+    {
+      "kernel": "lds_read2_b32_cross_offset_conflict",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b32",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_b96_linear_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b96",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "lds_tr16_b64_cdna4_clean",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "lds",
+        "width": "b64",
+        "is_store": false,
+        "active_lanes": 64,
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 1.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 0.0,
+        "TCP_TOTAL_READ_sum": 0.0
+      },
+      "lean_asm_audit": null,
+      "hw_bcf": true,
+      "concordant": true
+    },
+    {
+      "kernel": "gmem_b32_coalesced",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "gmem",
+        "elem_bytes": 4,
+        "pred_cache_lines_64": 4,
+        "ideal_cache_lines_64": 4,
+        "lean_coalesced": true
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 0.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 2.0,
+        "TCP_TOTAL_READ_sum": 16.0
+      },
+      "lean_asm_audit": null
+    },
+    {
+      "kernel": "gmem_b128_coalesced",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "gmem",
+        "elem_bytes": 16,
+        "pred_cache_lines_64": 16,
+        "ideal_cache_lines_64": 16,
+        "lean_coalesced": true
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 0.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 8.0,
+        "TCP_TOTAL_READ_sum": 64.0
+      },
+      "lean_asm_audit": null
+    },
+    {
+      "kernel": "gmem_b32_stride16_uncoalesced",
+      "arch": "gfx950",
+      "arch_norm": "cdna4",
+      "prediction": {
+        "kind": "gmem",
+        "elem_bytes": 4,
+        "pred_cache_lines_64": 64,
+        "ideal_cache_lines_64": 4,
+        "lean_coalesced": false
+      },
+      "hw_counters": {
+        "SQ_INSTS_LDS": 0.0,
+        "SQ_LDS_BANK_CONFLICT": 0.0,
+        "TCP_TCC_READ_REQ_sum": 32.0,
+        "TCP_TOTAL_READ_sum": 64.0
+      },
+      "lean_asm_audit": null
+    }
+  ]
+}

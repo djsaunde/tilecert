@@ -282,7 +282,7 @@ extern "C" __global__ void lds_tr16_b64_cdna4_clean(uint32_t* out) {
     uint32_t addr = l * 8u;
     u32x2 v;
 #if defined(__gfx950__)
-    asm volatile("ds_read_tr16_b64 %0, %1\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
+    asm volatile("ds_read_b64_tr_b16 %0, %1\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
 #else
     asm volatile("ds_read_b64 %0, %1\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
 #endif
@@ -473,17 +473,24 @@ def query_lean_predictions(arch_norm: str) -> Dict[str, Dict[str, Any]]:
     for sp in specs:
         if sp["kind"] == "gmem":
             eb = sp["elem_bytes"]
-            cl = set()
+            # L2/TCC transactions (`TCP_TCC_READ_REQ_sum`) use 128B cache lines on BOTH CDNA3 & CDNA4
+            tcc_cl = set()
+            l1_cl = set()
             for a in sp["addrs"]:
+                for c in range(a // 128, (a + eb - 1) // 128 + 1):
+                    tcc_cl.add(c)
                 for c in range(a // 64, (a + eb - 1) // 64 + 1):
-                    cl.add(c)
-            ideal = max(1, (64 * eb + 63) // 64)
+                    l1_cl.add(c)
+            ideal_tcc = max(1, (64 * eb + 127) // 128)
+            ideal_l1 = max(1, (64 * eb + 63) // 64)
             preds[sp["name"]] = {
                 "kind": "gmem",
                 "elem_bytes": eb,
-                "pred_cache_lines_64": len(cl),
-                "ideal_cache_lines_64": ideal,
-                "lean_coalesced": len(cl) <= ideal,
+                "pred_tcc_lines_128": len(tcc_cl),
+                "ideal_tcc_lines_128": ideal_tcc,
+                "pred_cache_lines_64": len(l1_cl),
+                "ideal_cache_lines_64": ideal_l1,
+                "lean_coalesced": len(tcc_cl) <= ideal_tcc,
             }
     return preds
 

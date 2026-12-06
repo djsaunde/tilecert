@@ -424,6 +424,24 @@ private def evalCommand (parts : List String) : Except String String :=
             .ok (toString (amdDistinctCacheLines64 bpl addr))
           else .error "internal size error"
       | _, _ => .error s!"parse error: amd_coalesce {bplStr}"
+  | ["amd_coalesce_arch", archStr, bplStr, addrsStr] =>
+      let archOpt : Option AmdGpuArch :=
+        match archStr with | "cdna3" => some .cdna3 | "cdna4" => some .cdna4 | _ => none
+      let parseArr64 (s : String) : Option (Array Nat) := do
+        let ps := s.splitOn ","
+        if ps.length != 64 then none
+        let mut arr : Array Nat := #[]
+        for p in ps do
+          let n ← p.trimAscii.toString.toNat?
+          arr := arr.push n
+        return arr
+      match archOpt, bplStr.toNat?, parseArr64 addrsStr with
+      | some arch, some bpl, some arr =>
+          if hsz : arr.size = 64 then
+            let addr : Fin 64 → Nat := fun l => arr[l.val]'(by omega)
+            .ok (toString (amdDistinctCacheLines arch bpl addr))
+          else .error "internal size error"
+      | _, _, _ => .error s!"parse error: amd_coalesce_arch {archStr} {bplStr}"
   | ["gf2_ll", inStr, outStr, basesStr, xStr] =>
       let parseBases (s : String) : Option (List Nat) :=
         if s.isEmpty then some []
