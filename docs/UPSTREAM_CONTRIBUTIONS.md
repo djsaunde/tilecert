@@ -7,6 +7,7 @@ Upstream PRs and issues found by TileCert's Lean 4 layout verifier, PTX CTA engi
 | `NVIDIA/cutlass` | [#3989](https://github.com/NVIDIA/cutlass/pull/3989) | `hstu_attention.py`: H100 `ncu` bank conflicts `155,662 → 0` (**1.47×** H100 / **1.33×** A100 speedup) |
 | `NVIDIA/cutlass` | [#3990](https://github.com/NVIDIA/cutlass/pull/3990) | `tensorop_gemm.py` FP8: H100 `ncu` bank conflicts `273,457 → 3,331` (-98.8%) |
 | `NVIDIA/cutlass` | [#3995](https://github.com/NVIDIA/cutlass/pull/3995) | CuTeDSL `make_swizzle` & `base_dsl.Swizzle`: validate `b >= 0`, `m >= 0`, `abs(s) >= b` (prevents silent identity compilation of invalid `S<4,3,3>`, B200 `4.10×` conflict slowdown) |
+| `NVIDIA/cutlass` | [#3996](https://github.com/NVIDIA/cutlass/pull/3996) | `copy_traits_sm90_tma_swizzle.hpp`: fix `M == 6` (`SWIZZLE_BASE_64B`) copy-paste `static_assert(B == 2)` → `B == 1, S == 1` (`Swizzle<1,6,1>`, verified `0/256` mismatches vs `192/256` on RTX 5090 TMA store) |
 | `flashinfer-ai/flashinfer` | [#10418](https://github.com/flashinfer-ai/flashinfer/pull/10418) | FA2 prefill 1-byte KV swizzle OOB & silent corruption on `(192,128)` / `(64,128)` (H100) |
 | `flashinfer-ai/flashinfer` | [#10453](https://github.com/flashinfer-ai/flashinfer/pull/10453) | `cake_mxfp4_situ_moe` (`sm_103a`): replace 541 invalid `cute.make_swizzle(4,3,3)` (`|S|<B`) calls across 106 kernels |
 | `HazyResearch/ThunderKittens` | [#225](https://github.com/HazyResearch/ThunderKittens/pull/225) | `shared_to_register.cuh` / `global_to_shared.cuh` layout mismatches (`192/256`, `256/512` → `0`, H100) |
