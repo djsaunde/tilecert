@@ -37,7 +37,7 @@ private def parseArchOpt (s : String) : Option GpuArch :=
   | "sm90" | "hopper" => some .sm90
   | "sm100" | "blackwell" => some .sm100
   | "sm103" | "b300" | "blackwell-ultra" => some .sm103
-  | "sm120" | "geforce-blackwell" => some .sm120
+  | "sm120" | "sm121" | "gb10" | "geforce-blackwell" => some .sm120
   | _ => none
 
 private def archName : GpuArch → String

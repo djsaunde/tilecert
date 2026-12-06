@@ -1,0 +1,156 @@
+{
+  "sku": "GB10_SM121",
+  "eff_arch": "sm_121a",
+  "device": {
+    "gpu_name": "NVIDIA GB10",
+    "compute_cap_major": 12,
+    "compute_cap_minor": 1,
+    "multiprocessor_count": 48,
+    "l2_cache_bytes": 25165824,
+    "warp_size": 32,
+    "max_smem_per_sm": 102400,
+    "max_smem_per_block_optin": 101376,
+    "max_smem_per_block_default": 49152,
+    "reserved_smem_per_block": 1024,
+    "cuda_driver_version": 13000,
+    "cuda_runtime_version": 13000
+  },
+  "isa_probes": {
+    "ldmatrix_x4": {
+      "supported": true
+    },
+    "stmatrix_x4": {
+      "supported": true
+    },
+    "tma_2d": {
+      "supported": true
+    },
+    "wgmma_fence": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp2dirouqb/wgmma_fence.ptx, line 5; error   : Instruction 'wgmma.fence' not supported on .target 'sm_121a'\nptxas /tmp/tmp2dirouqb/wgmma_fence.ptx, line 5; error   : Instruction 'wgmma.fence' cannot be compile"
+    },
+    "tcgen05_alloc": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp2dirouqb/tcgen05_alloc.ptx, line 5; error   : Instruction 'tcgen05.alloc' not supported on .target 'sm_121a'\nptxas /tmp/tmp2dirouqb/tcgen05_alloc.ptx, line 5; error   : Feature '.cta_group::1' not supported"
+    },
+    "ld_global_v8_u32": {
+      "supported": true
+    },
+    "ld_global_v4_b64": {
+      "supported": true
+    },
+    "ld_shared_v8_u32": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp2dirouqb/ld_shared_v8_u32.ptx, line 5; error   : global state space expected for feature '256 bit wide load/store'\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "ld_shared_v4_b64": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp2dirouqb/ld_shared_v4_b64.ptx, line 5; error   : global state space expected for feature '256 bit wide load/store'\nptxas fatal   : Ptx assembly aborted due to errors"
+    }
+  },
+  "tma_modes": [
+    {
+      "sid": 0,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 0,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 4,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S252": 0
+    },
+    {
+      "sid": 4,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S252": 0
+    },
+    {
+      "sid": 5,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 715,
+      "error": "cudaErrorIllegalInstruction"
+    },
+    {
+      "sid": 5,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_flip8b": 0
+    },
+    {
+      "sid": 6,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S161": 0,
+      "mismatches_S262": 192
+    },
+    {
+      "sid": 6,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 715,
+      "error": "cudaErrorIllegalInstruction"
+    }
+  ],
+  "ncu_exact": 0,
+  "ncu_total": 0,
+  "ncu_rows": [],
+  "ncu_err": "\n==WARNING== Note: Running with unmodified GPU clocks. If not controlled otherwise, profiling results may be inconsistent.\n==PROF== Connected to process 451 (/tmp/tmp2dirouqb/conc)\n==ERROR== ERR_NVGPUCTRPERM - The user does not have permission to access NVIDIA GPU Performance Counters on the target device 0. For instructions on enabling permissions and to get more information see https://developer.nvidia.com/ERR_NVGPUCTRPERM\n==PROF== Disconnected from process 451\n"
+}

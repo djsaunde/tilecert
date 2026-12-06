@@ -1054,20 +1054,20 @@ def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
     assert k90["b256_shared_invalid"]["ok"] is False and any("b256" in e for e in k90["b256_shared_invalid"]["errors"])
     assert k90["b256_global_blackwell"]["ok"] is False and any("256-bit" in e for e in k90["b256_global_blackwell"]["errors"])
 
-    # On sm_100a, sm_103a (B300), and sm_120 (RTX 5090):
+    # On sm_100a, sm_103a (B300), sm_120 (RTX 5090), and sm_121a (GB10):
     # b256_shared_invalid MUST fail (global state space expected!), while b256_global_blackwell MUST pass!
-    for bw_arch in ("sm_100a", "sm_103a", "sm_120"):
+    for bw_arch in ("sm_100a", "sm_103a", "sm_120", "sm_121a"):
         rbw = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", bw_arch, "--json"], capture_output=True, text=True)
         kbw = {k["name"]: k for k in json.loads(rbw.stdout)["kernels"]}
         assert kbw["ldm_x1_clean"]["ok"] is True
         assert kbw["b256_shared_invalid"]["ok"] is False and any("global" in e for e in kbw["b256_shared_invalid"]["errors"])
         assert kbw["b256_global_blackwell"]["ok"] is True
 
-    # Python `audit_ptx_module` agrees 100% on sm_90a, sm_100a, sm_103a, sm_120!
+    # Python `audit_ptx_module` agrees 100% on sm_90a, sm_100a, sm_103a, sm_120, sm_121a!
     py_90 = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch="sm_90a")}
     assert py_90["ldm_x1_clean"].ok is True and py_90["ldm_x1_clean"].smem_sites_verified_bcf == 1
     assert py_90["b256_shared_invalid"].ok is False and py_90["b256_global_blackwell"].ok is False
-    for bw_arch in ("sm_100a", "sm_103a", "sm_120"):
+    for bw_arch in ("sm_100a", "sm_103a", "sm_120", "sm_121a"):
         py_bw = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch=bw_arch)}
         assert py_bw["b256_shared_invalid"].ok is False
         assert py_bw["b256_global_blackwell"].ok is True
@@ -1126,8 +1126,8 @@ def test_h100_and_b200_silicon_concordance_exact():
                 assert pr["pred_excess_wf"] == int(round(row["ncu_conf"]))
                 assert pr["pred_total_wf"] == int(round(row["ncu_wf"]))
 
-    # B200 (sm_100a), B300 (sm_103a), & RTX PRO 6000 (sm_120) TMA all-7-modes Load+Store matrix
-    for json_name in ("b200_calibration.json", "b300_calibration.json", "rtxpro6000_calibration.json"):
+    # B200 (sm_100a), B300 (sm_103a), RTX PRO 6000 (sm_120), & GB10 (sm_121a) TMA all-7-modes Load+Store matrix
+    for json_name in ("b200_calibration.json", "b300_calibration.json", "rtxpro6000_calibration.json", "gb10_calibration.json"):
         cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
         raw = json.loads(open(cap_path).read())
         by_key = {(m["sid"], m["dir"]): m for m in raw["tma_modes"]}

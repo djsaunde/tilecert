@@ -3302,7 +3302,7 @@ def _smem_limit_for_arch(arch: str) -> int:
     a = arch.lower()
     if "90" in a or "100" in a or "103" in a:
         return 228 * 1024
-    if "86" in a or "89" in a or "120" in a:
+    if "86" in a or "89" in a or "120" in a or "121" in a:
         return 100 * 1024
     return 164 * 1024
 
@@ -3581,7 +3581,7 @@ def audit_ptx_module(
     """
     smem_limit = _smem_limit_for_arch(arch)
     arch_low = arch.lower()
-    is_sm120 = "120" in arch_low
+    is_sm120 = ("120" in arch_low) or ("121" in arch_low)
     is_pre_sm90 = any(tag in arch_low for tag in ("70", "75", "80", "86", "89"))
     # Split into per-entry kernel blocks
     blocks: List[Tuple[str, List[str]]] = []

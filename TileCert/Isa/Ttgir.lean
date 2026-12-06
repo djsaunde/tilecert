@@ -442,7 +442,7 @@ def parseTtgirTarget? (s : String) : Option TtgirTarget :=
   let low := s.toLower
   if hasSubStr low "950" || hasSubStr low "cdna4" || hasSubStr low "mi350" then some .amdCdna4
   else if hasSubStr low "942" || hasSubStr low "cdna3" || hasSubStr low "mi300" || hasSubStr low "hip" then some .amdCdna3
-  else if hasSubStr low "120" then some .nvidiaSm120
+  else if hasSubStr low "120" || hasSubStr low "121" || hasSubStr low "gb10" then some .nvidiaSm120
   else if hasSubStr low "100" || hasSubStr low "103" || hasSubStr low "blackwell" then some .nvidiaSm100
   else if hasSubStr low "90" || hasSubStr low "hopper" then some .nvidiaSm90
   else if hasSubStr low "80" || hasSubStr low "86" || hasSubStr low "89" || hasSubStr low "cuda" then some .nvidiaSm80

@@ -1,6 +1,6 @@
-# Silicon-Validated GPU Memory Models (10 SKUs: A100, A10G, L40S, H100, B200, B300, RTX PRO 6000, RTX 5090, MI300X, MI350X)
+# Silicon-Validated GPU Memory Models (11 SKUs: A100, A10G, L40S, H100, B200, B300, RTX PRO 6000, RTX 5090, GB10, MI300X, MI350X)
 
-Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **ten physical GPU SKUs** spanning every NVIDIA generation from Ampere through Blackwell Ultra plus AMD CDNA3 and CDNA4:
+Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **eleven physical GPU SKUs** spanning every NVIDIA generation from Ampere through Grace-Blackwell GB10 (`sm_121a`) plus AMD CDNA3 and CDNA4:
 
 | GPU | ISA Target | Profiler / Method | Calibration Result | Raw Capture |
 |---|---|---|---|---|
@@ -12,6 +12,7 @@ Formal verification of GPU memory layouts is only as faithful as the hardware mo
 | **NVIDIA Blackwell Ultra B300** | `sm_103a` (Blackwell Ultra) | `ncu` (CUDA 13.1) + all 7 TMA Load/Store modes + `ptxas` (`148 SMs`, `228 KiB` SMEM) | **22 / 22 exact + 7/7 TMA** | [b300_calibration.json](../tests/gpu_validation/b300_calibration.json) |
 | **NVIDIA RTX PRO 6000 Blackwell** | `sm_120a` (Blackwell Server) | Live all 7 TMA Load/Store modes + device attrs (`188 SMs`, `100 KiB` SMEM) | **7 / 7 TMA + SMEM** | [rtxpro6000_calibration.json](../tests/gpu_validation/rtxpro6000_calibration.json) |
 | **NVIDIA GeForce RTX 5090** | `sm_120` (GeForce Blackwell) | Driver API + PTX 8.7/8.8 JIT + all 7 TMA modes + volatile `ld.shared` timing (`100 KiB` SMEM) | **7 / 7 TMA + ISA + bank scaling** | [rtx5090_calibration.json](../tests/gpu_validation/rtx5090_calibration.json) |
+| **NVIDIA GB10 (DGX Spark)** | `sm_121a` (Grace-Blackwell ARM64) | Live all 7 TMA Load/Store modes + `ptxas` PTX 9.0 + device attrs (`48 SMs`, `100 KiB` SMEM) | **7 / 7 TMA + ISA + SMEM** | [gb10_calibration.json](../tests/gpu_validation/gb10_calibration.json) |
 | **AMD Instinct MI300X** | `gfx942` (CDNA3) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **20 / 20 exact** | [mi300x_concordance.json](../tests/gpu_validation/mi300x_concordance.json) |
 | **AMD Instinct MI350X** | `gfx950` (CDNA4) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **24 / 24 exact** | [mi350x_concordance.json](../tests/gpu_validation/mi350x_concordance.json) |
 

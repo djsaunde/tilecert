@@ -1870,7 +1870,7 @@ structure PtxKernelResult where
 private def smemLimitForArch (arch : String) : Nat :=
   let a := arch.toLower
   if hasSub a "90" || hasSub a "100" || hasSub a "103" then 228 * 1024
-  else if hasSub a "86" || hasSub a "87" || hasSub a "89" || hasSub a "120" then 100 * 1024
+  else if hasSub a "86" || hasSub a "87" || hasSub a "89" || hasSub a "120" || hasSub a "121" then 100 * 1024
   else 164 * 1024
 
 /-- Audit one parsed NVPTX `.entry` kernel natively in Lean 4 (zero Python). -/
@@ -1879,7 +1879,7 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   let smemLimit := smemLimitForArch arch
   let aLow := arch.toLower
   let isSm100 := hasSub aLow "100" || hasSub aLow "103"
-  let isSm120 := hasSub aLow "120"
+  let isSm120 := hasSub aLow "120" || hasSub aLow "121"
   let isPreSm90 := hasSub aLow "70" || hasSub aLow "75" || hasSub aLow "80" || hasSub aLow "86" || hasSub aLow "87" || hasSub aLow "89"
 
   let mut localSpills := 0
