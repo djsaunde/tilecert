@@ -173,8 +173,9 @@ def nvmmaSharedToSwizzle? (swizByteWidth : Nat) : Option Swizzle :=
 
 /-- Physical byte offset of logical `(row, col)` under `TtgirSharedEnc` for a `(numRows, numCols)` tile
     with `elemBytes` bytes per element. -/
-def evalSharedByteAddr (enc : TtgirSharedEnc) (_numRows numCols elemBytes row col : Nat) : Nat :=
+def evalSharedByteAddr (enc : TtgirSharedEnc) (numRows numCols elemBytes row col : Nat) : Nat :=
   let nc := max 1 numCols
+  let nr := max 1 numRows
   match enc with
   | .swizzledShared vec perPhase maxPhase _ _ =>
       let p := max 1 perPhase
@@ -190,10 +191,19 @@ def evalSharedByteAddr (enc : TtgirSharedEnc) (_numRows numCols elemBytes row co
       let colSwiz := (col % nc) ^^^ ((vec * (phase ^^^ blockNo)) % nc)
       (row * nc + colSwiz) * elemBytes
   | .nvmmaShared swizW _ _ _ _ =>
-      let byteOff := (row * nc + col) * elemBytes
-      match nvmmaSharedToSwizzle? swizW with
-      | some sw => sw.applyNat byteOff
-      | none    => byteOff
+      let colByte := col * elemBytes
+      if swizW > 0 then
+        -- Hopper/Blackwell WGMMA & tcgen05 core-matrix tiling: rows are tiled into `swizW`-byte
+        -- wide horizontal swizzle tiles, each swizzled by `nvmmaSharedToSwizzle? swizW`.
+        let tileCol := colByte / swizW
+        let inTileByte := row * swizW + (colByte % swizW)
+        let swizzled :=
+          match nvmmaSharedToSwizzle? swizW with
+          | some sw => sw.applyNat inTileByte
+          | none    => inTileByte
+        tileCol * (nr * swizW) + swizzled
+      else
+        (row * nc + col) * elemBytes
   | .paddedShared interval pad _ _ =>
       let flat := row * nc + col
       let phys := if interval == 0 then flat else flat + (flat / interval) * pad

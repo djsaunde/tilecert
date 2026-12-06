@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 BASELINE_SCHEMA_VERSION = 1
-DEFAULT_TOOL_VERSION = "0.2.0"
+DEFAULT_TOOL_VERSION = "0.1.0"
 
 _RULES: Dict[str, Tuple[str, str, str]] = {
     "bank_conflict":    ("tilecert/bank-conflict",    "warning", "Shared-memory / LDS bank conflict"),
