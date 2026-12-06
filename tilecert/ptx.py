@@ -565,12 +565,13 @@ def check_warp_bank_conflicts(
     lane_addrs: Dict[int, int],
     access_bytes: int,
     is_store: bool = False,
+    num_phases_override: Optional[int] = None,
 ) -> Tuple[int, int, Optional[Tuple[int, int, int, int, int, int]]]:
     """
     Hardware-faithful shared-memory bank-conflict model:
       - b8/b16/b32: 1 phase × 32 lanes × 1 bank/lane
       - b64:        2 phases × 16 lanes × 2 banks/lane
-      - b128/ldm:   4 phases ×  8 lanes × 4 banks/lane
+      - b128/ldm:   4 phases ×  8 lanes × 4 banks/lane (`ldmatrix/stmatrix .x1` = 1 phase, `.x2` = 2 phases)
       - b256 (SM100): 8 phases × 4 lanes × 8 banks/lane
       - Loads (`is_store=False`): word-level broadcasts (`addr // 4` identical) are conflict-free.
       - Stores (`is_store=True`): no hardware write broadcast; distinct lanes targeting the same
@@ -588,10 +589,11 @@ def check_warp_bank_conflicts(
     else:
         phase_lanes = 4
     words_per_lane = max(1, access_bytes // 4)
+    num_phases = num_phases_override if num_phases_override is not None else (32 // phase_lanes)
     max_way = 1
     excess = 0
     first_wit = None
-    for p in range(32 // phase_lanes):
+    for p in range(num_phases):
         if not is_store:
             bank_words: Dict[int, Dict[int, Tuple[int, int]]] = {}
             for l in range(p * phase_lanes, (p + 1) * phase_lanes):
@@ -3690,6 +3692,13 @@ def audit_ptx_module(
             errors.append(f"static .shared {static_smem}B exceeds {arch} SMEM capacity {smem_limit}B")
         if is_sm120 and (tc05_mma_ops > 0 or tmem_allocs or tmem_rep.stores or tmem_rep.loads):
             errors.append(f"tcgen05 / TMEM instructions are unsupported on {arch} (GeForce Blackwell); requires datacenter sm_100a")
+        is_sm100 = ("100" in arch.lower()) or ("103" in arch.lower())
+        b256_ops = sum(
+            1 for ln in klines
+            if re.search(r"\b(?:ld|st)(?:\.volatile)?\.shared\S*(?:\.b256|\.v8\.(?:u32|s32|b32|f32))", ln)
+        )
+        if not is_sm100 and b256_ops > 0:
+            errors.append(f"ld/st.shared.b256 / .v8.b32 instructions are unsupported on {arch}; requires datacenter sm_100a+")
         if is_pre_sm90 and (tma_ops > 0 or wgmma_ops > 0 or tc05_mma_ops > 0 or tmem_allocs):
             errors.append(f"TMA / wgmma / tcgen05 instructions are unsupported on {arch} (requires sm_90a+)")
         if tma_ops > 0 and large_smem_min_align is not None and large_smem_min_align < 16:
@@ -3730,6 +3739,14 @@ def audit_ptx_module(
                         continue
                     ab = _access_bytes_from_opcode(op_s)
                     is_st = op_s.startswith(("st.", "stmatrix"))
+                    nph_ov: Optional[int] = None
+                    if op_s.startswith(("ldmatrix", "stmatrix")):
+                        if ".x1" in op_s:
+                            nph_ov = 1
+                        elif ".x2" in op_s:
+                            nph_ov = 2
+                        else:
+                            nph_ov = 4
                     active_mask = _compute_ptx_active_mask(parsed_k, pc_i, vmap)
                     active_list = [ln for ln in range(32) if (active_mask >> ln) & 1]
                     in_loop = pc_i in loop_pcs
@@ -3743,7 +3760,9 @@ def audit_ptx_module(
                         wit_str: Optional[str] = None
                         for kv in range(iv_iters):
                             lane_addrs = {lane: pr.expr.eval_env({"l": lane, "k": kv}) for lane in active_list}
-                            mw, _, wit = check_warp_bank_conflicts(lane_addrs, ab, is_store=is_st)
+                            mw, _, wit = check_warp_bank_conflicts(
+                                lane_addrs, ab, is_store=is_st, num_phases_override=nph_ov
+                            )
                             if mw > worst_way:
                                 worst_way = mw
                                 if wit is not None and wit_str is None:

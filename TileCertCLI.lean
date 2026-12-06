@@ -31,6 +31,7 @@ open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
   | "sm80" | "ampere" => some .sm80
+  | "sm86" | "sm87" => some .sm86
   | "sm89" | "ada" => some .sm89
   | "sm90" | "hopper" => some .sm90
   | "sm100" | "blackwell" => some .sm100
@@ -39,6 +40,7 @@ private def parseArchOpt (s : String) : Option GpuArch :=
 
 private def archName : GpuArch → String
   | .sm80  => "SM80"
+  | .sm86  => "SM86"
   | .sm89  => "SM89"
   | .sm90  => "SM90"
   | .sm100 => "SM100"

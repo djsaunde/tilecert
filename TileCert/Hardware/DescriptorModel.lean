@@ -23,15 +23,17 @@ namespace TileCert.Hardware
 /-- Target NVIDIA GPU architecture generation (SM80–SM120). -/
 inductive GpuArch where
   | sm80   -- Ampere A100 (164 KiB SMEM, no TMA/WGMMA/TMEM)
+  | sm86   -- Ampere GA102/GA104 RTX 3090 / Orin (100 KiB SMEM, no TMA/WGMMA/TMEM)
   | sm89   -- Ada L40S/RTX 4090 (100 KiB SMEM, no TMA/WGMMA/TMEM)
   | sm90   -- Hopper H100/H200 (228 KiB SMEM, `wgmma` + SM90 TMA 16B-base swizzles)
-  | sm100  -- Datacenter Blackwell B200/GB200 (228 KiB SMEM, `tcgen05`/TMEM + SM100 TMA 16B/32B/64B-base swizzles)
-  | sm120  -- GeForce Blackwell RTX 5090 (100 KiB SMEM, SM90-style 16B-base TMA, no `tcgen05`/TMEM)
+  | sm100  -- Datacenter Blackwell B200/GB200 (228 KiB SMEM, `tcgen05`/TMEM + SM100 TMA 16B/32B/64B-base swizzles + b256 SMEM)
+  | sm120  -- GeForce Blackwell RTX 5090 (100 KiB SMEM, SM90-style 16B-base TMA, no `tcgen05`/TMEM/b256)
   deriving Repr, BEq, DecidableEq
 
 /-- Per-SM maximum configurable shared-memory capacity in bytes. -/
 def GpuArch.maxSmemBytes : GpuArch → Nat
   | .sm80  => 164 * 1024
+  | .sm86  => 100 * 1024
   | .sm89  => 100 * 1024
   | .sm90  => 228 * 1024
   | .sm100 => 228 * 1024
@@ -39,7 +41,7 @@ def GpuArch.maxSmemBytes : GpuArch → Nat
 
 /-- Whether the target architecture supports hardware TMA (`cp.async.bulk.tensor`). -/
 def GpuArch.supportsTma : GpuArch → Bool
-  | .sm80 | .sm89 => false
+  | .sm80 | .sm86 | .sm89 => false
   | .sm90 | .sm100 | .sm120 => true
 
 /-- Whether the target architecture supports Hopper `wgmma.mma_async`. -/
@@ -49,6 +51,12 @@ def GpuArch.supportsWgmma : GpuArch → Bool
 
 /-- Whether the target architecture supports Datacenter Blackwell `tcgen05` / TMEM. -/
 def GpuArch.supportsTcgen05 : GpuArch → Bool
+  | .sm100 => true
+  | _ => false
+
+/-- Whether the target architecture supports 256-bit shared-memory vector loads/stores
+    (`ld.shared.b256` / `st.shared.b256` / `.v8.b32`, datacenter SM100+ only). -/
+def GpuArch.supportsB256Smem : GpuArch → Bool
   | .sm100 => true
   | _ => false
 
@@ -90,6 +98,7 @@ def swizzlePeriodBytes : TmaSwizzleMode → Nat
 def ValidTmaModeForArch (arch : GpuArch) (mode : TmaSwizzleMode) : Prop :=
   match arch, mode with
   | .sm80, _ => False
+  | .sm86, _ => False
   | .sm89, _ => False
   | .sm90, .b128_32B => False
   | .sm90, .b128_64B => False
@@ -155,7 +164,7 @@ def checkValidDescriptor (d : SmemDescriptor) : Except String Unit :=
     .error s!"invalid swizzle {repr d.swizzle}: requires |S| >= B (got |S|={d.swizzle.S.natAbs}, B={d.swizzle.B})"
   else if ¬ ValidTmaModeForArch d.arch d.mode then
     .error (match d.arch with
-      | .sm80 | .sm89 =>
+      | .sm80 | .sm86 | .sm89 =>
           s!"unsupported TMA swizzle mode {repr d.mode} on architecture {repr d.arch} (TMA descriptors require Hopper SM90 or newer)"
       | _ =>
           s!"unsupported TMA swizzle mode {repr d.mode} on architecture {repr d.arch} (32B/64B-base swizzles require Blackwell SM100)")
@@ -221,10 +230,20 @@ theorem sm89_no_tma (mode : TmaSwizzleMode) : ¬ ValidTmaModeForArch .sm89 mode 
   cases mode <;> decide
 
 /-- SM120 (GeForce Blackwell) supports 16B-base TMA swizzles, has 100 KiB SMEM, and has no `tcgen05`. -/
+theorem sm86_arch_invariants :
+    GpuArch.sm86.maxSmemBytes = 100 * 1024 ∧
+    GpuArch.sm86.supportsTma = false ∧
+    GpuArch.sm86.supportsB256Smem = false ∧
+    (∀ mode : TmaSwizzleMode, ¬ ValidTmaModeForArch .sm86 mode) := by
+  refine ⟨rfl, rfl, rfl, ?_⟩
+  intro mode; cases mode <;> simp [ValidTmaModeForArch]
+
 theorem sm120_arch_invariants :
     GpuArch.sm120.maxSmemBytes = 100 * 1024 ∧
     GpuArch.sm120.supportsTma = true ∧
     GpuArch.sm120.supportsTcgen05 = false ∧
+    GpuArch.sm120.supportsB256Smem = false ∧
+    GpuArch.sm100.supportsB256Smem = true ∧
     ValidTmaModeForArch .sm120 .b128_16B ∧
     ¬ ValidTmaModeForArch .sm120 .b128_32B := by
   decide

@@ -134,6 +134,67 @@ def check_amd_lds_bank_conflicts(
     return max_way, excess, first_witness
 
 
+DUAL_WIDTH_MAP: Dict[str, str] = {
+    "b8": "b64",
+    "b16": "b64",
+    "b32": "b64",
+    "b64": "b128",
+    "b96": "b128",
+    "b128": "b128",
+}
+
+
+def check_amd_lds_dual_bank_conflicts(
+    arch: str,
+    width: str,
+    addrs0: Sequence[int],
+    addrs1: Sequence[int],
+    is_store: bool = False,
+    exec_mask: int = (1 << 64) - 1,
+) -> Tuple[int, int, Optional[Tuple[int, int, int, int]]]:
+    """
+    Exact bit-for-bit mirror of `TileCert/Hardware/AmdLdsModel.lean:fastMaskedAmdDualLdsStats`
+    for dual-offset AMDGPU `ds_read2_*` / `ds_write2_*` (and `st64` variants).
+    Both `addrs0[lane]` and `addrs1[lane]` issue in the SAME sub-wavefront phase (`DUAL_WIDTH_MAP[width]`:
+    4x16 on CDNA3 / 2x32 on CDNA4 for `b32`, 8x8 on CDNA3 / 4x16 on CDNA4 for `b64`).
+    """
+    _ = is_store
+    a = normalize_amd_arch(arch)
+    assert len(addrs0) == 64 and len(addrs1) == 64
+    nbanks = ARCH_SPECS[a]["num_banks"]
+    words = WIDTH_SPECS[width]["words"]
+    num_phases, lpp = PHASE_TABLE[(a, DUAL_WIDTH_MAP[width])]
+
+    max_way = 1
+    excess = 0
+    first_witness: Optional[Tuple[int, int, int, int]] = None
+
+    for p in range(num_phases):
+        bank_words: Dict[int, Dict[int, int]] = {}
+        phase_max = 1
+        for k in range(lpp):
+            lane = p * lpp + k
+            if not ((exec_mask >> lane) & 1):
+                continue
+            for base_addr in (addrs0[lane], addrs1[lane]):
+                for j in range(words):
+                    wa = (base_addr + 4 * j) // 4
+                    bk = wa % nbanks
+                    d = bank_words.setdefault(bk, {})
+                    if wa not in d:
+                        if d and first_witness is None:
+                            other_lane = next(iter(d.values()))
+                            first_witness = (p, other_lane, lane, bk)
+                        d[wa] = lane
+                        if len(d) > phase_max:
+                            phase_max = len(d)
+        if phase_max > max_way:
+            max_way = phase_max
+        excess += phase_max - 1
+
+    return max_way, excess, first_witness
+
+
 def check_amd_lds_store_collisions(
     width: str,
     addrs: Sequence[int],
@@ -622,16 +683,27 @@ def _eval_amd_cmp64(cmp_op: str, a_vals: List[int], b_vals: List[int], signed: b
 
 def _verify_lds_batch_via_lean(
     lean_oracle: str,
-    queries: List[Tuple[str, str, bool, int, Tuple[int, ...]]],
-) -> Dict[Tuple[str, str, bool, int, Tuple[int, ...]], bool]:
-    """Cross-verify all unique 64-lane AMD LDS sites (loads, stores, and masked EXEC) in ONE batched `tilecert-oracle batch` call."""
+    queries: List[Tuple],
+) -> Dict[Tuple, bool]:
+    """Cross-verify all unique 64-lane AMD LDS sites (single & dual-offset) in ONE batched `tilecert-oracle batch` call."""
     if not queries or not os.path.isfile(lean_oracle):
         return {}
-    lines = [
-        f"amd_lds_masked\t{arch}\t{width}\t{'store' if is_store else 'load'}\t{mask}\t"
-        + ",".join(str(a) for a in addrs)
-        for arch, width, is_store, mask, addrs in queries
-    ]
+    lines: List[str] = []
+    for q in queries:
+        if len(q) == 5:
+            arch, width, is_store, mask, addrs = q
+            lines.append(
+                f"amd_lds_masked\t{arch}\t{width}\t{'store' if is_store else 'load'}\t{mask}\t"
+                + ",".join(str(a) for a in addrs)
+            )
+        else:
+            arch, width, is_store, mask, addrs0, addrs1 = q
+            lines.append(
+                f"amd_lds_dual_masked\t{arch}\t{width}\t{'store' if is_store else 'load'}\t{mask}\t"
+                + ",".join(str(a) for a in addrs0)
+                + "\t"
+                + ",".join(str(a) for a in addrs1)
+            )
     try:
         r = subprocess.run(
             [lean_oracle, "batch"],
@@ -731,8 +803,8 @@ def audit_amdgpu_kernel(
     sgpr_masks: Dict[str, int] = {}
     loop_pcs = _compute_amd_loop_pcs(lines)
     cycle_bytes = ARCH_SPECS[eff_arch]["cycle_bytes"]
-    lds_cache: Dict[Tuple[str, bool, int, Tuple[int, ...]], Tuple[int, int, Optional[Tuple[int, int, int, int]]]] = {}
-    pending_lean: List[Tuple[AmdLdsSiteReport, Tuple[str, str, bool, int, Tuple[int, ...]]]] = []
+    lds_cache: Dict[Tuple, Tuple[int, int, Optional[Tuple[int, int, int, int]]]] = {}
+    pending_lean: List[Tuple[AmdLdsSiteReport, Tuple]] = []
 
     def record_lds_site(pc: int, opcode: str, width: str, is_store: bool, addrs: List[int], offset: int) -> None:
         nonlocal lds_sites_total, lds_sites_sliced, lds_sites_verified_bcf
@@ -809,6 +881,93 @@ def audit_amdgpu_kernel(
         if use_lean and lean_oracle_path:
             pending_lean.append((rep_obj, (eff_arch, width, is_store, exec_mask, norm_addrs)))
 
+    def record_dual_lds_site(
+        pc: int,
+        opcode: str,
+        width: str,
+        is_store: bool,
+        addrs: List[int],
+        o0: int,
+        o1: int,
+    ) -> None:
+        nonlocal lds_sites_total, lds_sites_sliced, lds_sites_verified_bcf
+        nonlocal lds_sites_bank_conflicts, lds_sites_misaligned
+
+        lds_sites_total += 1
+        lds_sites_sliced += 1
+        wspec = WIDTH_SPECS[width]
+        eff0 = [(a + o0) & MASK32 for a in addrs] if o0 else addrs
+        eff1 = [(a + o1) & MASK32 for a in addrs] if o1 else addrs
+        align = wspec["align"]
+        if exec_mask == full_exec:
+            aligned = (
+                all(((a0 & (align - 1)) == 0 and (a1 & (align - 1)) == 0) for a0, a1 in zip(eff0, eff1))
+                if align > 1 else True
+            )
+            active_lanes = range(64)
+        else:
+            active_lanes = [i for i in range(64) if (exec_mask >> i) & 1]
+            aligned = (
+                all(((eff0[i] & (align - 1)) == 0 and (eff1[i] & (align - 1)) == 0) for i in active_lanes)
+                if align > 1 else True
+            )
+
+        base_shift = (min(min(eff0), min(eff1)) // cycle_bytes) * cycle_bytes
+        norm0 = tuple(a - base_shift for a in eff0)
+        norm1 = tuple(a - base_shift for a in eff1)
+        ckey = ("dual", width, is_store, exec_mask, norm0, norm1)
+        cached = lds_cache.get(ckey)
+        if cached is not None:
+            max_way, excess, witness = cached
+        else:
+            max_way, excess, witness = check_amd_lds_dual_bank_conflicts(
+                eff_arch, width, norm0, norm1, is_store=is_store, exec_mask=exec_mask
+            )
+            lds_cache[ckey] = (max_way, excess, witness)
+        bcf = (max_way == 1) and (witness is None)
+
+        wit_str: Optional[str] = None
+        if witness is not None:
+            p, l1, l2, bk = witness
+            wit_str = f"phase={p} lane={l1} vs lane={l2} on LDS bank {bk} (dual offsets {o0}/{o1})"
+
+        if not aligned:
+            lds_sites_misaligned += 1
+            errors.append(
+                f"LDS natural alignment violation at pc={pc} `{opcode}` ({width}, offsets={o0}/{o1}, requires {align}B)"
+            )
+
+        if bcf:
+            lds_sites_verified_bcf += 1
+        else:
+            lds_sites_bank_conflicts += 1
+            kind_lbl = "store" if is_store else "load"
+            errors.append(
+                f"LDS {max_way}-way {kind_lbl} bank conflict on {eff_arch} at pc={pc} `{opcode}` ({width}, dual offsets {o0}/{o1}): {wit_str}"
+            )
+
+        rep_obj = AmdLdsSiteReport(
+            pc=pc,
+            opcode=opcode,
+            width=width,
+            is_store=is_store,
+            access_bytes=wspec["bytes"] * 2,
+            offset=o0,
+            max_way=max_way,
+            excess_wavefronts=excess,
+            bank_conflict_free=bcf,
+            aligned=aligned,
+            lean_verified=False,
+            witness=wit_str,
+            sample_addrs=eff0[:8],
+            active_mask=exec_mask,
+            active_lanes=exec_mask.bit_count(),
+            in_loop=(pc in loop_pcs),
+        )
+        lds_reports.append(rep_obj)
+        if use_lean and lean_oracle_path:
+            pending_lean.append((rep_obj, (eff_arch, width, is_store, exec_mask, norm0, norm1)))
+
     for pc, raw in enumerate(lines):
         clean = _strip_comments_and_objdump_prefix(raw)
         if not clean or clean.startswith(".") or clean.endswith(":"):
@@ -874,8 +1033,7 @@ def audit_amdgpu_kernel(
                 elem_scale = WIDTH_SPECS[w]["bytes"] * (64 if "st64" in opcode else 1)
                 o0 = (off0 or 0) * elem_scale
                 o1 = (off1 or 0) * elem_scale
-                record_lds_site(pc, opcode, w, is_store, addr_vals, o0)
-                record_lds_site(pc, opcode, w, is_store, addr_vals, o1)
+                record_dual_lds_site(pc, opcode, w, is_store, addr_vals, o0, o1)
             else:
                 record_lds_site(pc, opcode, w, is_store, addr_vals, off)
             if not is_store and ops:

@@ -472,6 +472,17 @@ private def accessWidthFromBytes (nb : Nat) : AccessWidth :=
   else if nb == 1 then .b8
   else .b32
 
+/-- Exact `AccessWidth` for NVPTX shared-memory instructions, preserving `ldmatrix`/`stmatrix`
+    `.x1` (1 phase × lanes `0..7`), `.x2` (2 phases × lanes `0..15`), and `.x4` (4 phases × lanes `0..31`)
+    so inactive pointer lanes in `.x1`/`.x2` never produce false-positive bank conflicts. -/
+private def ptxAccessWidth (op : String) : AccessWidth :=
+  if hasSub op "ldmatrix" || hasSub op "stmatrix" then
+    if hasSub op ".x1" then .ldmatrix_x1
+    else if hasSub op ".x2" then .ldmatrix_x2
+    else .ldmatrix_x4
+  else
+    accessWidthFromBytes (ptxAccessBytes op)
+
 private def parseAddrBracket (tok : String) : (String × Int) :=
   let t := trimS tok
   let inner :=
@@ -1393,7 +1404,7 @@ structure PtxKernelResult where
 private def smemLimitForArch (arch : String) : Nat :=
   let a := arch.toLower
   if hasSub a "90" || hasSub a "100" || hasSub a "103" then 228 * 1024
-  else if hasSub a "86" || hasSub a "89" || hasSub a "120" then 100 * 1024
+  else if hasSub a "86" || hasSub a "87" || hasSub a "89" || hasSub a "120" then 100 * 1024
   else 164 * 1024
 
 /-- Audit one parsed NVPTX `.entry` kernel natively in Lean 4 (zero Python). -/
@@ -1401,12 +1412,14 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     (maxSmemSites : Nat := 64) : PtxKernelResult := Id.run do
   let smemLimit := smemLimitForArch arch
   let aLow := arch.toLower
+  let isSm100 := hasSub aLow "100" || hasSub aLow "103"
   let isSm120 := hasSub aLow "120"
-  let isPreSm90 := hasSub aLow "70" || hasSub aLow "75" || hasSub aLow "80" || hasSub aLow "86" || hasSub aLow "89"
+  let isPreSm90 := hasSub aLow "70" || hasSub aLow "75" || hasSub aLow "80" || hasSub aLow "86" || hasSub aLow "87" || hasSub aLow "89"
 
   let mut localSpills := 0
   let mut ldmOps := 0
   let mut stmOps := 0
+  let mut b256Ops := 0
   let mut wgmmaOps := 0
   let mut tc05MmaOps := 0
   let mut tmaOps := 0
@@ -1426,6 +1439,9 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     if op.startsWith "ld.local" || op.startsWith "st.local" then localSpills := localSpills + 1
     if op.startsWith "ldmatrix." then ldmOps := ldmOps + 1
     if op.startsWith "stmatrix." then stmOps := stmOps + 1
+    if (op.startsWith "ld.shared" || op.startsWith "ld.volatile.shared" ||
+        op.startsWith "st.shared" || op.startsWith "st.volatile.shared") && ptxAccessBytes op ≥ 32 then
+      b256Ops := b256Ops + 1
     if op.startsWith "wgmma.mma_async" then wgmmaOps := wgmmaOps + 1
     if op.startsWith "tcgen05.mma." then tc05MmaOps := tc05MmaOps + 1
     if op.startsWith "cp.async.bulk.tensor" then tmaOps := tmaOps + 1
@@ -1502,6 +1518,8 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     errors := errors.push s!"static .shared {k.staticSmem}B exceeds {arch} SMEM capacity {smemLimit}B"
   if isSm120 && (tc05MmaOps > 0 || !tmemAllocs.isEmpty || hasTmemSt || hasTmemLd) then
     errors := errors.push s!"tcgen05 / TMEM instructions are unsupported on {arch} (GeForce Blackwell); requires datacenter sm_100a"
+  if !isSm100 && b256Ops > 0 then
+    errors := errors.push s!"ld/st.shared.b256 / .v8.b32 instructions are unsupported on {arch}; requires datacenter sm_100a+"
   if isPreSm90 && (tmaOps > 0 || wgmmaOps > 0 || tc05MmaOps > 0 || !tmemAllocs.isEmpty) then
     errors := errors.push s!"TMA / wgmma / tcgen05 instructions are unsupported on {arch} (requires sm_90a+)"
   if tmaOps > 0 then
@@ -1546,7 +1564,7 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     if sites.size ≥ maxSmemSites then continue
     let paths := extractPtxSymPaths k cfg allDefs loopIvs pcI 4
     let ab := ptxAccessBytes op
-    let w := accessWidthFromBytes ab
+    let w := ptxAccessWidth op
     let isSt := op.startsWith "st." || op.startsWith "stmatrix"
     let kind : AccessKind := if isSt then .store else .load
     let activeMask := computePtxActiveMask k pcI

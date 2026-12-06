@@ -983,4 +983,68 @@ $L_LOOP:
     assert r_lean.returncode == 0, f"Emitted PTX cert failed Lean kernel check:\n{r_lean.stdout}\n{r_lean.stderr}"
 
 
+def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
+    """Verify `ldmatrix.x1`/`.x2` only check active pointer phases (lanes 0..7 / 0..15)
+    and `ld.shared.b256` is rejected on sm_90a / sm_120 while accepted on sm_100a."""
+    import json
+
+    lean_cli = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
+    ptx_ldm = tmp_path / "ldmatrix_x1_x2.ptx"
+    ptx_ldm.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry ldm_x1_clean(.param .u32 n) {
+    .shared .align 128 .b8 smem[4096];
+    .reg .pred %p<2>;
+    .reg .b32 %r<10>;
+    mov.u32 %r0, %tid.x;
+    // Lanes 0..7 get contiguous 16B rows (0, 16, ..., 112 -> conflict-free in phase 0);
+    // Lanes 8..31 get conflicting addr = (lane - 8) * 128 (ignored by hardware ldmatrix.x1!).
+    setp.lt.u32 %p1, %r0, 8;
+    shl.b32 %r1, %r0, 4;
+    shl.b32 %r2, %r0, 7;
+    selp.u32 %r3, %r1, %r2, %p1;
+    ldmatrix.sync.aligned.m8n8.x1.shared.b16 {%r4}, [%r3];
+    ret;
+}
+
+.visible .entry b256_sm100_only(.param .u32 n) {
+    .shared .align 128 .b8 smem[4096];
+    .reg .b32 %r<12>;
+    mov.u32 %r0, %tid.x;
+    shl.b32 %r1, %r0, 5;
+    ld.shared.v8.b32 {%r2,%r3,%r4,%r5,%r6,%r7,%r8,%r9}, [%r1];
+    ret;
+}
+""")
+    # On sm_90a: ldm_x1_clean MUST pass (0 false positives from lanes 8..31!), b256 MUST fail arch guard!
+    r90 = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", "sm_90a", "--json"], capture_output=True, text=True)
+    assert r90.returncode == 1
+    k90 = {k["name"]: k for k in json.loads(r90.stdout)["kernels"]}
+    assert k90["ldm_x1_clean"]["ok"] is True
+    assert k90["ldm_x1_clean"]["smem_sites_verified_bcf"] == 1
+    assert k90["b256_sm100_only"]["ok"] is False
+    assert any("b256" in e for e in k90["b256_sm100_only"]["errors"])
+
+    # On sm_120 (GeForce Blackwell): b256 MUST also be rejected!
+    r120 = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", "sm_120", "--json"], capture_output=True, text=True)
+    k120 = {k["name"]: k for k in json.loads(r120.stdout)["kernels"]}
+    assert k120["b256_sm100_only"]["ok"] is False
+    assert any("b256" in e for e in k120["b256_sm100_only"]["errors"])
+
+    # On sm_100a (Datacenter Blackwell): BOTH kernels pass!
+    r100 = subprocess.run([lean_cli, "audit-ptx", str(ptx_ldm), "--arch", "sm_100a", "--json"], capture_output=True, text=True)
+    assert r100.returncode == 0
+    k100 = {k["name"]: k for k in json.loads(r100.stdout)["kernels"]}
+    assert k100["ldm_x1_clean"]["ok"] is True
+    assert k100["b256_sm100_only"]["ok"] is True
+
+    # Python `audit_ptx_module` agrees 100% on both!
+    py_90 = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch="sm_90a")}
+    assert py_90["ldm_x1_clean"].ok is True and py_90["ldm_x1_clean"].smem_sites_verified_bcf == 1
+    assert py_90["b256_sm100_only"].ok is False and any("b256" in e for e in py_90["b256_sm100_only"].errors)
+    py_100 = {k.name: k for k in audit_ptx_module(ptx_ldm.read_text(), arch="sm_100a")}
+    assert py_100["b256_sm100_only"].ok is True
+
+
 

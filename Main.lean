@@ -128,6 +128,7 @@ private def parseAddrList (s : String) : Option (Array Nat) := do
 
 private def parseGpuArch : String → Option GpuArch
   | "sm80"  => some .sm80
+  | "sm86"  => some .sm86
   | "sm89"  => some .sm89
   | "sm90"  => some .sm90
   | "sm100" => some .sm100
@@ -380,6 +381,33 @@ private def evalCommand (parts : List String) : Except String String :=
             .ok s!"{if cf then 1 else 0},{maxW},{colW}"
           else .error "internal size error"
       | _, _, _ => .error s!"parse error: amd_lds_write_collision {widthStr}"
+  | ["amd_lds_dual_masked", archStr, widthStr, kindStr, maskStr, addrs0Str, addrs1Str] =>
+      let archOpt : Option AmdGpuArch :=
+        match archStr with | "cdna3" => some .cdna3 | "cdna4" => some .cdna4 | _ => none
+      let wOpt : Option AmdLdsWidth :=
+        match widthStr with
+        | "b8" => some .b8 | "b16" => some .b16 | "b32" => some .b32
+        | "b64" => some .b64 | "b96" => some .b96 | "b128" => some .b128
+        | _ => none
+      let kindOpt : Option AccessKind :=
+        match kindStr with | "load" => some .load | "store" => some .store | _ => none
+      let parseArr64 (s : String) : Option (Array Nat) := do
+        let ps := s.splitOn ","
+        if ps.length != 64 then none
+        let mut arr : Array Nat := #[]
+        for p in ps do
+          let n ← p.trimAscii.toString.toNat?
+          arr := arr.push n
+        return arr
+      match archOpt, wOpt, kindOpt, maskStr.toNat?, parseArr64 addrs0Str, parseArr64 addrs1Str with
+      | some arch, some w, some kind, some mask, some arr0, some arr1 =>
+          if hsz : arr0.size = 64 ∧ arr1.size = 64 then
+            let addr0 : Fin 64 → Nat := fun l => arr0[l.val]'(by omega)
+            let addr1 : Fin 64 → Nat := fun l => arr1[l.val]'(by omega)
+            let (bcf, mw, ex) := fastMaskedAmdDualLdsStats arch kind w mask addr0 addr1
+            .ok s!"{if bcf then 1 else 0},{mw},{ex}"
+          else .error "internal size error"
+      | _, _, _, _, _, _ => .error s!"parse error: amd_lds_dual_masked {archStr} {widthStr} {kindStr}"
   | ["amd_coalesce", bplStr, addrsStr] =>
       let parseArr64 (s : String) : Option (Array Nat) := do
         let ps := s.splitOn ","

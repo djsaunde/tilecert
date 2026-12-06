@@ -407,16 +407,32 @@ theorem singleLane_exec_site_bcf (arch : AmdGpuArch) (kind : AccessKind) (w : Am
   rw [checkAmdSiteBcf_eq_true_iff, hexec]
   exact maskedAmdLdsConflictFree_single_lane arch kind w c (amdSiteAddrFn va off)
 
+/-- Verified site-level bank-conflict check for dual-offset `ds_read2*`/`ds_write2*`. -/
+def checkAmdDualSiteBcf (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (st : AmdWaveState) (va : LaneVec64) (off0 off1 : Nat) : Bool :=
+  (fastMaskedAmdDualLdsStats arch kind w st.execMask (amdSiteAddrFn va off0) (amdSiteAddrFn va off1)).1
+
+theorem checkAmdDualSiteBcf_eq_true_iff (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (st : AmdWaveState) (va : LaneVec64) (off0 off1 : Nat) :
+    checkAmdDualSiteBcf arch kind w st va off0 off1 = true ↔
+      MaskedAmdDualLdsConflictFree arch kind w st.execMask (amdSiteAddrFn va off0) (amdSiteAddrFn va off1) :=
+  fastMaskedAmdDualLdsStats_bcf_iff arch kind w st.execMask (amdSiteAddrFn va off0) (amdSiteAddrFn va off1)
+
 /-- **Whole-Program Soundness Spec (`AllSlicedSitesBcf`):**
     Inductively asserts that every sliced `dsMem` instruction reached during symbolic/concrete
-    execution of `prog` from state `st` satisfies `MaskedAmdLdsConflictFree`. -/
+    execution of `prog` from state `st` satisfies `MaskedAmdLdsConflictFree` (for single-offset
+    `ds_read`/`ds_write`) or `MaskedAmdDualLdsConflictFree` (for dual-offset `ds_read2`/`ds_write2`). -/
 def AllSlicedSitesBcf (arch : AmdGpuArch) : AmdWaveState → List AmdInstr → Prop
   | _, [] => True
   | st, ins :: rest =>
       (match ins with
        | .dsMem _ w kind addrOp offs _ =>
            match st.evalOperand addrOp with
-           | some va => ∀ off ∈ offs, MaskedAmdLdsConflictFree arch kind w st.execMask (amdSiteAddrFn va off)
+           | some va =>
+               match offs with
+               | [o0, o1] => MaskedAmdDualLdsConflictFree arch kind w st.execMask
+                               (amdSiteAddrFn va o0) (amdSiteAddrFn va o1)
+               | _ => ∀ off ∈ offs, MaskedAmdLdsConflictFree arch kind w st.execMask (amdSiteAddrFn va off)
            | none => True
        | _ => True) ∧
       AllSlicedSitesBcf arch (stepAmdInstr st ins) rest
@@ -429,14 +445,18 @@ def checkAllSlicedSitesBcf (arch : AmdGpuArch) : AmdWaveState → List AmdInstr 
         match ins with
         | .dsMem _ w kind addrOp offs _ =>
             match st.evalOperand addrOp with
-            | some va => offs.all fun off => checkAmdSiteBcf arch kind w st va off
+            | some va =>
+                match offs with
+                | [o0, o1] => checkAmdDualSiteBcf arch kind w st va o0 o1
+                | _ => offs.all fun off => checkAmdSiteBcf arch kind w st va off
             | none => true
         | _ => true
       okHere && checkAllSlicedSitesBcf arch (stepAmdInstr st ins) rest
 
 /-- **End-to-End Whole-Program Soundness & Completeness Theorem:**
     `checkAllSlicedSitesBcf arch st prog = true` iff EVERY sliced LDS load/store site in `prog`
-    provably satisfies `MaskedAmdLdsConflictFree` under the exact 64-lane AMDGPU semantics. -/
+    provably satisfies `MaskedAmdLdsConflictFree` (or `MaskedAmdDualLdsConflictFree` for dual-offset
+    `ds_read2*`/`ds_write2*`) under the exact 64-lane AMDGPU semantics. -/
 theorem checkAllSlicedSitesBcf_eq_true_iff (arch : AmdGpuArch) (st : AmdWaveState)
     (prog : List AmdInstr) :
     checkAllSlicedSitesBcf arch st prog = true ↔ AllSlicedSitesBcf arch st prog := by
@@ -452,12 +472,22 @@ theorem checkAllSlicedSitesBcf_eq_true_iff (arch : AmdGpuArch) (st : AmdWaveStat
           cases h : st.evalOperand addrOp with
           | none => simp [h]
           | some va =>
-              simp only [h, List.all_eq_true]
-              constructor
-              · intro hall off hoff
-                exact (checkAmdSiteBcf_eq_true_iff arch kind w st va off).mp (hall off hoff)
-              · intro hall off hoff
-                exact (checkAmdSiteBcf_eq_true_iff arch kind w st va off).mpr (hall off hoff)
+              simp only [h]
+              match offs with
+              | [o0, o1] =>
+                  exact checkAmdDualSiteBcf_eq_true_iff arch kind w st va o0 o1
+              | [] =>
+                  simp
+              | [o0] =>
+                  simp only [List.all_cons, List.all_nil, Bool.and_true, List.mem_singleton, forall_eq]
+                  exact checkAmdSiteBcf_eq_true_iff arch kind w st va o0
+              | o0 :: o1 :: o2 :: tail =>
+                  simp only [List.all_eq_true]
+                  constructor
+                  · intro hall off hoff
+                    exact (checkAmdSiteBcf_eq_true_iff arch kind w st va off).mp (hall off hoff)
+                  · intro hall off hoff
+                    exact (checkAmdSiteBcf_eq_true_iff arch kind w st va off).mpr (hall off hoff)
       | _ => simp
 
 /-! ### 4. Native Compiled AMDGPU Assembly / Disassembly Parser & Fast Auditor -/
@@ -790,6 +820,8 @@ structure AmdSiteResult where
   activeLanes      : Nat
   inLoop           : Bool
   sampleAddrs      : Array Nat := #[]
+  offset1          : Option Nat := none
+  sampleAddrs1     : Array Nat := #[]
   deriving Repr
 
 structure AmdGlobalSiteResult where
@@ -1080,36 +1112,73 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
             let activeLanes := popcount64 execMask
             let inLp := loopFlags[pc]!
             let align := widthAlign w
-            for off in offs do
-              sitesTotal := sitesTotal + 1
-              sitesSliced := sitesSliced + 1
-              if activeLanes < 64 then maskedSites := maskedSites + 1
-              let addrFn : Fin 64 → Nat := fun l => (va[l.val]!.toNat + off) % 0x100000000
-              let (bcf, mw, ex) := fastMaskedAmdLdsStats arch kind w execMask addrFn
-              let mut alOk := true
-              if align > 1 then
-                for i in [0:64] do
-                  if execMask.testBit i && (va[i]!.toNat + off) % align != 0 then
-                    alOk := false
-              if !alOk then
-                sitesMis := sitesMis + 1
-                errors := errors.push s!"Misaligned LDS `{opcode}` at pc={pc} (offset={off}, required {align}B alignment)"
-              if bcf then sitesBcf := sitesBcf + 1
-              else
-                sitesConf := sitesConf + 1
-                if inLp then sitesHotConf := sitesHotConf + 1
-                let kindLbl := if kind == .store then "store" else "load"
-                errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w})"
-              let sampleArr : Array Nat :=
-                if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000) else #[]
-              sites := sites.push {
-                pc := pc, opcode := opcode, width := w, isStore := (kind == .store),
-                accessBytes := w.bytesPerAccess, offset := off,
-                maxWay := mw, excessWavefronts := ex,
-                bankConflictFree := bcf, aligned := alOk,
-                activeMask := execMask, activeLanes := activeLanes, inLoop := inLp,
-                sampleAddrs := sampleArr
-              }
+            match offs with
+            | [o0, o1] =>
+                -- Joint dual-offset `ds_read2*` / `ds_write2*` evaluation in one sub-wavefront phase
+                sitesTotal := sitesTotal + 1
+                sitesSliced := sitesSliced + 1
+                if activeLanes < 64 then maskedSites := maskedSites + 1
+                let addrFn0 : Fin 64 → Nat := fun l => (va[l.val]!.toNat + o0) % 0x100000000
+                let addrFn1 : Fin 64 → Nat := fun l => (va[l.val]!.toNat + o1) % 0x100000000
+                let (bcf, mw, ex) := fastMaskedAmdDualLdsStats arch kind w execMask addrFn0 addrFn1
+                let mut alOk := true
+                if align > 1 then
+                  for i in [0:64] do
+                    if execMask.testBit i &&
+                        (((va[i]!.toNat + o0) % align != 0) || ((va[i]!.toNat + o1) % align != 0)) then
+                      alOk := false
+                if !alOk then
+                  sitesMis := sitesMis + 1
+                  errors := errors.push s!"Misaligned LDS `{opcode}` at pc={pc} (offset0={o0}, offset1={o1}, required {align}B alignment)"
+                if bcf then sitesBcf := sitesBcf + 1
+                else
+                  sitesConf := sitesConf + 1
+                  if inLp then sitesHotConf := sitesHotConf + 1
+                  let kindLbl := if kind == .store then "store" else "load"
+                  errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w}, dual offsets {o0}/{o1})"
+                let sampleArr0 : Array Nat :=
+                  if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + o0) % 0x100000000) else #[]
+                let sampleArr1 : Array Nat :=
+                  if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + o1) % 0x100000000) else #[]
+                sites := sites.push {
+                  pc := pc, opcode := opcode, width := w, isStore := (kind == .store),
+                  accessBytes := w.bytesPerAccess * 2, offset := o0, offset1 := some o1,
+                  maxWay := mw, excessWavefronts := ex,
+                  bankConflictFree := bcf, aligned := alOk,
+                  activeMask := execMask, activeLanes := activeLanes, inLoop := inLp,
+                  sampleAddrs := sampleArr0, sampleAddrs1 := sampleArr1
+                }
+            | _ =>
+                for off in offs do
+                  sitesTotal := sitesTotal + 1
+                  sitesSliced := sitesSliced + 1
+                  if activeLanes < 64 then maskedSites := maskedSites + 1
+                  let addrFn : Fin 64 → Nat := fun l => (va[l.val]!.toNat + off) % 0x100000000
+                  let (bcf, mw, ex) := fastMaskedAmdLdsStats arch kind w execMask addrFn
+                  let mut alOk := true
+                  if align > 1 then
+                    for i in [0:64] do
+                      if execMask.testBit i && (va[i]!.toNat + off) % align != 0 then
+                        alOk := false
+                  if !alOk then
+                    sitesMis := sitesMis + 1
+                    errors := errors.push s!"Misaligned LDS `{opcode}` at pc={pc} (offset={off}, required {align}B alignment)"
+                  if bcf then sitesBcf := sitesBcf + 1
+                  else
+                    sitesConf := sitesConf + 1
+                    if inLp then sitesHotConf := sitesHotConf + 1
+                    let kindLbl := if kind == .store then "store" else "load"
+                    errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w})"
+                  let sampleArr : Array Nat :=
+                    if bcf then (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000) else #[]
+                  sites := sites.push {
+                    pc := pc, opcode := opcode, width := w, isStore := (kind == .store),
+                    accessBytes := w.bytesPerAccess, offset := off,
+                    maxWay := mw, excessWavefronts := ex,
+                    bankConflictFree := bcf, aligned := alOk,
+                    activeMask := execMask, activeLanes := activeLanes, inLoop := inLp,
+                    sampleAddrs := sampleArr
+                  }
         if kind == .load then
           if let some rng := dstInv? then
             for i in [rng.lo : min (rng.hi + 1) (match rng.kind with | .vgpr => vregs.size | .sgpr => sregs.size)] do
@@ -1490,12 +1559,22 @@ def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : St
       let kindCtor := if s.isStore then ".store" else ".load"
       let wCtor := amdWidthLeanCtor s.width
       let arrStr := String.intercalate ", " (s.sampleAddrs.toList.map toString)
-      let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_off{s.offset}_bcf"
-      lines := lines.push s!"/-- Verified AMDGPU `{s.opcode}` at pc={s.pc} (offset={s.offset}, active_lanes={s.activeLanes}). -/"
-      lines := lines.push s!"theorem {thmName} :"
-      lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]!) :="
-      lines := lines.push s!"  (fastMaskedAmdLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
-      lines := lines.push ""
+      if s.sampleAddrs1.size == 64 then
+        let arrStr1 := String.intercalate ", " (s.sampleAddrs1.toList.map toString)
+        let off1Val := s.offset1.getD 0
+        let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_off{s.offset}_{off1Val}_dual_bcf"
+        lines := lines.push s!"/-- Verified dual-offset AMDGPU `{s.opcode}` at pc={s.pc} (offsets={s.offset}/{off1Val}, active_lanes={s.activeLanes}). -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    MaskedAmdDualLdsConflictFree {archCtor} {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]!) (fun l => #[{arrStr1}][l.val]!) :="
+        lines := lines.push s!"  (fastMaskedAmdDualLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {s.activeMask} _ _).mp (by decide)"
+        lines := lines.push ""
+      else
+        let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_off{s.offset}_bcf"
+        lines := lines.push s!"/-- Verified AMDGPU `{s.opcode}` at pc={s.pc} (offset={s.offset}, active_lanes={s.activeLanes}). -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]!) :="
+        lines := lines.push s!"  (fastMaskedAmdLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
+        lines := lines.push ""
       emitted := emitted + 1
     kIdx := kIdx + 1
   lines := lines.push "end TileCert.Cert.AmdGpu"

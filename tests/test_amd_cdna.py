@@ -474,5 +474,61 @@ bad_hot_loop:
     assert r_lean.returncode == 0, f"Emitted AMD cert failed Lean kernel check:\n{r_lean.stdout}\n{r_lean.stderr}"
 
 
+def test_amd_dual_offset_ds_read2_joint_phasing_and_cert(tmp_path):
+    """Verify joint dual-offset `ds_read2_b32` phasing: catches cross-offset conflicts AND
+    avoids false positives across 16-lane phase boundaries on CDNA3, with kernel-checked cert."""
+    lean_cli = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
+    isa_file = tmp_path / "cdna3_dual.s"
+    isa_file.write_text("""
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx942"
+\t.globl\tdual_clean_phase_split
+dual_clean_phase_split:
+\t; addr = (lane & 15) * 4 + (lane >> 4) * 128
+\t; offset0:0 (0B) -> banks 0..15; offset1:16 (64B) -> banks 16..31 in EVERY 16-lane phase!
+\t; Splitting into two b32 (32-lane) checks would FALSELY conflict lanes 0..15 vs 16..31.
+\tv_and_b32_e32 v1, 15, v0
+\tv_lshlrev_b32_e32 v2, 2, v1
+\tv_lshrrev_b32_e32 v3, 4, v0
+\tv_lshl_add_u32 v4, v3, 7, v2
+\tds_read2_b32 v[6:7], v4 offset0:0 offset1:16
+\ts_endpgm
+.Lfunc_end0:
+
+\t.globl\tdual_cross_offset_conflict
+dual_cross_offset_conflict:
+\t; addr = lane * 4: offset0:0 -> banks 0..15, offset1:32 (128B) -> banks 0..15 AGAIN -> 2-way cross-offset conflict!
+\t; Checking offset0 and offset1 independently would MISS this conflict (false negative!).
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tds_read2_b32 v[6:7], v1 offset0:0 offset1:32
+\ts_endpgm
+.Lfunc_end1:
+""")
+    # Check native Lean verifier
+    r = subprocess.run([lean_cli, "audit-amdgpu", str(isa_file), "--json"], capture_output=True, text=True)
+    assert r.returncode == 1
+    by_name = {k["name"]: k for k in json.loads(r.stdout)["kernels"]}
+    assert by_name["dual_clean_phase_split"]["ok"] is True
+    assert by_name["dual_clean_phase_split"]["lds_sites_verified_bcf"] == 1
+    assert by_name["dual_cross_offset_conflict"]["ok"] is False
+    assert by_name["dual_cross_offset_conflict"]["lds_sites_bank_conflicts"] == 1
+    assert by_name["dual_cross_offset_conflict"]["lds_site_reports"][0]["max_way"] == 2
+
+    # Check bit-exact Python + Lean oracle parity
+    py_audits = {k.name: k for k in audit_amdgpu_module(isa_file.read_text(), use_lean=True, lean_oracle_path=LEAN_ORACLE)}
+    assert py_audits["dual_clean_phase_split"].ok is True
+    assert py_audits["dual_clean_phase_split"].lds_site_reports[0].lean_verified is True
+    assert py_audits["dual_cross_offset_conflict"].ok is False
+    assert py_audits["dual_cross_offset_conflict"].lds_site_reports[0].max_way == 2
+    assert py_audits["dual_cross_offset_conflict"].lds_site_reports[0].lean_verified is True
+
+    # Kernel-check emitted MaskedAmdDualLdsConflictFree certificate
+    cert_path = tmp_path / "DualAmdCert.lean"
+    subprocess.run([lean_cli, "audit-amdgpu", str(isa_file), "--emit-cert", str(cert_path)], capture_output=True, text=True)
+    cert_txt = cert_path.read_text()
+    assert "MaskedAmdDualLdsConflictFree" in cert_txt
+    r_lean = subprocess.run(["lake", "env", "lean", str(cert_path)], cwd=REPO_ROOT, capture_output=True, text=True)
+    assert r_lean.returncode == 0, f"Emitted dual-offset cert failed Lean check:\n{r_lean.stdout}\n{r_lean.stderr}"
+
+
 
 

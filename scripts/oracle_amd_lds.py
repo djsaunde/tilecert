@@ -105,6 +105,34 @@ def ref_amd_write_collision(width: str, mask: int, addrs: list[int]) -> tuple[in
     return cf, max_w, col_w
 
 
+def ref_amd_lds_dual_masked(
+    arch: str, width: str, kind: str, mask: int, addrs0: list[int], addrs1: list[int]
+) -> tuple[int, int, int]:
+    _ = kind
+    num_banks, wmap = ARCH_SPECS[arch]
+    dual_w = "b64" if width in ("b8", "b16", "b32") else "b128"
+    num_phases, lanes_per_phase, _, _ = wmap[dual_w]
+    _, _, words_per_lane, _ = wmap[width]
+    max_way = 1
+    excess = 0
+    for p in range(num_phases):
+        bank_words: dict[int, set[int]] = defaultdict(set)
+        for k in range(lanes_per_phase):
+            lane = p * lanes_per_phase + k
+            if not ((mask >> lane) & 1):
+                continue
+            for base_a in (addrs0[lane], addrs1[lane]):
+                base_w = base_a // 4
+                for j in range(words_per_lane):
+                    w = base_w + j
+                    bank_words[w % num_banks].add(w)
+        pmw = max((len(ws) for ws in bank_words.values()), default=1)
+        max_way = max(max_way, pmw)
+        excess += pmw - 1
+    bcf = 1 if max_way == 1 else 0
+    return bcf, max_way, excess
+
+
 def ref_amd_coalesce64(bpl: int, addrs: list[int]) -> int:
     lines: set[int] = set()
     for a in addrs:
@@ -184,6 +212,23 @@ def main() -> int:
             addrs = [rng.randrange(0, 128) * 4 for _ in range(64)]
             wc_cases.append((w, m, addrs))
 
+    dual_cases: list[tuple[str, str, str, int, list[int], list[int]]] = []
+    for arch in ("cdna3", "cdna4"):
+        for w in ("b32", "b64"):
+            for kind in ("load", "store"):
+                # Clean non-overlapping dual offsets (16 lanes x 2 words = 32 banks on CDNA3)
+                dual_cases.append((arch, w, kind, full64, [l * 8 for l in range(64)], [l * 8 + 4 for l in range(64)]))
+                # Cross-offset conflict: off0 hits banks 0..15, off1 = off0 + 128 hits banks 0..15 again!
+                dual_cases.append((arch, w, kind, full64, [l * 4 for l in range(64)], [l * 4 + 128 for l in range(64)]))
+                # 16-lane phase boundary: lanes 0..15 and 16..31 are in DIFFERENT phases of ds_read2_b32 on CDNA3!
+                dual_cases.append((arch, w, kind, full64, [(l % 16) * 4 + (l // 16) * 128 for l in range(64)], [(l % 16) * 4 + 64 + (l // 16) * 128 for l in range(64)]))
+                for _ in range(25):
+                    m = rng.getrandbits(64)
+                    a0 = [rng.randrange(0, 256) * 4 for _ in range(64)]
+                    off = rng.choice([4, 8, 64, 128, 256])
+                    a1 = [x + off for x in a0]
+                    dual_cases.append((arch, w, kind, m, a0, a1))
+
     lines_in = []
     for arch, w, addrs in lds_cases:
         lines_in.append(f"amd_lds\t{arch}\t{w}\t" + ",".join(map(str, addrs)))
@@ -193,6 +238,13 @@ def main() -> int:
         lines_in.append(f"amd_lds_masked\t{arch}\t{w}\t{kind}\t{m}\t" + ",".join(map(str, addrs)))
     for w, m, addrs in wc_cases:
         lines_in.append(f"amd_lds_write_collision\t{w}\t{m}\t" + ",".join(map(str, addrs)))
+    for arch, w, kind, m, a0, a1 in dual_cases:
+        lines_in.append(
+            f"amd_lds_dual_masked\t{arch}\t{w}\t{kind}\t{m}\t"
+            + ",".join(map(str, a0))
+            + "\t"
+            + ",".join(map(str, a1))
+        )
 
     res = subprocess.run([str(ORACLE_BIN), "batch"], input="\n".join(lines_in) + "\n", text=True, capture_output=True)
     if res.returncode != 0:
@@ -200,7 +252,7 @@ def main() -> int:
         return 2
 
     out_lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-    assert len(out_lines) == len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases)
+    assert len(out_lines) == len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases) + len(dual_cases)
 
     mism = 0
     for i, (arch, w, addrs) in enumerate(lds_cases):
@@ -238,15 +290,25 @@ def main() -> int:
             if mism <= 5:
                 print(f"WRITE COLLISION MISMATCH #{t} ({w}): Lean={got} vs Ref={exp}", file=sys.stderr)
 
+    off4 = off3 + len(wc_cases)
+    for d, (arch, w, kind, m, a0, a1) in enumerate(dual_cases):
+        got = tuple(map(int, out_lines[off4 + d].split(",")))
+        exp = ref_amd_lds_dual_masked(arch, w, kind, m, a0, a1)
+        if got != exp:
+            mism += 1
+            if mism <= 5:
+                print(f"DUAL LDS MISMATCH #{d} ({arch}, {w}, {kind}): Lean={got} vs Ref={exp}", file=sys.stderr)
+
     if mism:
         print(f"FAIL: {mism} mismatches", file=sys.stderr)
         return 1
 
-    total = len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases)
+    total = len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases) + len(dual_cases)
     print(
         f"PASS: {total}/{total} "
         f"AMD CDNA3/CDNA4 checks matched 100% "
-        f"(lds={len(lds_cases)}, coalesce64={len(coal_cases)}, masked={len(masked_cases)}, write_collision={len(wc_cases)})."
+        f"(lds={len(lds_cases)}, coalesce64={len(coal_cases)}, masked={len(masked_cases)}, "
+        f"write_collision={len(wc_cases)}, dual={len(dual_cases)})."
     )
     return 0
 

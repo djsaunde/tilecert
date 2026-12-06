@@ -116,6 +116,14 @@ def phaseLane (arch : AmdGpuArch) (w : AmdLdsWidth)
     have h3 : w.numPhases arch * w.lanesPerPhase arch = 64 := phases_mul_lanes_eq_64 arch w
     omega⟩
 
+/-- Effective joint access width governing sub-wavefront phasing for dual-offset
+    `ds_read2_*` / `ds_write2_*` (and `st64`) instructions:
+    - `ds_read2_b32` / `ds_write2_b32`: 2 × 4B = 8B/lane → `.b64` phasing (`4×16` on CDNA3, `2×32` on CDNA4)
+    - `ds_read2_b64` / `ds_write2_b64`: 2 × 8B = 16B/lane → `.b128` phasing (`8×8` on CDNA3, `4×16` on CDNA4) -/
+def dualWidth : AmdLdsWidth → AmdLdsWidth
+  | .b8 | .b16 | .b32 => .b64
+  | .b64 | .b96 | .b128 => .b128
+
 end AmdLdsWidth
 
 /-- 32-bit dword address of the `j`-th word accessed starting at `byteAddr`. -/
@@ -1061,5 +1069,128 @@ theorem fastMaskedAmdLdsStrictStoreStats_iff (arch : AmdGpuArch) (w : AmdLdsWidt
                  amdBankOf arch (addr (w.phaseLane arch p kj2.1)) kj2.2.val := congrArg Fin.val hbk
     rcases h p kj1.1 kj2.1 kj1.2 kj2.2 ha1 ha2 hbVal with ⟨hk, hj⟩
     exact Prod.ext hk hj
+
+/-! ### Joint Dual-Offset `ds_read2_*` / `ds_write2_*` Model & Soundness Theorem -/
+
+/-- Select offset-0 (`false`) or offset-1 (`true`) byte address for a dual-offset LDS instruction. -/
+@[inline] def amdDualAddr (addr0 addr1 : Fin 64 → Nat) (side : Bool) (l : Fin 64) : Nat :=
+  if side then addr1 l else addr0 l
+
+/-- Joint phase bank-conflict freedom for dual-offset AMDGPU `ds_read2_*` / `ds_write2_*`
+    (and `st64` variants): each active lane in phase `p` issues BOTH `addr0` and `addr1`
+    in the SAME sub-wavefront phase (`w.dualWidth`: `4×16` on CDNA3 / `2×32` on CDNA4 for `b32`,
+    `8×8` on CDNA3 / `4×16` on CDNA4 for `b64`). Cross-offset same-bank accesses to distinct
+    32-bit dwords conflict. -/
+def MaskedAmdDualPhaseConflictFree (arch : AmdGpuArch) (_kind : AccessKind) (w : AmdLdsWidth)
+    (mask : Nat) (addr0 addr1 : Fin 64 → Nat) (p : Fin (w.dualWidth.numPhases arch)) : Prop :=
+  ∀ (k1 k2 : Fin (w.dualWidth.lanesPerPhase arch)) (s1 s2 : Bool) (j1 j2 : Fin w.wordsPerLane),
+    laneActive64 mask (w.dualWidth.phaseLane arch p k1) = true →
+    laneActive64 mask (w.dualWidth.phaseLane arch p k2) = true →
+    amdBankOf arch (amdDualAddr addr0 addr1 s1 (w.dualWidth.phaseLane arch p k1)) j1.val =
+      amdBankOf arch (amdDualAddr addr0 addr1 s2 (w.dualWidth.phaseLane arch p k2)) j2.val →
+    amdWordAddr (amdDualAddr addr0 addr1 s1 (w.dualWidth.phaseLane arch p k1)) j1.val =
+      amdWordAddr (amdDualAddr addr0 addr1 s2 (w.dualWidth.phaseLane arch p k2)) j2.val
+
+def MaskedAmdDualLdsConflictFree (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (mask : Nat) (addr0 addr1 : Fin 64 → Nat) : Prop :=
+  ∀ p : Fin (w.dualWidth.numPhases arch),
+    MaskedAmdDualPhaseConflictFree arch kind w mask addr0 addr1 p
+
+/-- Active `(bank, wordAddr)` pairs for phase `p` of a dual-offset `ds_read2*`/`ds_write2*` instruction. -/
+def amdDualPhaseEntries (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (addr0 addr1 : Fin 64 → Nat) (p : Fin (w.dualWidth.numPhases arch)) :
+    List (Fin arch.numBanks × Nat) :=
+  (List.finRange (w.dualWidth.lanesPerPhase arch)).flatMap fun k =>
+    let l := w.dualWidth.phaseLane arch p k
+    if laneActive64 mask l then
+      ([false, true] : List Bool).flatMap fun s =>
+        (List.finRange w.wordsPerLane).map fun j =>
+          let wa := amdWordAddr (amdDualAddr addr0 addr1 s l) j.val
+          (⟨wa % arch.numBanks, Nat.mod_lt _ (amdNumBanks_pos arch)⟩, wa)
+    else []
+
+/-- Single-pass `O(lanes × 2 × words)` verified evaluator for dual-offset `ds_read2*`/`ds_write2*`. -/
+def fastMaskedAmdDualLdsStats (arch : AmdGpuArch) (_kind : AccessKind) (w : AmdLdsWidth)
+    (mask : Nat) (addr0 addr1 : Fin 64 → Nat) : Bool × Nat × Nat :=
+  let (mw, ex) :=
+    (List.finRange (w.dualWidth.numPhases arch)).foldl (fun (accMw, accEx) p =>
+      let entries := amdDualPhaseEntries arch w mask addr0 addr1 p
+      let pm := phaseLoadMaxWay arch.numBanks entries
+      (max accMw pm, accEx + (pm - 1))) (1, 0)
+  (mw == 1, mw, ex)
+
+private theorem amdDualPhaseEntries_mem (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat)
+    (addr0 addr1 : Fin 64 → Nat) (p : Fin (w.dualWidth.numPhases arch))
+    (e : Fin arch.numBanks × Nat) :
+    e ∈ amdDualPhaseEntries arch w mask addr0 addr1 p ↔
+      ∃ (k : Fin (w.dualWidth.lanesPerPhase arch)) (s : Bool) (j : Fin w.wordsPerLane),
+        laneActive64 mask (w.dualWidth.phaseLane arch p k) = true ∧
+        e.1.val = amdBankOf arch (amdDualAddr addr0 addr1 s (w.dualWidth.phaseLane arch p k)) j.val ∧
+        e.2 = amdWordAddr (amdDualAddr addr0 addr1 s (w.dualWidth.phaseLane arch p k)) j.val := by
+  unfold amdDualPhaseEntries
+  simp only [List.mem_flatMap, List.mem_finRange, true_and]
+  constructor
+  · rintro ⟨k, hk⟩
+    by_cases ha : laneActive64 mask (w.dualWidth.phaseLane arch p k) = true
+    · simp only [ha, ite_true, List.mem_flatMap, List.mem_map, List.mem_finRange, true_and] at hk
+      rcases hk with ⟨s, _, j, rfl⟩
+      exact ⟨k, s, j, ha, rfl, rfl⟩
+    · simp [ha] at hk
+  · rintro ⟨k, s, j, ha, hb, hw⟩
+    refine ⟨k, ?_⟩
+    simp only [ha, ite_true, List.mem_flatMap, List.mem_map, List.mem_finRange, true_and]
+    refine ⟨s, by cases s <;> simp, j, ?_⟩
+    apply Prod.ext
+    · apply Fin.ext; exact hb.symm
+    · exact hw.symm
+
+/-- **End-to-End Fast-Checker Refinement Theorem (Dual-Offset `ds_read2*`/`ds_write2*`):**
+    `fastMaskedAmdDualLdsStats` returns `isConflictFree = true` iff `MaskedAmdDualLdsConflictFree` holds. -/
+theorem fastMaskedAmdDualLdsStats_bcf_iff (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (addr0 addr1 : Fin 64 → Nat) :
+    (fastMaskedAmdDualLdsStats arch kind w mask addr0 addr1).1 = true ↔
+      MaskedAmdDualLdsConflictFree arch kind w mask addr0 addr1 := by
+  unfold fastMaskedAmdDualLdsStats
+  dsimp only
+  rw [beq_iff_eq]
+  let f : Fin (w.dualWidth.numPhases arch) → Nat := fun p =>
+    phaseLoadMaxWay arch.numBanks (amdDualPhaseEntries arch w mask addr0 addr1 p)
+  have hfge : ∀ p ∈ List.finRange (w.dualWidth.numPhases arch), f p ≥ 1 := fun p _ =>
+    phaseLoadMaxWay_ge_one arch.numBanks _
+  have hfold := foldl_max_ge_one f (List.finRange (w.dualWidth.numPhases arch)) 1 0 (Nat.le_refl 1) hfge
+  change ((List.finRange (w.dualWidth.numPhases arch)).foldl (fun (m, e) p => (max m (f p), e + (f p - 1))) (1, 0)).1 = 1 ↔ _
+  rw [hfold.2]
+  simp only [true_and, List.mem_finRange, forall_const]
+  unfold MaskedAmdDualLdsConflictFree MaskedAmdDualPhaseConflictFree
+  constructor
+  · intro h p k1 k2 s1 s2 j1 j2 ha1 ha2 hbank
+    have hp1 := h p
+    dsimp only [f] at hp1
+    rw [phaseLoadMaxWay_eq_one_iff] at hp1
+    have he1 : (⟨amdBankOf arch (amdDualAddr addr0 addr1 s1 (w.dualWidth.phaseLane arch p k1)) j1.val,
+                 Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
+                amdWordAddr (amdDualAddr addr0 addr1 s1 (w.dualWidth.phaseLane arch p k1)) j1.val) ∈
+                amdDualPhaseEntries arch w mask addr0 addr1 p :=
+      (amdDualPhaseEntries_mem arch w mask addr0 addr1 p _).mpr ⟨k1, s1, j1, ha1, rfl, rfl⟩
+    have he2 : (⟨amdBankOf arch (amdDualAddr addr0 addr1 s2 (w.dualWidth.phaseLane arch p k2)) j2.val,
+                 Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
+                amdWordAddr (amdDualAddr addr0 addr1 s2 (w.dualWidth.phaseLane arch p k2)) j2.val) ∈
+                amdDualPhaseEntries arch w mask addr0 addr1 p :=
+      (amdDualPhaseEntries_mem arch w mask addr0 addr1 p _).mpr ⟨k2, s2, j2, ha2, rfl, rfl⟩
+    exact hp1 _ he1 _ he2 (Fin.ext hbank)
+  · intro h p
+    dsimp only [f]
+    rw [phaseLoadMaxWay_eq_one_iff]
+    intro e1 he1 e2 he2 hbk
+    rcases (amdDualPhaseEntries_mem arch w mask addr0 addr1 p e1).mp he1 with ⟨k1, s1, j1, ha1, hb1, hw1⟩
+    rcases (amdDualPhaseEntries_mem arch w mask addr0 addr1 p e2).mp he2 with ⟨k2, s2, j2, ha2, hb2, hw2⟩
+    rw [hw1, hw2]
+    exact h p k1 k2 s1 s2 j1 j2 ha1 ha2 (by rw [← hb1, ← hb2, hbk])
+
+instance instDecidableMaskedAmdDualLdsConflictFree (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (addr0 addr1 : Fin 64 → Nat) :
+    Decidable (MaskedAmdDualLdsConflictFree arch kind w mask addr0 addr1) :=
+  decidable_of_iff ((fastMaskedAmdDualLdsStats arch kind w mask addr0 addr1).1 = true)
+    (fastMaskedAmdDualLdsStats_bcf_iff arch kind w mask addr0 addr1)
 
 end TileCert.Hardware

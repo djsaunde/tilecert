@@ -222,7 +222,7 @@ def canonicalTmaModesForArch (arch : GpuArch) : List TmaSwizzleMode :=
   match arch with
   | .sm100 => [.b128_16B, .b64, .b32, .b128_32B, .b128_64B, .disable]
   | .sm90 | .sm120 => [.b128_16B, .b64, .b32, .disable]
-  | .sm80 | .sm89 => []
+  | .sm80 | .sm86 | .sm89 => []
 
 /-- Minimum `MBase` such that `2^M ≥ alignBytes`. -/
 private def minMForAlign (alignBytes : Nat) : Nat :=
