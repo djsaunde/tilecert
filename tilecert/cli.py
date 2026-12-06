@@ -129,26 +129,77 @@ def _audit_to_dict(a: Any, source: str, arch: str) -> Dict[str, Any]:
     }
 
 
+def _site_location_for_msg(rec: Dict[str, Any], msg: str) -> Tuple[str, Optional[int], Optional[str]]:
+    """Match an error/warning string to a site's DWARF source_file/source_line & impact_tier if present."""
+    src = rec.get("source", "")
+    sites = rec.get("smem_site_reports") or rec.get("lds_site_reports") or rec.get("sites") or []
+    for s in sites:
+        op = s.get("opcode", "")
+        if op and op in msg:
+            sf = s.get("source_file") or src
+            sl = s.get("source_line")
+            tier = s.get("impact_tier")
+            return sf, sl if isinstance(sl, int) and sl > 0 else None, tier
+    return src, None, None
+
+
 def _to_sarif(records: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Build a SARIF 2.1.0 report for GitHub Code Scanning / CI integration."""
     results: List[Dict[str, Any]] = []
     for rec in records:
-        src = rec["source"]
         kname = rec["name"]
-        for err in rec["errors"]:
-            results.append({
+        for err in rec.get("errors", []):
+            sf, sl, tier = _site_location_for_msg(rec, err)
+            phys: Dict[str, Any] = {"artifactLocation": {"uri": sf}}
+            if sl is not None:
+                phys["region"] = {"startLine": sl}
+            entry: Dict[str, Any] = {
                 "ruleId": "tilecert/memory-layout-error",
                 "level": "error",
                 "message": {"text": f"[{kname}] {err}"},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": src}}}],
-            })
-        for warn in rec["warnings"]:
-            results.append({
+                "locations": [{"physicalLocation": phys}],
+            }
+            if tier:
+                entry["properties"] = {"impactTier": tier}
+            results.append(entry)
+        for warn in rec.get("warnings", []):
+            sf, sl, tier = _site_location_for_msg(rec, warn)
+            phys = {"artifactLocation": {"uri": sf}}
+            if sl is not None:
+                phys["region"] = {"startLine": sl}
+            entry = {
                 "ruleId": "tilecert/memory-layout-warning",
                 "level": "warning",
                 "message": {"text": f"[{kname}] {warn}"},
-                "locations": [{"physicalLocation": {"artifactLocation": {"uri": src}}}],
-            })
+                "locations": [{"physicalLocation": phys}],
+            }
+            if tier:
+                entry["properties"] = {"impactTier": tier}
+            results.append(entry)
+        # Emit per-site PTX bank conflicts as SARIF warnings (when not already in errors)
+        if rec.get("backend") != "amdgpu":
+            err_blob = "\n".join(rec.get("errors", []))
+            for s in rec.get("smem_site_reports", []):
+                mw = s.get("max_way", 1)
+                if isinstance(mw, int) and mw > 1:
+                    op = s.get("opcode", "smem")
+                    if op in err_blob and "bank conflict" in err_blob:
+                        continue
+                    sf = s.get("source_file") or rec.get("source", "")
+                    sl = s.get("source_line")
+                    tier = s.get("impact_tier")
+                    phys = {"artifactLocation": {"uri": sf}}
+                    if isinstance(sl, int) and sl > 0:
+                        phys["region"] = {"startLine": sl}
+                    entry = {
+                        "ruleId": "tilecert/memory-layout-warning",
+                        "level": "warning",
+                        "message": {"text": f"[{kname}] {mw}-way bank conflict at {op}"},
+                        "locations": [{"physicalLocation": phys}],
+                    }
+                    if tier:
+                        entry["properties"] = {"impactTier": tier}
+                    results.append(entry)
     return {
         "version": "2.1.0",
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
@@ -347,6 +398,7 @@ def _cmd_audit_ptx_or_binary(argv: list[str], prog: str) -> int:
     p.add_argument("--no-smem-sites", action="store_true", help="Skip per-site symbolic SMEM slicing")
     p.add_argument("--json", dest="json_out", default=None, help="Write JSON audit report to path")
     p.add_argument("--sarif", dest="sarif_out", default=None, help="Write SARIF 2.1.0 report to path")
+    p.add_argument("--baseline", dest="baseline_path", default=None, help="Diff against baseline JSON and fail only on new findings")
     p.add_argument("--strict", action="store_true", help="Exit 1 on warnings as well as errors")
     p.add_argument("--quiet", action="store_true", help="Suppress per-kernel stdout lines")
     args = p.parse_args(argv)
@@ -382,6 +434,25 @@ def _cmd_audit_ptx_or_binary(argv: list[str], prog: str) -> int:
         os.makedirs(os.path.dirname(os.path.abspath(args.json_out)), exist_ok=True)
         with open(args.json_out, "w") as f:
             json.dump(all_records, f, indent=2)
+
+    if args.baseline_path:
+        from tilecert.baseline import diff_against_baseline, findings_to_sarif, load_baseline
+
+        base_rep = load_baseline(args.baseline_path)
+        diff = diff_against_baseline(all_records, base_rep)
+        if args.sarif_out:
+            os.makedirs(os.path.dirname(os.path.abspath(args.sarif_out)), exist_ok=True)
+            with open(args.sarif_out, "w") as f:
+                json.dump(findings_to_sarif(diff["new_findings"]), f, indent=2)
+        if not args.quiet:
+            print(
+                f"BASELINE_DIFF: new={len(diff['new_findings'])} "
+                f"resolved={len(diff['resolved_findings'])} unchanged={diff['unchanged_count']}"
+            )
+        if had_tool_error:
+            return 2
+        return 0 if diff["passed"] else 1
+
     if args.sarif_out:
         os.makedirs(os.path.dirname(os.path.abspath(args.sarif_out)), exist_ok=True)
         with open(args.sarif_out, "w") as f:
@@ -660,6 +731,7 @@ def _first_positional(argv: List[str]) -> Optional[str]:
         "--read-expr", "--iv-bound", "--layout", "--kernel", "--compiler", "--std",
         "--block", "--smem", "-I", "--include", "-D", "--define", "--json", "--sarif",
         "--sf", "--fmt", "--mn", "--k", "--batches", "--stride-sfk", "--buf-bytes",
+        "--baseline",
     }
     i = 0
     while i < len(argv):
@@ -740,7 +812,7 @@ def _cmd_optimize(argv: List[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print("Usage: tilecert optimize <target.ptx | flags>")
         print("  tilecert optimize --layout \"<expr>\" [--arch sm90|sm100] [--width <w>] [--access-mode col|linear] [--out-hpp F] [--out-lean F]")
-        print("  tilecert optimize --rows R --cols C --elem-bytes E [--arch sm80|sm90|sm100] [--width b32|b64|b128|ldmatrix_x4] [--out-lean F]")
+        print("  tilecert optimize --rows R --cols C --elem-bytes E [--arch sm80|sm90|sm100|cdna3|cdna4|cdna34|gfx942|gfx950] [--width b32|b64|b128|ldmatrix_x4] [--out-hpp F] [--out-lean F]")
         print("  tilecert optimize --ptx-expr \"<sexpr>\" [--arch sm90|sm100] [--width <w>] [--out-lean F]")
         print("  tilecert optimize <file.ptx> [--arch sm_90a|sm_100a]")
         return 0

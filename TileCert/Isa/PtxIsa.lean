@@ -432,9 +432,9 @@ private def stripPtxComments (ptx : String) : String := Id.run do
 private def ptxTypeBytes (t : String) : Nat :=
   let s := if t.startsWith "." then (t.drop 1).toString else t
   match s with
-  | "b8" | "u8" | "s8" => 1
-  | "b16" | "u16" | "s16" | "f16" => 2
-  | "b32" | "u32" | "s32" | "f32" => 4
+  | "b8" | "u8" | "s8" | "e4m3" | "e5m2" | "pred" => 1
+  | "b16" | "u16" | "s16" | "f16" | "bf16" => 2
+  | "b32" | "u32" | "s32" | "f32" | "tf32" => 4
   | "b64" | "u64" | "s64" | "f64" => 8
   | "b128" | "v4" => 16
   | _ => 4
@@ -505,13 +505,15 @@ private def parseAddrBracket (tok : String) : (String × Int) :=
   else (inner, 0)
 
 structure RawPtxInst where
-  opcode  : String
-  dst     : Option String
-  srcs    : Array String
-  pred    : Option String
-  isLabel : Bool
-  label   : String
-  raw     : String
+  opcode     : String
+  dst        : Option String
+  srcs       : Array String
+  pred       : Option String
+  isLabel    : Bool
+  label      : String
+  raw        : String
+  sourceFile : Option String := none
+  sourceLine : Option Nat := none
   deriving Repr, Inhabited
 
 structure PtxSmemDecl where
@@ -536,14 +538,25 @@ private def parseSmemDecl? (ln : String) : Option PtxSmemDecl := Id.run do
   let (_, rest0) := splitFirstWsPtx s
   let mut cur := rest0
   let mut alignB := 1
-  if cur.startsWith ".align" then
-    let (_, r1) := splitFirstWsPtx cur
-    let (alTok, r2) := splitFirstWsPtx r1
-    if let some a := parseNatHexDec? alTok then alignB := a
-    cur := r2
+  let mut vecLen := 1
+  let mut doneMods := false
+  while !doneMods do
+    let (tok, rest) := splitFirstWsPtx cur
+    if tok == ".align" then
+      let (alTok, r2) := splitFirstWsPtx rest
+      if let some a := parseNatHexDec? alTok then alignB := a
+      cur := r2
+    else if tok == ".v2" then
+      vecLen := 2; cur := rest
+    else if tok == ".v4" then
+      vecLen := 4; cur := rest
+    else if tok == ".v8" then
+      vecLen := 8; cur := rest
+    else
+      doneMods := true
   let (tyTok, r3) := splitFirstWsPtx cur
   if !tyTok.startsWith "." then return none
-  let eb := ptxTypeBytes tyTok
+  let eb := vecLen * ptxTypeBytes tyTok
   let restName := trimS r3
   if restName.isEmpty then return none
   match restName.splitOn "[" with
@@ -561,6 +574,65 @@ private def parseSmemDecl? (ln : String) : Option PtxSmemDecl := Id.run do
       | some c => return some { name := n, elemBytes := eb, count := c, totalBytes := eb * c, alignBytes := alignB, isExtern := false }
       | none => return none
   | _ => return none
+
+private def extractQuotedStrings (s : String) : List String := Id.run do
+  let cs := s.toList.toArray
+  let mut out : Array String := #[]
+  let mut i := 0
+  while i < cs.size do
+    if cs[i]! == '"' then
+      i := i + 1
+      let mut buf : Array Char := #[]
+      while i < cs.size && cs[i]! != '"' do
+        if cs[i]! == '\\' && i + 1 < cs.size then
+          buf := buf.push cs[i + 1]!
+          i := i + 2
+        else
+          buf := buf.push cs[i]!
+          i := i + 1
+      if i < cs.size && cs[i]! == '"' then
+        i := i + 1
+      out := out.push (String.ofList buf.toList)
+    else
+      i := i + 1
+  return out.toList
+
+private def parsePtxFileDirective? (ln : String) : Option (Nat × String) :=
+  let s := trimS ln
+  let (kw, rest) := splitFirstWsPtx s
+  if kw != ".file" then none
+  else
+    let (idTok, tail) := splitFirstWsPtx rest
+    let idClean := if idTok.endsWith "," then trimS (idTok.dropEnd 1).toString else idTok
+    match parseNatHexDec? idClean with
+    | none => none
+    | some fid =>
+        match extractQuotedStrings tail with
+        | [p] => some (fid, p)
+        | dir :: fname :: _ =>
+            if dir.isEmpty || fname.startsWith "/" then some (fid, fname)
+            else if dir.endsWith "/" then some (fid, dir ++ fname)
+            else some (fid, dir ++ "/" ++ fname)
+        | [] => none
+
+private def parsePtxLocDirective? (ln : String) : Option (Nat × Nat) :=
+  let s := trimS ln
+  let (kw, rest) := splitFirstWsPtx s
+  if kw != ".loc" then none
+  else
+    let (fTok, r1) := splitFirstWsPtx rest
+    let (lTok, _) := splitFirstWsPtx r1
+    let cleanTok (t : String) : String :=
+      let t1 := if t.endsWith "," || t.endsWith ";" then (t.dropEnd 1).toString else t
+      trimS t1
+    match parseNatHexDec? (cleanTok fTok), parseNatHexDec? (cleanTok lTok) with
+    | some fid, some lineNo => some (fid, lineNo)
+    | _, _ => none
+
+private def isBarrierOpcode (op : String) : Bool :=
+  op.startsWith "bar.sync" || op.startsWith "barrier.sync" ||
+  op.startsWith "bar.arrive" || op.startsWith "barrier.arrive" ||
+  op.startsWith "cp.async.wait_all" || op.startsWith "cp.async.wait_group"
 
 private def parseEntryName? (ln : String) : Option String :=
   let s0 := trimS ln
@@ -612,7 +684,8 @@ structure ParsedPtxKernel where
   minLargeAlign : Option Nat
 
 private def parsePtxKernelBody (name : String) (rawLines : Array String)
-    (globalSmem : Std.HashMap String PtxSmemDecl) : ParsedPtxKernel := Id.run do
+    (globalSmem : Std.HashMap String PtxSmemDecl)
+    (fileTable0 : Std.HashMap Nat String := {}) : ParsedPtxKernel := Id.run do
   let mut insts : Array RawPtxInst := #[]
   let mut labels : Std.HashMap String Nat := {}
   let mut smemDecls : Std.HashMap String PtxSmemDecl := {}
@@ -627,6 +700,9 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
 
   let mut localStaticSmem : Nat := 0
   let mut minLargeAlign : Option Nat := none
+  let mut fileTable := fileTable0
+  let mut curFile? : Option String := none
+  let mut curLine? : Option Nat := none
 
   for raw in rawLines do
     let mut stripped := trimS raw
@@ -645,10 +721,20 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
         labels := labels.insert lbl insts.size
         insts := insts.push {
           opcode := "LABEL", dst := none, srcs := #[], pred := none,
-          isLabel := true, label := lbl, raw := lbl ++ ":"
+          isLabel := true, label := lbl, raw := lbl ++ ":",
+          sourceFile := curFile?, sourceLine := curLine?
         }
         stmt := rest
         if stmt.isEmpty then continue
+      if stmt.startsWith ".file" then
+        if let some (fid, fpath) := parsePtxFileDirective? stmt then
+          fileTable := fileTable.insert fid fpath
+        continue
+      if stmt.startsWith ".loc" then
+        if let some (fid, lno) := parsePtxLocDirective? stmt then
+          curFile? := fileTable[fid]?
+          curLine? := some lno
+        continue
       if stmt.startsWith ".shared" || stmt.startsWith ".extern .shared" then
         if let some d := parseSmemDecl? stmt then
           if !d.isExtern then
@@ -672,15 +758,37 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
       if op.isEmpty then continue
       let ops := (splitPtxOperands tail).toArray
       if isNoDstOpcode op then
-        insts := insts.push { opcode := op, dst := none, srcs := ops, pred := pred?, isLabel := false, label := "", raw := stmt }
+        insts := insts.push {
+          opcode := op, dst := none, srcs := ops, pred := pred?,
+          isLabel := false, label := "", raw := stmt,
+          sourceFile := curFile?, sourceLine := curLine?
+        }
       else if op.startsWith "elect." || op.startsWith "setp." || op.startsWith "shfl." then
         let dst := ops[0]?
         let srcs := if ops.size > 1 then ops.extract 1 ops.size else #[]
-        insts := insts.push { opcode := op, dst := dst, srcs := srcs, pred := pred?, isLabel := false, label := "", raw := stmt }
+        insts := insts.push {
+          opcode := op, dst := dst, srcs := srcs, pred := pred?,
+          isLabel := false, label := "", raw := stmt,
+          sourceFile := curFile?, sourceLine := curLine?
+        }
       else
         let dst := ops[0]?
         let srcs := if ops.size > 1 then ops.extract 1 ops.size else #[]
-        insts := insts.push { opcode := op, dst := dst, srcs := srcs, pred := pred?, isLabel := false, label := "", raw := stmt }
+        insts := insts.push {
+          opcode := op, dst := dst, srcs := srcs, pred := pred?,
+          isLabel := false, label := "", raw := stmt,
+          sourceFile := curFile?, sourceLine := curLine?
+        }
+
+  -- Include module-scope static `.shared` declarations referenced by this kernel
+  for (gnm, gd) in globalSmem.toList do
+    if !gd.isExtern && gd.totalBytes > 0 then
+      let referenced := insts.any (fun ins =>
+        !ins.isLabel && (ins.srcs.any (fun s => hasSub s gnm) || hasSub ins.raw gnm))
+      if referenced then
+        localStaticSmem := localStaticSmem + gd.totalBytes
+        if gd.totalBytes ≥ 128 then
+          minLargeAlign := some (match minLargeAlign with | some m => min m gd.alignBytes | none => gd.alignBytes)
 
   return {
     name := name, rawLines := rawLines, insts := insts, labels := labels,
@@ -692,10 +800,16 @@ def parsePtxModuleEntries (ptx : String) : Array ParsedPtxKernel := Id.run do
   let clean := stripPtxComments ptx
   let lines := (clean.splitOn "\n").toArray
   let mut globalSmem : Std.HashMap String PtxSmemDecl := {}
+  let mut fileTable : Std.HashMap Nat String := {}
   let mut out : Array ParsedPtxKernel := #[]
   let mut i := 0
   while i < lines.size do
     let ln := trimS lines[i]!
+    if ln.startsWith ".file" then
+      if let some (fid, fpath) := parsePtxFileDirective? ln then
+        fileTable := fileTable.insert fid fpath
+      i := i + 1
+      continue
     if ln.startsWith ".shared" || ln.startsWith ".extern .shared" then
       if let some d := parseSmemDecl? ln then
         globalSmem := globalSmem.insert d.name d
@@ -726,7 +840,7 @@ def parsePtxModuleEntries (ptx : String) : Array ParsedPtxKernel := Id.run do
           depth := depth + Int.ofNat (countChar cur '{') - Int.ofNat (countChar cur '}')
           if depth > 0 then body := body.push cur
           j := j + 1
-        out := out.push (parsePtxKernelBody kname body globalSmem)
+        out := out.push (parsePtxKernelBody kname body globalSmem fileTable)
         i := j
   return out
 
@@ -745,11 +859,12 @@ structure PtxCfg where
   pcToBb      : Array Nat
   loopHeaders : Std.HashMap Nat (Array Nat)
   loopPcs     : Array Bool
+  bbLoopDepth : Array Nat := #[]
 
 private def buildPtxCfg (k : ParsedPtxKernel) : PtxCfg := Id.run do
   let n := k.insts.size
   if n == 0 then
-    return { blocks := #[], pcToBb := #[], loopHeaders := {}, loopPcs := #[] }
+    return { blocks := #[], pcToBb := #[], loopHeaders := {}, loopPcs := #[], bbLoopDepth := #[] }
   let mut isLeader := Array.replicate n false
   isLeader := isLeader.set! 0 true
   for pc in [0:n] do
@@ -810,19 +925,62 @@ private def buildPtxCfg (k : ParsedPtxKernel) : PtxCfg := Id.run do
         if !sb.preds.contains idx then
           blocks := blocks.set! s { sb with preds := sb.preds.push idx }
 
-  return { blocks := blocks, pcToBb := pcToBb, loopHeaders := loopHdrs, loopPcs := loopPcs }
+  -- Compute per-basic-block natural loop nesting depth (0 = straight-line, 1 = single loop, 2+ = nested)
+  let mut bbLoopDepth := Array.replicate blocks.size 0
+  for (hdrBb, backBbs) in loopHdrs.toList do
+    let mut inLoop : Std.HashSet Nat := ({} : Std.HashSet Nat).insert hdrBb
+    let mut bodyBbs : Array Nat := #[hdrBb]
+    let mut work : Array Nat := #[]
+    for b in backBbs do
+      if !inLoop.contains b then
+        inLoop := inLoop.insert b
+        bodyBbs := bodyBbs.push b
+        work := work.push b
+    while !work.isEmpty do
+      let cur := work[work.size - 1]!
+      work := work.pop
+      if cur < blocks.size then
+        for p in blocks[cur]!.preds do
+          if !inLoop.contains p && p ≥ hdrBb then
+            inLoop := inLoop.insert p
+            bodyBbs := bodyBbs.push p
+            work := work.push p
+    for b in bodyBbs do
+      if b < bbLoopDepth.size then
+        bbLoopDepth := bbLoopDepth.set! b (bbLoopDepth[b]! + 1)
+
+  for pc in [0:n] do
+    let bb := pcToBb[pc]!
+    if bb < bbLoopDepth.size && bbLoopDepth[bb]! > 0 then
+      loopPcs := loopPcs.set! pc true
+
+  return {
+    blocks := blocks, pcToBb := pcToBb, loopHeaders := loopHdrs,
+    loopPcs := loopPcs, bbLoopDepth := bbLoopDepth
+  }
+
+private structure PtxLoopIvInfo where
+  initPc    : Nat
+  stride    : Int
+  hdrBb     : Nat
+  hdrStart  : Nat
+  maxEnd    : Nat
+  tripBound : Option Nat := none
+  deriving Repr
 
 private def detectLoopIvs (k : ParsedPtxKernel) (cfg : PtxCfg) :
-    Std.HashMap String (Nat × Int × Nat) := Id.run do
-  let mut ivs : Std.HashMap String (Nat × Int × Nat) := {}
+    Std.HashMap String PtxLoopIvInfo := Id.run do
+  let mut ivs : Std.HashMap String PtxLoopIvInfo := {}
   for (hdrBb, backBbs) in cfg.loopHeaders.toList do
+    if hdrBb ≥ cfg.blocks.size then continue
     let hdrStart := cfg.blocks[hdrBb]!.startPc
     let mut maxEnd := hdrStart
     for bb in backBbs do
       if bb < cfg.blocks.size then maxEnd := max maxEnd cfg.blocks[bb]!.endPc
     let mut updates : Std.HashMap String Int := {}
     let mut nonAffine : Std.HashSet String := {}
-    for pc in [hdrStart : min maxEnd k.insts.size] do
+    let endPcClamped := min maxEnd k.insts.size
+    for pc in [hdrStart : endPcClamped] do
       let ins := k.insts[pc]!
       if ins.isLabel then continue
       if let some dst := ins.dst then
@@ -851,20 +1009,69 @@ private def detectLoopIvs (k : ParsedPtxKernel) (cfg : PtxCfg) :
           initPc? := some p
           break
       if let some ipc := initPc? then
-        ivs := ivs.insert reg (ipc, stride, hdrBb)
+        -- Detect optional constant trip bound for positive affine IVs initialized to 0
+        let mut tripB? : Option Nat := none
+        if stride > 0 then
+          let initIns := k.insts[ipc]!
+          let initIsZero :=
+            initIns.opcode.startsWith "mov" && initIns.srcs.size > 0 &&
+            (parseIntConst? initIns.srcs[0]! == some 0)
+          if initIsZero then
+            for pc in [hdrStart : endPcClamped] do
+              let ci := k.insts[pc]!
+              if (ci.opcode.startsWith "setp.lt." || ci.opcode.startsWith "setp.lo." ||
+                  ci.opcode.startsWith "setp.ne.") && ci.srcs.size ≥ 2 then
+                if trimS ci.srcs[0]! == reg then
+                  if let some lim := parseNatHexDec? ci.srcs[1]! then
+                    if lim > 0 then
+                      let stN := stride.natAbs
+                      tripB? := some ((lim + stN - 1) / stN)
+                      break
+        let info : PtxLoopIvInfo := {
+          initPc := ipc, stride := stride, hdrBb := hdrBb,
+          hdrStart := hdrStart, maxEnd := maxEnd, tripBound := tripB?
+        }
+        match ivs[reg]? with
+        | some prev =>
+            if maxEnd - hdrStart < prev.maxEnd - prev.hdrStart then
+              ivs := ivs.insert reg info
+        | none =>
+            ivs := ivs.insert reg info
   return ivs
 
-/-- Symbolic expression AST matching `TileCert/Hardware/ConsistencyModel.lean:PtxExpr` plus `bfe`/`bfi`. -/
+private def enclosingLoopHeaders (cfg : PtxCfg) (atPc : Nat) : Array Nat := Id.run do
+  let mut spans : Array (Nat × Nat) := #[]
+  for (hdrBb, backBbs) in cfg.loopHeaders.toList do
+    if hdrBb < cfg.blocks.size then
+      let hdrStart := cfg.blocks[hdrBb]!.startPc
+      let mut maxEnd := hdrStart
+      for bb in backBbs do
+        if bb < cfg.blocks.size then maxEnd := max maxEnd cfg.blocks[bb]!.endPc
+      if hdrStart ≤ atPc && atPc < maxEnd then
+        spans := spans.push (maxEnd - hdrStart, hdrBb)
+  let sorted := spans.qsort (fun a b => a.1 < b.1)
+  return sorted.map Prod.snd
+
+private def findArrayIdx (xs : Array Nat) (x : Nat) : Option Nat := Id.run do
+  for i in [0:xs.size] do
+    if xs[i]! == x then return some i
+  return none
+
+/-- Symbolic expression AST matching `TileCert/Hardware/ConsistencyModel.lean:PtxExpr` plus
+    `bfe`/`bfi`, nested outer loop IV (`k2`), ring-buffer `stage`, and aligned kernel args. -/
 inductive SymPtxExpr where
   | const (v : Nat)
   | var (name : String)
+  | k2
+  | stage (modulus : Nat)
+  | argAligned (name : String) (alignBytes : Nat)
   | bin (op : PtxBinOp) (a b : SymPtxExpr)
   | lop3 (a b c : SymPtxExpr) (imm : Nat)
   | bfe (a pos len : SymPtxExpr)
   | bfi (f a pos len : SymPtxExpr)
   deriving Repr, BEq, Inhabited
 
-def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) : Nat :=
+def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) (k2Val : Nat := 0) (stageVal : Nat := 0) : Nat :=
   let m32 := 0x100000000
   match e with
   | .const v => v % m32
@@ -872,30 +1079,34 @@ def SymPtxExpr.eval (e : SymPtxExpr) (lane kVal : Nat) : Nat :=
       if nm == "l" then lane % m32
       else if nm == "k" then kVal % m32
       else 0
+  | .k2 => k2Val % m32
+  | .stage m => (if m == 0 then 0 else stageVal % m) % m32
+  | .argAligned _ _ => 0
   | .bin op a b =>
-      let av := UInt32.ofNat (a.eval lane kVal)
-      let bv := UInt32.ofNat (b.eval lane kVal)
+      let av := UInt32.ofNat (a.eval lane kVal k2Val stageVal)
+      let bv := UInt32.ofNat (b.eval lane kVal k2Val stageVal)
       (evalPtxBinOp op av bv).toNat
   | .lop3 a b c imm =>
-      (evalPtxLop3U32 (UInt32.ofNat (a.eval lane kVal)) (UInt32.ofNat (b.eval lane kVal))
-        (UInt32.ofNat (c.eval lane kVal)) imm).toNat
+      (evalPtxLop3U32 (UInt32.ofNat (a.eval lane kVal k2Val stageVal))
+        (UInt32.ofNat (b.eval lane kVal k2Val stageVal))
+        (UInt32.ofNat (c.eval lane kVal k2Val stageVal)) imm).toNat
   | .bfe a pos len =>
-      let av := a.eval lane kVal
-      let p := pos.eval lane kVal &&& 31
-      let l := len.eval lane kVal &&& 31
+      let av := a.eval lane kVal k2Val stageVal
+      let p := pos.eval lane kVal k2Val stageVal &&& 31
+      let l := len.eval lane kVal k2Val stageVal &&& 31
       let mask := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
       ((av >>> p) &&& mask) % m32
   | .bfi f a pos len =>
-      let fv := f.eval lane kVal
-      let av := a.eval lane kVal
-      let p := pos.eval lane kVal &&& 31
-      let l := len.eval lane kVal &&& 31
+      let fv := f.eval lane kVal k2Val stageVal
+      let av := a.eval lane kVal k2Val stageVal
+      let p := pos.eval lane kVal k2Val stageVal &&& 31
+      let l := len.eval lane kVal k2Val stageVal &&& 31
       let m := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
       let insMask := (m <<< p) &&& 0xFFFFFFFF
       (((av &&& (0xFFFFFFFF ^^^ insMask)) ||| (((fv &&& m) <<< p) &&& insMask)) &&& 0xFFFFFFFF) % m32
 
-theorem SymPtxExpr.eval_lt (e : SymPtxExpr) (lane kVal : Nat) :
-    e.eval lane kVal < 2 ^ 32 := by
+theorem SymPtxExpr.eval_lt (e : SymPtxExpr) (lane kVal : Nat) (k2Val : Nat := 0) (stageVal : Nat := 0) :
+    e.eval lane kVal k2Val stageVal < 2 ^ 32 := by
   cases e with
   | const v => exact Nat.mod_lt _ (by decide)
   | var nm =>
@@ -906,6 +1117,9 @@ theorem SymPtxExpr.eval_lt (e : SymPtxExpr) (lane kVal : Nat) :
         by_cases h2 : nm == "k"
         · simp only [h2, ite_true]; exact Nat.mod_lt _ (by decide)
         · simp only [h2, Bool.false_eq_true, ite_false]; decide
+  | k2 => exact Nat.mod_lt _ (by decide)
+  | stage _ => exact Nat.mod_lt _ (by decide)
+  | argAligned _ _ => simp [SymPtxExpr.eval]
   | bin op a b => exact UInt32.toNat_lt _
   | lop3 a b c imm => exact UInt32.toNat_lt _
   | bfe a pos len => exact Nat.mod_lt _ (by decide)
@@ -914,55 +1128,119 @@ theorem SymPtxExpr.eval_lt (e : SymPtxExpr) (lane kVal : Nat) :
 def SymPtxExpr.onlyLK : SymPtxExpr → Bool
   | .const _ => true
   | .var nm => nm == "l" || nm == "k"
+  | .k2 => true
+  | .stage m => m > 0
+  | .argAligned _ _ => false
   | .bin _ a b => a.onlyLK && b.onlyLK
   | .lop3 a b c _ => a.onlyLK && b.onlyLK && c.onlyLK
   | .bfe a p l => a.onlyLK && p.onlyLK && l.onlyLK
   | .bfi f a p l => f.onlyLK && a.onlyLK && p.onlyLK && l.onlyLK
 
 def SymPtxExpr.hasK : SymPtxExpr → Bool
-  | .const _ => false
+  | .const _ | .k2 | .stage _ | .argAligned _ _ => false
   | .var nm => nm == "k"
   | .bin _ a b => a.hasK || b.hasK
   | .lop3 a b c _ => a.hasK || b.hasK || c.hasK
   | .bfe a p l => a.hasK || p.hasK || l.hasK
   | .bfi f a p l => f.hasK || a.hasK || p.hasK || l.hasK
 
+def SymPtxExpr.hasK2 : SymPtxExpr → Bool
+  | .k2 => true
+  | .const _ | .var _ | .stage _ | .argAligned _ _ => false
+  | .bin _ a b => a.hasK2 || b.hasK2
+  | .lop3 a b c _ => a.hasK2 || b.hasK2 || c.hasK2
+  | .bfe a p l => a.hasK2 || p.hasK2 || l.hasK2
+  | .bfi f a p l => f.hasK2 || a.hasK2 || p.hasK2 || l.hasK2
+
+def SymPtxExpr.hasStage : SymPtxExpr → Bool
+  | .stage _ => true
+  | .const _ | .var _ | .k2 | .argAligned _ _ => false
+  | .bin _ a b => a.hasStage || b.hasStage
+  | .lop3 a b c _ => a.hasStage || b.hasStage || c.hasStage
+  | .bfe a p l => a.hasStage || p.hasStage || l.hasStage
+  | .bfi f a p l => f.hasStage || a.hasStage || p.hasStage || l.hasStage
+
 def SymPtxExpr.hasL : SymPtxExpr → Bool
-  | .const _ => false
+  | .const _ | .k2 | .stage _ | .argAligned _ _ => false
   | .var nm => nm == "l"
   | .bin _ a b => a.hasL || b.hasL
   | .lop3 a b c _ => a.hasL || b.hasL || c.hasL
   | .bfe a p l => a.hasL || p.hasL || l.hasL
   | .bfi f a p l => f.hasL || a.hasL || p.hasL || l.hasL
 
+def SymPtxExpr.stageMod? : SymPtxExpr → Option Nat
+  | .stage m => if m > 0 then some m else none
+  | .const _ | .var _ | .k2 | .argAligned _ _ => none
+  | .bin _ a b => a.stageMod?.orElse (fun _ => b.stageMod?)
+  | .lop3 a b c _ => a.stageMod?.orElse (fun _ => b.stageMod?.orElse (fun _ => c.stageMod?))
+  | .bfe a p l => a.stageMod?.orElse (fun _ => p.stageMod?.orElse (fun _ => l.stageMod?))
+  | .bfi f a p l => f.stageMod?.orElse (fun _ => a.stageMod?.orElse (fun _ => p.stageMod?.orElse (fun _ => l.stageMod?)))
+
+def SymPtxExpr.detectStageMod? : SymPtxExpr → Option Nat
+  | .stage m => if m > 0 then some m else none
+  | .bin .rem x (.const m) =>
+      if !x.hasL && (m == 2 || m == 3 || m == 4 || m == 8) then some m
+      else x.detectStageMod?
+  | .bin .band x (.const m) =>
+      if !x.hasL && (m == 1 || m == 3 || m == 7) then some (m + 1)
+      else x.detectStageMod?
+  | .bin .band (.const m) x =>
+      if !x.hasL && (m == 1 || m == 3 || m == 7) then some (m + 1)
+      else x.detectStageMod?
+  | .bin _ a b => a.detectStageMod?.orElse (fun _ => b.detectStageMod?)
+  | .lop3 a b c _ => a.detectStageMod?.orElse (fun _ => b.detectStageMod?.orElse (fun _ => c.detectStageMod?))
+  | .bfe a p l => a.detectStageMod?.orElse (fun _ => p.detectStageMod?.orElse (fun _ => l.detectStageMod?))
+  | .bfi f a p l => f.detectStageMod?.orElse (fun _ => a.detectStageMod?.orElse (fun _ => p.detectStageMod?.orElse (fun _ => l.detectStageMod?)))
+  | _ => none
+
 /-- Detect a lane-uniform expression whose value is guaranteed to be a multiple of 128 bytes
-    (e.g., `stage_idx << 14`, `tile_id * 1024`, `128`-aligned runtime base pointers).
+    (e.g., `stage_idx << 14`, `tile_id * 1024`, `128`-aligned runtime base pointers / kernel args).
     By `maskedBankConflictFree_add_const_mul_128`, adding such a term never affects bank conflicts. -/
 def SymPtxExpr.isUniformAligned128 : SymPtxExpr → Bool
   | .const c => c % 128 == 0
-  | .var _ => false
-  | .bin .shl x (.const s) => (!x.hasL) && (!x.hasK) && (s &&& 31) ≥ 7
-  | .bin .mul x (.const c) => (!x.hasL) && (!x.hasK) && c % 128 == 0
-  | .bin .mul (.const c) x => (!x.hasL) && (!x.hasK) && c % 128 == 0
+  | .argAligned _ al => al > 0 && al % 128 == 0
+  | .var _ | .k2 | .stage _ => false
+  | .bin .shl x (.const s) =>
+      let sh := s &&& 31
+      (!x.hasL) && (!x.hasK) && (!x.hasK2) && (!x.hasStage) &&
+      (sh ≥ 7 || match x with | .argAligned _ al => al > 0 && (al <<< sh) % 128 == 0 | _ => false)
+  | .bin .mul x (.const c) =>
+      (!x.hasL) && (!x.hasK) && (!x.hasK2) && (!x.hasStage) &&
+      (c % 128 == 0 || match x with | .argAligned _ al => al > 0 && (al * c) % 128 == 0 | _ => false)
+  | .bin .mul (.const c) x =>
+      (!x.hasL) && (!x.hasK) && (!x.hasK2) && (!x.hasStage) &&
+      (c % 128 == 0 || match x with | .argAligned _ al => al > 0 && (c * al) % 128 == 0 | _ => false)
   | .bin .add x y => x.isUniformAligned128 && y.isUniformAligned128
   | .bin .sub x y => x.isUniformAligned128 && y.isUniformAligned128
   | _ => false
 
 /-- Strip lane-uniform 128B-aligned additive base terms (sound by `maskedBankConflictFree_add_const_mul_128`). -/
 def SymPtxExpr.stripAligned128 : SymPtxExpr → SymPtxExpr
+  | .argAligned nm al =>
+      if al > 0 && al % 128 == 0 then .const 0 else .argAligned nm al
   | .bin .add a b =>
       let a' := a.stripAligned128
       let b' := b.stripAligned128
       if a'.isUniformAligned128 && !a'.onlyLK then b'
       else if b'.isUniformAligned128 && !b'.onlyLK then a'
+      else if a' == .const 0 && a != .const 0 then b'
+      else if b' == .const 0 && b != .const 0 then a'
       else .bin .add a' b'
-  | e => e
+  | .bin .sub a b =>
+      let a' := a.stripAligned128
+      let b' := b.stripAligned128
+      if b'.isUniformAligned128 && !b'.onlyLK then a'
+      else if b' == .const 0 && b != .const 0 then a'
+      else .bin .sub a' b'
+  | e =>
+      if e.isUniformAligned128 && !e.onlyLK then .const 0 else e
 
 /-- Detect pure affine dependence on loop IV `k` (`base(l) + k * stride`, returning `some stride`). -/
 def SymPtxExpr.affineKStride? : SymPtxExpr → Option Nat
   | .var nm => if nm == "k" then some 1 else none
   | .bin .mul (.var nm) (.const s) => if nm == "k" then some (s % 0x100000000) else none
   | .bin .mul (.const s) (.var nm) => if nm == "k" then some (s % 0x100000000) else none
+  | .bin .shl (.var nm) (.const s) => if nm == "k" then some ((1 <<< (s &&& 31)) % 0x100000000) else none
   | .bin .add a b =>
       if !a.hasK then b.affineKStride?
       else if !b.hasK then a.affineKStride?
@@ -970,6 +1248,70 @@ def SymPtxExpr.affineKStride? : SymPtxExpr → Option Nat
            | some sa, some sb => some ((sa + sb) % 0x100000000)
            | _, _ => none
   | _ => none
+
+/-- Detect pure affine dependence on outer loop IV `k2` (`base(l) + k2 * stride`, returning `some stride`). -/
+def SymPtxExpr.affineK2Stride? : SymPtxExpr → Option Nat
+  | .k2 => some 1
+  | .bin .mul .k2 (.const s) => some (s % 0x100000000)
+  | .bin .mul (.const s) .k2 => some (s % 0x100000000)
+  | .bin .shl .k2 (.const s) => some ((1 <<< (s &&& 31)) % 0x100000000)
+  | .bin .add a b =>
+      if !a.hasK2 then b.affineK2Stride?
+      else if !b.hasK2 then a.affineK2Stride?
+      else match a.affineK2Stride?, b.affineK2Stride? with
+           | some sa, some sb => some ((sa + sb) % 0x100000000)
+           | _, _ => none
+  | _ => none
+
+/-- Detect pure affine dependence on ring-buffer `stage` (`(stage % N) * stride`, returning `some (N, stride)`). -/
+def SymPtxExpr.affineStageStride? : SymPtxExpr → Option (Nat × Nat)
+  | .stage m => if m > 0 then some (m, 1) else none
+  | .bin .mul (.stage m) (.const s) => if m > 0 then some (m, s % 0x100000000) else none
+  | .bin .mul (.const s) (.stage m) => if m > 0 then some (m, s % 0x100000000) else none
+  | .bin .shl (.stage m) (.const s) => if m > 0 then some (m, (1 <<< (s &&& 31)) % 0x100000000) else none
+  | .bin .add a b =>
+      if !a.hasStage then b.affineStageStride?
+      else if !b.hasStage then a.affineStageStride?
+      else match a.affineStageStride?, b.affineStageStride? with
+           | some (ma, sa), some (mb, sb) =>
+               if ma == mb then some (ma, (sa + sb) % 0x100000000) else none
+           | _, _ => none
+  | _ => none
+
+private def replaceKModWithStage (useK2 : Bool) : SymPtxExpr → SymPtxExpr
+  | .bin .rem x (.const m) =>
+      let isTarget := if useK2 then x == .k2 else x == .var "k"
+      if isTarget && (m == 2 || m == 3 || m == 4 || m == 8) then .stage m
+      else .bin .rem (replaceKModWithStage useK2 x) (.const m)
+  | .bin .band x (.const m) =>
+      let isTarget := if useK2 then x == .k2 else x == .var "k"
+      if isTarget && (m == 1 || m == 3 || m == 7) then .stage (m + 1)
+      else .bin .band (replaceKModWithStage useK2 x) (.const m)
+  | .bin .band (.const m) x =>
+      let isTarget := if useK2 then x == .k2 else x == .var "k"
+      if isTarget && (m == 1 || m == 3 || m == 7) then .stage (m + 1)
+      else .bin .band (.const m) (replaceKModWithStage useK2 x)
+  | .bin op a b => .bin op (replaceKModWithStage useK2 a) (replaceKModWithStage useK2 b)
+  | .lop3 a b c imm =>
+      .lop3 (replaceKModWithStage useK2 a) (replaceKModWithStage useK2 b) (replaceKModWithStage useK2 c) imm
+  | .bfe a p l =>
+      .bfe (replaceKModWithStage useK2 a) (replaceKModWithStage useK2 p) (replaceKModWithStage useK2 l)
+  | .bfi f a p l =>
+      .bfi (replaceKModWithStage useK2 f) (replaceKModWithStage useK2 a)
+        (replaceKModWithStage useK2 p) (replaceKModWithStage useK2 l)
+  | e => e
+
+/-- Promote a ring-buffer IV (`k % N` or `k & (N - 1)`) to `.stage N` when the IV is used
+    exclusively as a ring-buffer stage index (preserving exact correlation when also used linearly). -/
+private def normalizeRingStage (e : SymPtxExpr) : SymPtxExpr :=
+  if e.hasStage then e
+  else
+    let e1 := replaceKModWithStage false e
+    if e.hasK && !e1.hasK && e1.hasStage then e1
+    else
+      let e2 := replaceKModWithStage true e
+      if e.hasK2 && !e2.hasK2 && e2.hasStage then e2
+      else e
 
 def simplifyBin (op : PtxBinOp) (a b : SymPtxExpr) : SymPtxExpr :=
   match a, b with
@@ -1006,13 +1348,15 @@ private theorem u32_ofNat_mod (n : Nat) :
 
 /-- **Soundness of the PTX Algebraic Simplifier (`simplifyBin_sound`):**
     Every constant-folding and identity rewrite in `simplifyBin` preserves exact 32-bit
-    `UInt32` evaluation semantics for all lanes `lane` and loop iterations `kVal`. -/
-theorem simplifyBin_sound (op : PtxBinOp) (a b : SymPtxExpr) (lane kVal : Nat) :
-    (simplifyBin op a b).eval lane kVal = (SymPtxExpr.bin op a b).eval lane kVal := by
-  have ha : (UInt32.ofNat (a.eval lane kVal)).toNat = a.eval lane kVal :=
-    u32_ofNat_toNat_eq _ (a.eval_lt lane kVal)
-  have hb : (UInt32.ofNat (b.eval lane kVal)).toNat = b.eval lane kVal :=
-    u32_ofNat_toNat_eq _ (b.eval_lt lane kVal)
+    `UInt32` evaluation semantics for all lanes `lane` and loop/stage values. -/
+theorem simplifyBin_sound (op : PtxBinOp) (a b : SymPtxExpr) (lane kVal : Nat)
+    (k2Val : Nat := 0) (stageVal : Nat := 0) :
+    (simplifyBin op a b).eval lane kVal k2Val stageVal =
+      (SymPtxExpr.bin op a b).eval lane kVal k2Val stageVal := by
+  have ha : (UInt32.ofNat (a.eval lane kVal k2Val stageVal)).toNat = a.eval lane kVal k2Val stageVal :=
+    u32_ofNat_toNat_eq _ (a.eval_lt lane kVal k2Val stageVal)
+  have hb : (UInt32.ofNat (b.eval lane kVal k2Val stageVal)).toNat = b.eval lane kVal k2Val stageVal :=
+    u32_ofNat_toNat_eq _ (b.eval_lt lane kVal k2Val stageVal)
   unfold simplifyBin
   split
   · simp only [SymPtxExpr.eval, u32_ofNat_mod]
@@ -1063,17 +1407,32 @@ private def reachingDefs (allDefs : Std.HashMap String (Array Nat)) (cfg : PtxCf
     return #[cands[cands.size - 1]!]
   return found.qsort (· < ·)
 
+private def simplifyRingMod (op : PtxBinOp) (l r : SymPtxExpr) : SymPtxExpr :=
+  match op, l, r with
+  | .rem, x, .const m =>
+      if (!x.hasL) && (!x.onlyLK) && (m == 2 || m == 3 || m == 4 || m == 8) then .stage m
+      else simplifyBin op l r
+  | .band, x, .const m =>
+      if (!x.hasL) && (!x.onlyLK) && (m == 1 || m == 3 || m == 7) then .stage (m + 1)
+      else simplifyBin op l r
+  | .band, .const m, x =>
+      if (!x.hasL) && (!x.onlyLK) && (m == 1 || m == 3 || m == 7) then .stage (m + 1)
+      else simplifyBin op l r
+  | _, _, _ => simplifyBin op l r
+
 private def combinePaths (op : PtxBinOp) (lhs rhs : Array SymPtxExpr) (maxPaths : Nat) : Array SymPtxExpr := Id.run do
   let mut out : Array SymPtxExpr := #[]
   for l in lhs do
     for r in rhs do
-      out := out.push (simplifyBin op l r)
+      out := out.push (simplifyRingMod op l r)
       if out.size ≥ maxPaths then return out
   return out
 
 private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     (allDefs : Std.HashMap String (Array Nat))
-    (loopIvs : Std.HashMap String (Nat × Int × Nat))
+    (loopIvs : Std.HashMap String PtxLoopIvInfo)
+    (alignedArgs : List (String × Nat))
+    (siteLoopOrder : Array Nat)
     (tok0 : String) (atPc depth maxPaths : Nat) (active : List String) : Array SymPtxExpr :=
   if depth > 48 then #[.var "opaque_depth"]
   else
@@ -1082,11 +1441,13 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     | some e => #[e]
     | none =>
       match k.smemDecls[tok]? with
-      | some d => #[.const d.baseOffset]
+      | some d =>
+          if d.isExtern then #[.argAligned d.name (max d.alignBytes 128)]
+          else #[.const d.baseOffset]
       | none =>
         if tok.startsWith "[" && tok.endsWith "]" then
           let (r2, o2) := parseAddrBracket tok
-          let bp := slicePtxToken k cfg allDefs loopIvs r2 atPc (depth + 1) maxPaths active
+          let bp := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder r2 atPc (depth + 1) maxPaths active
           if o2 == 0 then bp
           else
             let op := if o2 > 0 then PtxBinOp.add else PtxBinOp.sub
@@ -1096,32 +1457,36 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
             let u := (v % (0x100000000 : Int)).toNat
             #[.const u]
         | none =>
-          -- Check affine loop IV before chasing cyclic edges
+          -- Check affine loop IV before chasing cyclic edges (inner loop -> `k`, outer loop -> `k2`)
           let ivHit? : Option (Array SymPtxExpr) :=
             match loopIvs[tok]? with
-            | some (initPc, stride, hdrBb) =>
-                if !(active.contains tok) && hdrBb < cfg.blocks.size then
-                  let hdrStart := cfg.blocks[hdrBb]!.startPc
-                  let maxEnd := (cfg.loopHeaders.getD hdrBb #[]).foldl
-                    (fun acc bb => if bb < cfg.blocks.size then max acc cfg.blocks[bb]!.endPc else acc) hdrStart
-                  if hdrStart ≤ atPc && atPc < maxEnd then
-                    let initPaths := slicePtxDef k cfg allDefs loopIvs k.insts[initPc]! initPc (depth + 1) maxPaths (tok :: active)
-                    let stepTerm := simplifyBin .mul (.var "k") (.const stride.natAbs)
-                    let op := if stride ≥ 0 then PtxBinOp.add else PtxBinOp.sub
-                    some (initPaths.map fun ip => simplifyBin op ip stepTerm)
-                  else none
+            | some info =>
+                if !(active.contains tok) && info.hdrStart ≤ atPc && atPc < info.maxEnd then
+                  let initPaths := slicePtxDef k cfg allDefs loopIvs alignedArgs siteLoopOrder
+                    k.insts[info.initPc]! info.initPc (depth + 1) maxPaths (tok :: active)
+                  let ivExpr : SymPtxExpr :=
+                    match findArrayIdx siteLoopOrder info.hdrBb with
+                    | some idx => if idx ≥ 1 then .k2 else .var "k"
+                    | none => .var "k"
+                  let stepTerm := simplifyBin .mul ivExpr (.const info.stride.natAbs)
+                  let op := if info.stride ≥ 0 then PtxBinOp.add else PtxBinOp.sub
+                  some (initPaths.map fun ip => simplifyBin op ip stepTerm)
                 else none
             | none => none
           match ivHit? with
           | some res => res
           | none =>
             let rdefs := reachingDefs allDefs cfg tok atPc
-            if rdefs.isEmpty then #[.var ("p_" ++ tok)]
+            if rdefs.isEmpty then
+              match alignedArgs.find? (fun (nm, _) => nm == tok) with
+              | some (_, al) => #[.argAligned tok al]
+              | none => #[.var ("p_" ++ tok)]
             else if active.contains tok then #[.var ("phi_" ++ tok)]
             else Id.run do
               let mut res : Array SymPtxExpr := #[]
               for dPc in rdefs do
-                let sub := slicePtxDef k cfg allDefs loopIvs k.insts[dPc]! dPc (depth + 1) maxPaths (tok :: active)
+                let sub := slicePtxDef k cfg allDefs loopIvs alignedArgs siteLoopOrder
+                  k.insts[dPc]! dPc (depth + 1) maxPaths (tok :: active)
                 for e in sub do
                   res := res.push e
                   if res.size ≥ maxPaths then return res
@@ -1129,47 +1494,52 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
 where
   slicePtxDef (k : ParsedPtxKernel) (cfg : PtxCfg)
       (allDefs : Std.HashMap String (Array Nat))
-      (loopIvs : Std.HashMap String (Nat × Int × Nat))
+      (loopIvs : Std.HashMap String PtxLoopIvInfo)
+      (alignedArgs : List (String × Nat))
+      (siteLoopOrder : Array Nat)
       (d : RawPtxInst) (dPc depth maxPaths : Nat) (active : List String) : Array SymPtxExpr :=
     let dop := d.opcode
     let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
     if dop.startsWith "ld.param" then
       let pname := if d.srcs.size > 0 then (parseAddrBracket d.srcs[0]!).1 else "param"
-      #[.var ("param_" ++ pname)]
+      match alignedArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
+      | some (_, al) => #[.argAligned pname al]
+      | none => #[.var ("param_" ++ pname)]
     else if bop == "mov" || bop == "cvt" || bop == "cvta" then
-      if d.srcs.size > 0 then slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) maxPaths active
+      if d.srcs.size > 0 then
+        slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
       else #[.var "opaque_mov"]
     else if bop == "selp" && d.srcs.size ≥ 3 then
-      let tp := slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) maxPaths active
-      let fp := slicePtxToken k cfg allDefs loopIvs d.srcs[1]! dPc (depth + 1) maxPaths active
+      let tp := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+      let fp := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
       let comb := tp ++ fp
       if comb.size > maxPaths then comb.extract 0 maxPaths else comb
     else if let some bOp := ptxBinOpOf? bop then
       if d.srcs.size ≥ 2 then
-        let lhs := slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) maxPaths active
-        let rhs := slicePtxToken k cfg allDefs loopIvs d.srcs[1]! dPc (depth + 1) maxPaths active
+        let lhs := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        let rhs := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
         combinePaths bOp lhs rhs maxPaths
       else #[.var "opaque_bin"]
     else if bop == "mad" && d.srcs.size ≥ 3 then
-      let a := slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) maxPaths active
-      let b := slicePtxToken k cfg allDefs loopIvs d.srcs[1]! dPc (depth + 1) maxPaths active
-      let c := slicePtxToken k cfg allDefs loopIvs d.srcs[2]! dPc (depth + 1) maxPaths active
+      let a := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+      let b := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+      let c := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) maxPaths active
       combinePaths .add (combinePaths .mul a b maxPaths) c maxPaths
     else if bop == "bfe" && d.srcs.size ≥ 3 then
-      let a := slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) 1 active
-      let p := slicePtxToken k cfg allDefs loopIvs d.srcs[1]! dPc (depth + 1) 1 active
-      let l := slicePtxToken k cfg allDefs loopIvs d.srcs[2]! dPc (depth + 1) 1 active
+      let a := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
+      let p := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
+      let l := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
       if a.size > 0 && p.size > 0 && l.size > 0 then #[.bfe a[0]! p[0]! l[0]!] else #[.var "opaque_bfe"]
     else if bop == "bfi" && d.srcs.size ≥ 4 then
-      let f := slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) 1 active
-      let a := slicePtxToken k cfg allDefs loopIvs d.srcs[1]! dPc (depth + 1) 1 active
-      let p := slicePtxToken k cfg allDefs loopIvs d.srcs[2]! dPc (depth + 1) 1 active
-      let l := slicePtxToken k cfg allDefs loopIvs d.srcs[3]! dPc (depth + 1) 1 active
+      let f := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
+      let a := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
+      let p := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+      let l := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[3]! dPc (depth + 1) 1 active
       if f.size > 0 && a.size > 0 && p.size > 0 && l.size > 0 then #[.bfi f[0]! a[0]! p[0]! l[0]!] else #[.var "opaque_bfi"]
     else if bop == "lop3" && d.srcs.size ≥ 4 then
-      let a := slicePtxToken k cfg allDefs loopIvs d.srcs[0]! dPc (depth + 1) 1 active
-      let b := slicePtxToken k cfg allDefs loopIvs d.srcs[1]! dPc (depth + 1) 1 active
-      let c := slicePtxToken k cfg allDefs loopIvs d.srcs[2]! dPc (depth + 1) 1 active
+      let a := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
+      let b := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
+      let c := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
       let imm := parseIntConst? d.srcs[3]!
       match imm with
       | some iv => if a.size > 0 && b.size > 0 && c.size > 0 then #[.lop3 a[0]! b[0]! c[0]! iv.toNat] else #[.var "opaque_lop3"]
@@ -1178,17 +1548,81 @@ where
 
 private def extractPtxSymPaths (k : ParsedPtxKernel) (cfg : PtxCfg)
     (allDefs : Std.HashMap String (Array Nat))
-    (loopIvs : Std.HashMap String (Nat × Int × Nat))
+    (loopIvs : Std.HashMap String PtxLoopIvInfo)
+    (alignedArgs : List (String × Nat))
     (instIdx : Nat) (maxPaths : Nat := 4) : Array SymPtxExpr :=
   let ins := k.insts[instIdx]!
   if ins.srcs.isEmpty then #[]
   else
+    let siteLoopOrder := enclosingLoopHeaders cfg instIdx
     let (reg, off) := parseAddrBracket ins.srcs[0]!
-    let bp := slicePtxToken k cfg allDefs loopIvs reg instIdx 0 maxPaths []
+    let bp := slicePtxToken k cfg allDefs loopIvs alignedArgs siteLoopOrder reg instIdx 0 maxPaths []
     if off == 0 then bp
     else
       let op := if off > 0 then PtxBinOp.add else PtxBinOp.sub
       combinePaths op bp #[.const off.natAbs] maxPaths
+
+/-- Trace the backward address slice of `instIdx` to identify a unique static `.shared` symbol
+    (for per-symbol SMEM bounds checking) and detect multi-warp thread/CTA coordinate usage. -/
+private def findSmemSymAndMultiWarp (k : ParsedPtxKernel) (cfg : PtxCfg)
+    (allDefs : Std.HashMap String (Array Nat)) (instIdx : Nat) : (Option PtxSmemDecl × Bool) := Id.run do
+  let ins0 := k.insts[instIdx]!
+  if ins0.srcs.isEmpty then return (none, false)
+  let (reg0, _) := parseAddrBracket ins0.srcs[0]!
+  let mut work : Array (String × Nat) := #[(reg0, instIdx)]
+  let mut visitedPcs : Std.HashSet Nat := {}
+  let mut foundSym? : Option PtxSmemDecl := none
+  let mut sawExtern := false
+  let mut ambiguous := false
+  let mut multiWarp := false
+  let mut steps := 0
+  while !work.isEmpty && steps < 64 do
+    steps := steps + 1
+    let (tokRaw, atPc) := work[work.size - 1]!
+    work := work.pop
+    let tok := trimS tokRaw
+    if tok == "%warpid" || tok == "%tid.y" || tok == "%tid.z" ||
+       tok == "%ntid.x" || tok == "%ntid.y" || tok.startsWith "%ctaid" then
+      multiWarp := true
+      continue
+    if let some d := k.smemDecls[tok]? then
+      if d.isExtern then sawExtern := true
+      else
+        match foundSym? with
+        | none => foundSym? := some d
+        | some prev => if prev.name != d.name then ambiguous := true
+      continue
+    if tok.startsWith "[" && tok.endsWith "]" then
+      let (r2, _) := parseAddrBracket tok
+      work := work.push (r2, atPc)
+      continue
+    if (parseIntConst? tok).isSome || tok == "%tid.x" || tok == "%laneid" then continue
+    for dPc in reachingDefs allDefs cfg tok atPc do
+      if visitedPcs.contains dPc then continue
+      visitedPcs := visitedPcs.insert dPc
+      let d := k.insts[dPc]!
+      let bop := match d.opcode.splitOn "." with | h :: _ => h | [] => d.opcode
+      if bop == "mov" || bop == "cvt" || bop == "cvta" || bop == "selp" ||
+         bop == "mad" || bop == "bfe" || bop == "bfi" || bop == "lop3" ||
+         (ptxBinOpOf? bop).isSome then
+        let lim := if bop == "selp" then min 2 d.srcs.size
+                   else if bop == "lop3" then min 3 d.srcs.size
+                   else d.srcs.size
+        for si in [0:lim] do
+          work := work.push (d.srcs[si]!, dPc)
+  return (if !sawExtern && !ambiguous then foundSym? else none, multiWarp)
+
+private def loopTripBoundForSlot? (cfg : PtxCfg) (loopIvs : Std.HashMap String PtxLoopIvInfo)
+    (atPc slotIdx : Nat) : Option Nat := Id.run do
+  let order := enclosingLoopHeaders cfg atPc
+  if slotIdx ≥ order.size then return none
+  let targetHdr := order[slotIdx]!
+  let mut best? : Option Nat := none
+  for (_, info) in loopIvs.toList do
+    if info.hdrBb == targetHdr then
+      if let some tb := info.tripBound then
+        best? := some (match best? with | some b => min b tb | none => tb)
+  return best?
 
 /-! ### 5. Active-Lane Predicate Mask Analyzer (`@%p`, `elect.sync`, `setp`, skip `bra`) -/
 
@@ -1363,42 +1797,65 @@ private def parseTmemCpCols? (op : String) : Option Nat :=
   else none
 
 structure PtxSiteResult where
-  pc               : Nat
-  opcode           : String
-  accessBytes      : Nat
-  isStore          : Bool
-  maxWay           : Nat
-  bankConflictFree : Bool
-  activeMask       : Nat
-  activeLanes      : Nat
-  inLoop           : Bool
-  hasLoopIv        : Bool
-  universalLoopIv  : Bool := false
-  affineKStride?   : Option Nat := none
-  sampleAddrs      : Array Nat := #[]
+  pc                    : Nat
+  opcode                : String
+  accessBytes           : Nat
+  isStore               : Bool
+  maxWay                : Nat
+  bankConflictFree      : Bool
+  activeMask            : Nat
+  activeLanes           : Nat
+  inLoop                : Bool
+  hasLoopIv             : Bool
+  universalLoopIv       : Bool := false
+  affineKStride?        : Option Nat := none
+  sampleAddrs           : Array Nat := #[]
+  accessWidth           : AccessWidth := .b32
+  affineK2Stride?       : Option Nat := none
+  affineStageStride?    : Option (Nat × Nat) := none
+  ivStrides             : List Nat := []
+  stageMod              : Option Nat := none
+  boundsOk              : Bool := true
+  boundsViolationMaxEnd : Option Nat := none
+  allocBytes            : Option Nat := none
+  uninitRead            : Bool := false
+  misaligned            : Bool := false
+  writeRace             : Bool := false
+  sourceFile            : Option String := none
+  sourceLine            : Option Nat := none
+  loopDepth             : Nat := 0
+  excessWavefronts      : Nat := 0
+  impactTier            : String := "clean"
+  priorityScore         : Nat := 0
+  hasAlignedBase        : Bool := false
+  certExpr?             : Option SymPtxExpr := none
   deriving Repr
 
 structure PtxKernelResult where
-  name               : String
-  arch               : String
-  ptxLines           : Nat
-  staticSmemBytes    : Nat
-  localSpillOps      : Nat
-  ldmatrixOps        : Nat
-  stmatrixOps        : Nat
-  wgmmaOps           : Nat
-  tcgen05MmaOps      : Nat
-  tmaOps             : Nat
-  tmemAllocCols      : Option Nat
-  smemSitesTotal     : Nat
-  smemSitesSliced    : Nat
-  smemSitesBcf       : Nat
-  smemSitesConf      : Nat
-  smemSitesHotConf   : Nat
-  maskedSites        : Nat
-  sites              : Array PtxSiteResult
-  errors             : Array String
-  warnings           : Array String
+  name                 : String
+  arch                 : String
+  ptxLines             : Nat
+  staticSmemBytes      : Nat
+  localSpillOps        : Nat
+  ldmatrixOps          : Nat
+  stmatrixOps          : Nat
+  wgmmaOps             : Nat
+  tcgen05MmaOps        : Nat
+  tmaOps               : Nat
+  tmemAllocCols        : Option Nat
+  smemSitesTotal       : Nat
+  smemSitesSliced      : Nat
+  smemSitesBcf         : Nat
+  smemSitesConf        : Nat
+  smemSitesHotConf     : Nat
+  maskedSites          : Nat
+  sites                : Array PtxSiteResult
+  errors               : Array String
+  warnings             : Array String
+  smemBoundsViolations : Nat := 0
+  smemUninitReads      : Nat := 0
+  globalMemOps         : Nat := 0
+  sharedMemOps         : Nat := 0
   deriving Repr
 
 private def smemLimitForArch (arch : String) : Nat :=
@@ -1409,7 +1866,7 @@ private def smemLimitForArch (arch : String) : Nat :=
 
 /-- Audit one parsed NVPTX `.entry` kernel natively in Lean 4 (zero Python). -/
 def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
-    (maxSmemSites : Nat := 64) : PtxKernelResult := Id.run do
+    (maxSmemSites : Nat := 64) (alignedArgs : List (String × Nat) := []) : PtxKernelResult := Id.run do
   let smemLimit := smemLimitForArch arch
   let aLow := arch.toLower
   let isSm100 := hasSub aLow "100" || hasSub aLow "103"
@@ -1422,7 +1879,12 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   let mut b256Ops := 0
   let mut wgmmaOps := 0
   let mut tc05MmaOps := 0
+  let mut mmaSyncOps := 0
   let mut tmaOps := 0
+  let mut globalMemOps := 0
+  let mut sharedMemOps := 0
+  let mut hasAsyncDma := false
+  let mut hasAnySmemStore := false
   let mut tmemAllocs : Array Nat := #[]
   let mut regConstColOff : Std.HashMap String Nat := {}
   let mut storePacks : Array TmemPacking := #[]
@@ -1439,11 +1901,26 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     if op.startsWith "ld.local" || op.startsWith "st.local" then localSpills := localSpills + 1
     if op.startsWith "ldmatrix." then ldmOps := ldmOps + 1
     if op.startsWith "stmatrix." then stmOps := stmOps + 1
+    if op.startsWith "ld.global" || op.startsWith "st.global" ||
+       op.startsWith "ld.volatile.global" || op.startsWith "st.volatile.global" ||
+       op.startsWith "cp.async" then
+      globalMemOps := globalMemOps + 1
+    if op.startsWith "ld.shared" || op.startsWith "ld.volatile.shared" ||
+       op.startsWith "st.shared" || op.startsWith "st.volatile.shared" ||
+       op.startsWith "ldmatrix" || op.startsWith "stmatrix" then
+      sharedMemOps := sharedMemOps + 1
+    if op.startsWith "st.shared" || op.startsWith "st.volatile.shared" || op.startsWith "stmatrix" then
+      hasAnySmemStore := true
+    if op.startsWith "cp.async" || op.startsWith "tcgen05." || op.startsWith "wgmma." ||
+       op.startsWith "mbarrier." || op.startsWith "red.shared" || op.startsWith "atom.shared" ||
+       op.startsWith "call" then
+      hasAsyncDma := true
     if (op.startsWith "ld.shared" || op.startsWith "ld.volatile.shared" ||
         op.startsWith "st.shared" || op.startsWith "st.volatile.shared") && ptxAccessBytes op ≥ 32 then
       b256Ops := b256Ops + 1
     if op.startsWith "wgmma.mma_async" then wgmmaOps := wgmmaOps + 1
     if op.startsWith "tcgen05.mma." then tc05MmaOps := tc05MmaOps + 1
+    if op.startsWith "mma.sync" then mmaSyncOps := mmaSyncOps + 1
     if op.startsWith "cp.async.bulk.tensor" then tmaOps := tmaOps + 1
     if op.startsWith "tcgen05.alloc" && ins.srcs.size ≥ 2 then
       if let some n := parseNatHexDec? ins.srcs[1]! then
@@ -1533,7 +2010,7 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   if localSpills > 0 then
     warnings := warnings.push s!"{localSpills} local-memory spill ops (ld.local/st.local)"
 
-  -- CFG-aware SMEM symbolic slicing + Lean MaskedBankConflictFree verification
+  -- CFG-aware SMEM symbolic slicing + Lean MaskedBankConflictFree + Bounds + Uninit-Read verification
   let cfg := buildPtxCfg k
   let loopIvs := detectLoopIvs k cfg
   let mut allDefs : Std.HashMap String (Array Nat) := {}
@@ -1544,65 +2021,277 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
         let cur := allDefs.getD d #[]
         allDefs := allDefs.insert d (cur.push pc)
 
+  let mut hasExternSmem := false
+  let mut totalLayoutBytes := k.staticSmem
+  for (_, d) in k.smemDecls.toList do
+    if d.isExtern then hasExternSmem := true
+    else totalLayoutBytes := max totalLayoutBytes (d.baseOffset + d.totalBytes)
+
+  let trackUninit : Bool :=
+    (!hasAsyncDma) && hasAnySmemStore && k.staticSmem > 0 &&
+    totalLayoutBytes > 0 && totalLayoutBytes ≤ 65536
+  let mut writtenBytes : Array Bool :=
+    if trackUninit then Array.replicate totalLayoutBytes false else #[]
+  let mut unknownStoreSeen := false
+  let mut seenStore := false
+  let mut seenBarrierAfterStore := false
+
+  let mmaOps := wgmmaOps + tc05MmaOps + mmaSyncOps
   let mut sitesTotal := 0
   let mut sitesSliced := 0
   let mut sitesBcf := 0
   let mut sitesConf := 0
   let mut sitesHotConf := 0
   let mut maskedSites := 0
+  let mut smemBoundsViolations := 0
+  let mut smemUninitReads := 0
   let mut sites : Array PtxSiteResult := #[]
 
   for pcI in [0:k.insts.size] do
     let ins := k.insts[pcI]!
     if ins.isLabel then continue
     let op := ins.opcode
+    if isBarrierOpcode op then
+      if seenStore then seenBarrierAfterStore := true
+      continue
     let isSmem := op.startsWith "ld.shared" || op.startsWith "ld.volatile.shared" ||
                   op.startsWith "st.shared" || op.startsWith "st.volatile.shared" ||
                   op.startsWith "ldmatrix" || op.startsWith "stmatrix"
     if !isSmem then continue
+    let isSt := op.startsWith "st." || op.startsWith "stmatrix"
     sitesTotal := sitesTotal + 1
-    if sites.size ≥ maxSmemSites then continue
-    let paths := extractPtxSymPaths k cfg allDefs loopIvs pcI 4
+    if sites.size ≥ maxSmemSites then
+      if isSt && trackUninit then
+        seenStore := true
+        unknownStoreSeen := true
+      continue
+    let paths := extractPtxSymPaths k cfg allDefs loopIvs alignedArgs pcI 4
+    let (symDecl?, usesMultiWarp) := findSmemSymAndMultiWarp k cfg allDefs pcI
     let ab := ptxAccessBytes op
     let w := ptxAccessWidth op
-    let isSt := op.startsWith "st." || op.startsWith "stmatrix"
     let kind : AccessKind := if isSt then .store else .load
     let activeMask := computePtxActiveMask k pcI
     let activeLanes := popcount32 activeMask
+    let laneLimit := min 32 (w.numPhases * w.lanesPerPhase)
     let inLp := if pcI < cfg.loopPcs.size then cfg.loopPcs[pcI]! else false
-    for expr0 in paths do
-      let expr := expr0.stripAligned128
+    let bbId := if pcI < cfg.pcToBb.size then cfg.pcToBb[pcI]! else 0
+    let loopDepth :=
+      if bbId < cfg.bbLoopDepth.size then cfg.bbLoopDepth[bbId]!
+      else if inLp then 1 else 0
+    let mut didSlice := false
+    for exprRaw in paths do
+      let exprNorm := normalizeRingStage exprRaw
+      let expr := exprNorm.stripAligned128
       if !expr.onlyLK then continue
+      didSlice := true
       sitesSliced := sitesSliced + 1
       if activeLanes < 32 then maskedSites := maskedSites + 1
+      let hadAlignedBase := (!exprNorm.onlyLK) && expr.onlyLK
       let hasK := expr.hasK
-      let affStride? := if hasK then expr.affineKStride? else none
-      let ivIters :=
+      let hasK2 := expr.hasK2
+      let hasSt := expr.hasStage
+      let hasAnyIv := hasK || hasK2 || hasSt
+      let affK? := if hasK then expr.affineKStride? else none
+      let affK2? := if hasK2 then expr.affineK2Stride? else none
+      let affSt? := if hasSt then expr.affineStageStride? else none
+      let stageMod? := expr.detectStageMod?
+
+      let mut p1 :=
         if !hasK then 1
-        else match affStride? with
-          | some st => if st % 4 == 0 then 32 else 128
-          | none    => 128
-      let univK := (!hasK) || affStride?.isSome
+        else match affK? with
+          | some st => ptxPeriod128 st
+          | none    => if hasK2 || hasSt then 32 else 128
+      let mut p2 :=
+        if !hasK2 then 1
+        else match affK2? with
+          | some st => ptxPeriod128 st
+          | none    => 16
+      let nStage :=
+        if !hasSt then 1
+        else match expr.stageMod? with
+          | some m => if m > 0 then min m 16 else 1
+          | none   => 1
+      let mut sweepCapped := false
+      if p1 * p2 * nStage > 512 then
+        sweepCapped := true
+        if p2 > 8 then p2 := 8
+        if p1 * p2 * nStage > 512 then
+          p1 := max 1 (512 / max 1 (p2 * nStage))
+
+      let univK :=
+        ((!hasK) || affK?.isSome) &&
+        ((!hasK2) || affK2?.isSome) &&
+        (!sweepCapped)
+
+      let ivStrides : List Nat :=
+        (match affK? with | some s => [s] | none => []) ++
+        (match affK2? with | some s => [s] | none => [])
+
       let mut worstWay := 1
-      for kv in [0:ivIters] do
-        let addrFn : Fin 32 → Nat := fun l => expr.eval l.val kv
-        let (_, mw, _) := fastMaskedBankStats kind w activeMask addrFn
-        if mw > worstWay then worstWay := mw
+      let mut worstExcess := 0
+      let mut misaligned := false
+      let mut writeRace := false
+      for kv in [0:p1] do
+        for k2v in [0:p2] do
+          for stv in [0:nStage] do
+            let addrFn : Fin 32 → Nat := fun l => expr.eval l.val kv k2v stv
+            let (_, mw, ex) := fastMaskedBankStats kind w activeMask addrFn
+            if mw > worstWay then worstWay := mw
+            if ex > worstExcess then worstExcess := ex
+            if ab > 1 && !misaligned then
+              for li in [0:laneLimit] do
+                if hli : li < 32 then
+                  let l : Fin 32 := ⟨li, hli⟩
+                  if laneActive32 activeMask l && (addrFn l % ab != 0) then
+                    misaligned := true
+            if isSt && !writeRace then
+              if !checkMaskedWarpByteWriteRaceFree w activeMask addrFn then
+                writeRace := true
+
+      -- Static SMEM bounds verification (concrete / symbol-relative addresses only)
+      let mut boundsOk := true
+      let mut boundsViolationMaxEnd : Option Nat := none
+      let mut wrapOob := false
+      let (loBound, hiBound, allocBytes?) : (Nat × Nat × Option Nat) :=
+        if exprNorm.onlyLK && !usesMultiWarp then
+          match symDecl? with
+          | some d => (d.baseOffset, d.baseOffset + d.totalBytes, some d.totalBytes)
+          | none =>
+              if !hasExternSmem && k.staticSmem > 0 then (0, k.staticSmem, some k.staticSmem)
+              else (0, 0, none)
+        else (0, 0, none)
+      if let some allocSz := allocBytes? then
+        let bK :=
+          if !hasK then 1
+          else match loopTripBoundForSlot? cfg loopIvs pcI 0 with
+            | some tb => min tb 64
+            | none    => 1
+        let bK2 :=
+          if !hasK2 then 1
+          else match loopTripBoundForSlot? cfg loopIvs pcI 1 with
+            | some tb => min tb 64
+            | none    => 1
+        let mut maxEndSeen := 0
+        for kv in [0:bK] do
+          for k2v in [0:bK2] do
+            for stv in [0:nStage] do
+              for li in [0:laneLimit] do
+                if hli : li < 32 then
+                  let l : Fin 32 := ⟨li, hli⟩
+                  if laneActive32 activeMask l then
+                    let a := exprNorm.eval li kv k2v stv
+                    if a ≥ 0x80000000 && hiBound < 0x10000000 then
+                      boundsOk := false
+                      wrapOob := true
+                    else if a < loBound then
+                      boundsOk := false
+                      maxEndSeen := max maxEndSeen (loBound - a)
+                    else if a + ab > hiBound then
+                      boundsOk := false
+                      maxEndSeen := max maxEndSeen (a + ab - loBound)
+        if !boundsOk then
+          smemBoundsViolations := smemBoundsViolations + 1
+          if wrapOob then
+            errors := errors.push s!"SMEM out-of-bounds wraparound/negative offset at pc={pcI} ({op}) in {allocSz}B buffer"
+          else
+            boundsViolationMaxEnd := some maxEndSeen
+            errors := errors.push s!"SMEM out-of-bounds at pc={pcI} ({op}): max_end={maxEndSeen}B > alloc={allocSz}B"
+
+      -- Cross-barrier read-before-write (uninitialized SMEM) verification
+      let mut uninitRead := false
+      if trackUninit then
+        if isSt then
+          seenStore := true
+          if !exprNorm.onlyLK || usesMultiWarp then
+            unknownStoreSeen := true
+          else
+            let stK? := if !hasK then some 1 else loopTripBoundForSlot? cfg loopIvs pcI 0
+            let stK2? := if !hasK2 then some 1 else loopTripBoundForSlot? cfg loopIvs pcI 1
+            match stK?, stK2? with
+            | some tk, some tk2 =>
+                for kv in [0:min tk 256] do
+                  for k2v in [0:min tk2 64] do
+                    for stv in [0:nStage] do
+                      for li in [0:laneLimit] do
+                        if hli : li < 32 then
+                          let l : Fin 32 := ⟨li, hli⟩
+                          if laneActive32 activeMask l then
+                            let a := exprNorm.eval li kv k2v stv
+                            if a < writtenBytes.size then
+                              let hi := min (a + ab) writtenBytes.size
+                              for bi in [a:hi] do
+                                writtenBytes := writtenBytes.set! bi true
+            | _, _ =>
+                unknownStoreSeen := true
+        else
+          if !unknownStoreSeen && exprNorm.onlyLK && !usesMultiWarp && (seenBarrierAfterStore || !seenStore) then
+            let mut firstUninit? : Option Nat := none
+            for stv in [0:nStage] do
+              for li in [0:laneLimit] do
+                if hli : li < 32 then
+                  let l : Fin 32 := ⟨li, hli⟩
+                  if laneActive32 activeMask l then
+                    let a := exprNorm.eval li 0 0 stv
+                    if a < writtenBytes.size && a + ab ≤ writtenBytes.size then
+                      for bi in [a : a + ab] do
+                        if !writtenBytes[bi]! then
+                          uninitRead := true
+                          if firstUninit?.isNone then firstUninit? := some bi
+            if uninitRead then
+              smemUninitReads := smemUninitReads + 1
+              let uOff := firstUninit?.getD 0
+              errors := errors.push s!"Uninitialized SMEM read at pc={pcI} ({op}): byte offset {uOff} not written before load"
+
       let bcf := worstWay ≤ 1
-      let addrs0 : Array Nat := (Array.range 32).map (fun l => expr.eval l 0)
+      let addrs0 : Array Nat := (Array.range 32).map (fun l => expr.eval l 0 0 0)
       if bcf then sitesBcf := sitesBcf + 1
       else
         sitesConf := sitesConf + 1
         if inLp then sitesHotConf := sitesHotConf + 1
+
+      let (impactTier, priorityScore) : (String × Nat) :=
+        if !boundsOk || uninitRead || misaligned || writeRace then
+          ("correctness", 1000)
+        else if worstWay ≤ 1 then
+          ("clean", 0)
+        else if loopDepth == 0 then
+          ("epilogue/init", 10 + worstExcess)
+        else if globalMemOps ≥ 2 * sharedMemOps && mmaOps == 0 then
+          ("likely-hbm-bound", 25 + worstExcess)
+        else
+          ("hot-loop", 100 * loopDepth + 10 * worstExcess)
+
       sites := sites.push {
         pc := pcI, opcode := op, accessBytes := ab, isStore := isSt,
         maxWay := worstWay, bankConflictFree := bcf,
         activeMask := activeMask, activeLanes := activeLanes,
-        inLoop := inLp, hasLoopIv := hasK,
-        universalLoopIv := univK, affineKStride? := affStride?,
-        sampleAddrs := addrs0
+        inLoop := inLp, hasLoopIv := hasAnyIv,
+        universalLoopIv := univK, affineKStride? := affK?,
+        sampleAddrs := addrs0,
+        accessWidth := w,
+        affineK2Stride? := affK2?,
+        affineStageStride? := affSt?,
+        ivStrides := ivStrides,
+        stageMod := stageMod?,
+        boundsOk := boundsOk,
+        boundsViolationMaxEnd := boundsViolationMaxEnd,
+        allocBytes := allocBytes?,
+        uninitRead := uninitRead,
+        misaligned := misaligned,
+        writeRace := writeRace,
+        sourceFile := ins.sourceFile,
+        sourceLine := ins.sourceLine,
+        loopDepth := loopDepth,
+        excessWavefronts := worstExcess,
+        impactTier := impactTier,
+        priorityScore := priorityScore,
+        hasAlignedBase := hadAlignedBase,
+        certExpr? := some expr
       }
       break
+    if !didSlice && isSt && trackUninit then
+      seenStore := true
+      unknownStoreSeen := true
 
   return {
     name := k.name, arch := arch, ptxLines := k.rawLines.size,
@@ -1612,13 +2301,18 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     smemSitesTotal := sitesTotal, smemSitesSliced := sitesSliced,
     smemSitesBcf := sitesBcf, smemSitesConf := sitesConf,
     smemSitesHotConf := sitesHotConf, maskedSites := maskedSites,
-    sites := sites, errors := errors, warnings := warnings
+    sites := sites, errors := errors, warnings := warnings,
+    smemBoundsViolations := smemBoundsViolations,
+    smemUninitReads := smemUninitReads,
+    globalMemOps := globalMemOps,
+    sharedMemOps := sharedMemOps
   }
 
 /-- Audit an entire NVPTX module natively in Lean 4 (zero Python). -/
-def auditPtxText (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 64) :
+def auditPtxText (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 64)
+    (alignedArgs : List (String × Nat) := []) :
     Array PtxKernelResult :=
-  (parsePtxModuleEntries ptx).map fun k => auditPtxKernel k arch maxSmemSites
+  (parsePtxModuleEntries ptx).map fun k => auditPtxKernel k arch maxSmemSites alignedArgs
 
 /-! ### 7. JSON Serializer for Native CLI Output -/
 
@@ -1635,6 +2329,10 @@ private def ptxJsonEscape (s : String) : String :=
 private def ptxJsonStr (s : String) : String := "\"" ++ ptxJsonEscape s ++ "\""
 
 private def ptxSiteToJson (s : PtxSiteResult) : String :=
+  let srcFileJson := match s.sourceFile with | some f => ptxJsonStr f | none => "null"
+  let srcLineJson := match s.sourceLine with | some ln => toString ln | none => "null"
+  let stageModJson := match s.stageMod with | some m => toString m | none => "null"
+  let ivStridesJson := "[" ++ String.intercalate "," (s.ivStrides.map toString) ++ "]"
   "{" ++ String.intercalate "," [
     s!"\"pc\":{s.pc}",
     s!"\"opcode\":{ptxJsonStr s.opcode}",
@@ -1646,6 +2344,15 @@ private def ptxSiteToJson (s : PtxSiteResult) : String :=
     s!"\"active_lanes\":{s.activeLanes}",
     s!"\"in_loop\":{s.inLoop}",
     s!"\"has_loop_iv\":{s.hasLoopIv}",
+    s!"\"source_file\":{srcFileJson}",
+    s!"\"source_line\":{srcLineJson}",
+    s!"\"loop_depth\":{s.loopDepth}",
+    s!"\"impact_tier\":{ptxJsonStr s.impactTier}",
+    s!"\"priority_score\":{s.priorityScore}",
+    s!"\"bounds_ok\":{s.boundsOk}",
+    s!"\"uninit_read\":{s.uninitRead}",
+    s!"\"iv_strides\":{ivStridesJson}",
+    s!"\"stage_mod\":{stageModJson}",
     "\"lean_verified\":true"
   ] ++ "}"
 
@@ -1673,6 +2380,10 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
     s!"\"smem_sites_bank_conflicts\":{k.smemSitesConf}",
     s!"\"smem_sites_hot_loop_conflicts\":{k.smemSitesHotConf}",
     s!"\"masked_sites\":{k.maskedSites}",
+    s!"\"smem_bounds_violations\":{k.smemBoundsViolations}",
+    s!"\"smem_uninit_reads\":{k.smemUninitReads}",
+    s!"\"global_mem_ops\":{k.globalMemOps}",
+    s!"\"shared_mem_ops\":{k.sharedMemOps}",
     s!"\"smem_site_reports\":{sitesJson}",
     s!"\"errors\":{errsJson}",
     s!"\"warnings\":{warnsJson}"
@@ -1694,12 +2405,40 @@ private def accessWidthLeanCtor : AccessWidth → String
   | .b128 => ".b128" | .b256 => ".b256"
   | .ldmatrix_x1 => ".ldmatrix_x1" | .ldmatrix_x2 => ".ldmatrix_x2" | .ldmatrix_x4 => ".ldmatrix_x4"
 
+private def ptxBinOpLeanCtor : PtxBinOp → String
+  | .add => ".add" | .sub => ".sub" | .mul => ".mul" | .div => ".div" | .rem => ".rem"
+  | .shl => ".shl" | .shr => ".shr" | .band => ".band" | .bor => ".bor" | .bxor => ".bxor"
+
+/-- Compile a straight-line lane-indexed `SymPtxExpr` into string-free `PtxCertInstr` source terms. -/
+private def compileSymExprToCert : SymPtxExpr → Nat → Option (List String × String × Nat)
+  | .const 0, nextR => some ([], ".zero", nextR)
+  | .const v, nextR => some ([], s!"(.lit {v % 0x100000000})", nextR)
+  | .var "l", nextR => some ([], ".laneId", nextR)
+  | .bin op a b, nextR => do
+      let (insA, opA, r1) ← compileSymExprToCert a nextR
+      let (insB, opB, r2) ← compileSymExprToCert b r1
+      let ins := s!".binOp {ptxBinOpLeanCtor op} {r2} {opA} {opB}"
+      let all := insA ++ insB ++ [ins]
+      if all.length > 16 then none
+      else some (all, s!"(.reg {r2})", r2 + 1)
+  | .lop3 a b c imm, nextR => do
+      let (insA, opA, r1) ← compileSymExprToCert a nextR
+      let (insB, opB, r2) ← compileSymExprToCert b r1
+      let (insC, opC, r3) ← compileSymExprToCert c r2
+      let ins := s!".lop3 {r3} {opA} {opB} {opC} {imm}"
+      let all := insA ++ insB ++ insC ++ [ins]
+      if all.length > 16 then none
+      else some (all, s!"(.reg {r3})", r3 + 1)
+  | _, _ => none
+
 /-- Emit a standalone, independently kernel-checkable Lean 4 certificate file proving
-    `MaskedBankConflictFree` (and `∀ k : Nat` via periodicity for affine loop-IV sites)
-    for every bank-conflict-free SMEM site across the audited PTX kernels. -/
+    `MaskedBankConflictFree`, AST-linked `PtxCertAstSound` (via `ptx_ast_cert_theorem`),
+    and universal `∀ k : Nat` / `∀ k1 k2 stage : Nat` periodicity theorems for every
+    bank-conflict-free SMEM site across the audited PTX kernels. -/
 def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : String := Id.run do
   let mut lines : Array String := #[
     "import TileCert.Hardware.BankModel",
+    "import TileCert.Isa.Soundness",
     "",
     "/-!",
     "  Auto-generated TileCert Proof-Carrying NVPTX Audit Certificate",
@@ -1707,7 +2446,7 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
     "  Zero `sorry`, zero `native_decide`, standard Lean axioms only.",
     "-/",
     "",
-    "open TileCert.Hardware",
+    "open TileCert.Hardware TileCert.Isa",
     "set_option maxRecDepth 8192",
     "",
     "namespace TileCert.Cert.Ptx",
@@ -1720,32 +2459,99 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
     for s in k.sites do
       if emitted ≥ maxCertSites then break
       if !s.bankConflictFree || s.sampleAddrs.size != 32 then continue
+      let kind : AccessKind := if s.isStore then .store else .load
       let kindCtor := if s.isStore then ".store" else ".load"
-      let wCtor := accessWidthLeanCtor (accessWidthFromBytes s.accessBytes)
+      let w := s.accessWidth
+      let wCtor := accessWidthLeanCtor w
       let arrStr := String.intercalate ", " (s.sampleAddrs.toList.map toString)
       let thmName := s!"k{kIdx}_{kTag}_pc{s.pc}_bcf"
+      let baseFn : Fin 32 → Nat := fun l => s.sampleAddrs[l.val]!
       if !s.hasLoopIv then
         lines := lines.push s!"/-- Verified NVPTX `{s.opcode}` at pc={s.pc} (active_lanes={s.activeLanes}). -/"
         lines := lines.push s!"theorem {thmName} :"
-        lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]!) :="
+        lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
         lines := lines.push s!"  (fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {s.activeMask} _).mp (by decide)"
         lines := lines.push ""
+        -- Emit AST-linked string-free `PtxCertInstr` soundness theorem via `ptx_ast_cert_theorem`
+        let useShifted := s.hasAlignedBase && s.sampleAddrs.all (fun a => a < 2 ^ 31)
+        let compiled? := match s.certExpr? with
+          | some e => compileSymExprToCert e 1
+          | none => none
+        let (stateExpr, progList) : (String × List String) :=
+          match compiled? with
+          | some (insList, addrOp, nextR) =>
+              let baseSt :=
+                if useShifted then "(PtxCertAbsState.init 7).withBaseReg 0"
+                else "PtxCertAbsState.init 7"
+              let (stE, gStr) :=
+                if s.activeMask == fullWarpMask32 then (baseSt, ".none")
+                else (s!"({baseSt}).setPred 0 (some {s.activeMask})", "(.pos 0)")
+              let (allIns, finalOp) :=
+                if useShifted then
+                  (insList ++ [s!".binOp .add {nextR} {addrOp} (.reg 0)"], s!"(.reg {nextR})")
+                else
+                  (insList, addrOp)
+              (stE, allIns ++ [s!".smemMem {wCtor} {kindCtor} {gStr} {finalOp} 0"])
+          | none =>
+              let valCtor := if useShifted then ".shifted" else ".exact"
+              let baseSt := s!"(PtxCertAbsState.init 7).setReg 1 ({valCtor} (fun l => UInt32.ofNat ((#[{arrStr}] : Array Nat)[l.val]!)))"
+              let (stE, gStr) :=
+                if s.activeMask == fullWarpMask32 then (baseSt, ".none")
+                else (s!"({baseSt}).setPred 0 (some {s.activeMask})", "(.pos 0)")
+              (stE, [s!".smemMem {wCtor} {kindCtor} {gStr} (.reg 1) 0"])
+        lines := lines.push s!"/-- End-to-end AST soundness certificate (`PtxCertInstr` → `AllPtxSitesBcf`) for `{s.opcode}` at pc={s.pc}. -/"
+        lines := lines.push s!"def {thmName}_ast_state : PtxCertAbsState :="
+        lines := lines.push s!"  {stateExpr}"
+        lines := lines.push ""
+        lines := lines.push s!"def {thmName}_ast_prog : List PtxCertInstr :="
+        lines := lines.push s!"  [ {String.intercalate ", " progList} ]"
+        lines := lines.push ""
+        lines := lines.push s!"theorem {thmName}_ast_sound :"
+        lines := lines.push s!"    PtxCertAstSound {thmName}_ast_state {thmName}_ast_prog :="
+        lines := lines.push s!"  ptx_ast_cert_theorem {thmName}_ast_state {thmName}_ast_prog (by decide) (by decide) (by decide)"
+        lines := lines.push ""
         emitted := emitted + 1
+      else if s.affineK2Stride?.isSome || s.affineStageStride?.isSome then
+        let s1 := s.affineKStride?.getD 0
+        let s2 := s.affineK2Stride?.getD 0
+        let (nSt, sStage) := match s.affineStageStride? with
+          | some (n, ss) => (max 1 n, ss)
+          | none => (1, 0)
+        if ptxPeriod128 s1 * ptxPeriod128 s2 * nSt ≤ 64 then
+          let okMulti :=
+            (List.range (ptxPeriod128 s1)).all fun k1 =>
+              (List.range (ptxPeriod128 s2)).all fun k2 =>
+                (List.range nSt).all fun stg =>
+                  (fastMaskedBankStats kind w s.activeMask
+                    (fun l => baseFn l + k1 * s1 + k2 * s2 + (stg % nSt) * sStage)).1
+          if okMulti then
+            lines := lines.push s!"/-- Universally verified (`∀ k1 k2 stage : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (s1={s1}B, s2={s2}B, stage_mod={nSt}). -/"
+            lines := lines.push s!"theorem {thmName}_multi_forall :"
+            lines := lines.push s!"    ∀ k1 k2 stage : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]! + k1 * {s1} + k2 * {s2} + (stage % {nSt}) * {sStage}) :="
+            lines := lines.push s!"  maskedBankConflictFree_multiAffine_of_check {kindCtor} {wCtor} {s.activeMask} _ {s1} {s2} {sStage} {nSt} (by decide) (by decide)"
+            lines := lines.push ""
+            emitted := emitted + 1
       else if let some st := s.affineKStride? then
         if st % 4 == 0 then
-          lines := lines.push s!"/-- Universally verified (`∀ k : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (affine stride={st}B). -/"
-          lines := lines.push s!"theorem {thmName}_forall_k :"
-          lines := lines.push s!"    ∀ k : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]! + k * {st}) :="
-          lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check32 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide) (by decide)"
-          lines := lines.push ""
-          emitted := emitted + 1
+          let ok32 := (List.range 32).all fun kv =>
+            (fastMaskedBankStats kind w s.activeMask (fun l => baseFn l + kv * st)).1
+          if ok32 then
+            lines := lines.push s!"/-- Universally verified (`∀ k : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (affine stride={st}B). -/"
+            lines := lines.push s!"theorem {thmName}_forall_k :"
+            lines := lines.push s!"    ∀ k : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]! + k * {st}) :="
+            lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check32 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide) (by decide)"
+            lines := lines.push ""
+            emitted := emitted + 1
         else
-          lines := lines.push s!"/-- Universally verified (`∀ k : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (affine stride={st}B). -/"
-          lines := lines.push s!"theorem {thmName}_forall_k :"
-          lines := lines.push s!"    ∀ k : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => #[{arrStr}][l.val]! + k * {st}) :="
-          lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check128 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide)"
-          lines := lines.push ""
-          emitted := emitted + 1
+          let ok128 := (List.range 128).all fun kv =>
+            (fastMaskedBankStats kind w s.activeMask (fun l => baseFn l + kv * st)).1
+          if ok128 then
+            lines := lines.push s!"/-- Universally verified (`∀ k : Nat`) NVPTX `{s.opcode}` at pc={s.pc} (affine stride={st}B). -/"
+            lines := lines.push s!"theorem {thmName}_forall_k :"
+            lines := lines.push s!"    ∀ k : Nat, MaskedBankConflictFree {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]! + k * {st}) :="
+            lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check128 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide)"
+            lines := lines.push ""
+            emitted := emitted + 1
     kIdx := kIdx + 1
   lines := lines.push "end TileCert.Cert.Ptx"
   return String.intercalate "\n" lines.toList ++ "\n"

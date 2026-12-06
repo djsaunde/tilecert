@@ -1047,4 +1047,333 @@ instance instDecidableMaskedAmdDualLdsConflictFree (arch : AmdGpuArch) (kind : A
   decidable_of_iff ((fastMaskedAmdDualLdsStats arch kind w mask addr0 addr1).1 = true)
     (fastMaskedAmdDualLdsStats_bcf_iff arch kind w mask addr0 addr1)
 
+/-! ### Multi-IV & Ring-Buffer Periodicity (Mod 256 Covering CDNA3 128B & CDNA4 256B) -/
+
+/-- Minimal period modulo 256B covering both CDNA3 (128B) and CDNA4 (256B) LDS bank cycles. -/
+def amdPeriod256 (s : Nat) : Nat :=
+  if s == 0 then 1 else 256 / Nat.gcd 256 s
+
+theorem amdPeriod256_pos (s : Nat) : 0 < amdPeriod256 s := by
+  unfold amdPeriod256
+  by_cases hs : (s == 0) = true
+  · simp [hs]
+  · simp only [hs, Bool.false_eq_true, ite_false]
+    exact Nat.div_gcd_pos_of_pos_left s (by decide : 0 < 256)
+
+theorem amdPeriod256_mul_mod (s : Nat) : (amdPeriod256 s * s) % 256 = 0 := by
+  unfold amdPeriod256
+  by_cases hs : (s == 0) = true
+  · have hs0 : s = 0 := beq_iff_eq.mp hs
+    simp [hs0]
+  · simp only [hs, Bool.false_eq_true, ite_false]
+    have h1 : Nat.gcd 256 s * (256 / Nat.gcd 256 s) = 256 :=
+      Nat.mul_div_cancel' (Nat.gcd_dvd_left 256 s)
+    have h2 : Nat.gcd 256 s * (s / Nat.gcd 256 s) = s :=
+      Nat.mul_div_cancel' (Nat.gcd_dvd_right 256 s)
+    have hmul : (256 / Nat.gcd 256 s) * s = 256 * (s / Nat.gcd 256 s) := by
+      calc (256 / Nat.gcd 256 s) * s
+          = (256 / Nat.gcd 256 s) * (Nat.gcd 256 s * (s / Nat.gcd 256 s)) :=
+              congrArg ((256 / Nat.gcd 256 s) * ·) h2.symm
+        _ = (Nat.gcd 256 s * (256 / Nat.gcd 256 s)) * (s / Nat.gcd 256 s) := by ac_rfl
+        _ = 256 * (s / Nat.gcd 256 s) := by rw [h1]
+    rw [hmul]
+    omega
+
+private theorem amdLds_add_const_mul_256 (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat) (c : Nat) :
+    MaskedAmdLdsConflictFree arch kind w mask (fun l => addr l + 256 * c) ↔
+      MaskedAmdLdsConflictFree arch kind w mask addr := by
+  cases arch with
+  | cdna3 =>
+      have hfun : (fun l => addr l + 256 * c) =
+          (fun l => addr l + AmdGpuArch.cdna3.bankCycleBytes * (2 * c)) := by
+        funext l
+        dsimp [AmdGpuArch.bankCycleBytes, AmdGpuArch.numBanks]
+        omega
+      rw [hfun]
+      exact maskedAmdLdsConflictFree_add_const_mul_cycle .cdna3 kind w mask addr (2 * c)
+  | cdna4 =>
+      have hfun : (fun l => addr l + 256 * c) =
+          (fun l => addr l + AmdGpuArch.cdna4.bankCycleBytes * c) := by
+        funext l
+        dsimp [AmdGpuArch.bankCycleBytes, AmdGpuArch.numBanks]
+      rw [hfun]
+      exact maskedAmdLdsConflictFree_add_const_mul_cycle .cdna4 kind w mask addr c
+
+/-- **Multi-IV & Ring-Buffer Periodicity Theorem (AMD CDNA3 & CDNA4):**
+    For two affine loop induction variables (`k1 * s1 + k2 * s2`) plus a modular ring-buffer
+    stage (`(stage % N) * sStage`, `N > 0`), checking the finite GCD-reduced product
+    `k1 < amdPeriod256 s1`, `k2 < amdPeriod256 s2`, `stage < N` proves
+    `MaskedAmdLdsConflictFree` for **ALL `k1 k2 stage : Nat`** on BOTH `.cdna3` and `.cdna4`. -/
+theorem maskedAmdLdsConflictFree_multiAffine_forall (arch : AmdGpuArch) (kind : AccessKind)
+    (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat)
+    (s1 s2 N sStage : Nat) (hN : 0 < N)
+    (hfin : ∀ k1 < amdPeriod256 s1, ∀ k2 < amdPeriod256 s2, ∀ st < N,
+      MaskedAmdLdsConflictFree arch kind w mask
+        (fun l => addr l + k1 * s1 + k2 * s2 + (st % N) * sStage)) :
+    ∀ (k1 k2 stage : Nat),
+      MaskedAmdLdsConflictFree arch kind w mask
+        (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage) := by
+  intro k1 k2 stage
+  let P1 := amdPeriod256 s1
+  let P2 := amdPeriod256 s2
+  have hP1pos : 0 < P1 := amdPeriod256_pos s1
+  have hP2pos : 0 < P2 := amdPeriod256_pos s2
+  have hmod1 : (P1 * s1) % 256 = 0 := amdPeriod256_mul_mod s1
+  have hmod2 : (P2 * s2) % 256 = 0 := amdPeriod256_mul_mod s2
+  let q1 := (P1 * s1) / 256
+  let q2 := (P2 * s2) / 256
+  have hP1s1 : P1 * s1 = 256 * q1 := by
+    have := Nat.div_add_mod (P1 * s1) 256
+    omega
+  have hP2s2 : P2 * s2 = 256 * q2 := by
+    have := Nat.div_add_mod (P2 * s2) 256
+    omega
+  have hk1 : k1 = k1 % P1 + P1 * (k1 / P1) := by
+    have := Nat.div_add_mod k1 P1
+    omega
+  have hk2 : k2 = k2 % P2 + P2 * (k2 / P2) := by
+    have := Nat.div_add_mod k2 P2
+    omega
+  have hstMod : (stage % N) % N = stage % N := Nat.mod_eq_of_lt (Nat.mod_lt stage hN)
+  let c : Nat := (k1 / P1) * q1 + (k2 / P2) * q2
+  have hfun :
+      (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage) =
+      (fun l => (addr l + (k1 % P1) * s1 + (k2 % P2) * s2 + ((stage % N) % N) * sStage) + 256 * c) := by
+    funext l
+    have h1 : k1 * s1 = (k1 % P1) * s1 + 256 * ((k1 / P1) * q1) := by
+      calc k1 * s1
+          = (k1 % P1 + P1 * (k1 / P1)) * s1 := by rw [← hk1]
+        _ = (k1 % P1) * s1 + (P1 * (k1 / P1)) * s1 := Nat.add_mul _ _ _
+        _ = (k1 % P1) * s1 + (k1 / P1) * (P1 * s1) := by congr 1; ac_rfl
+        _ = (k1 % P1) * s1 + (k1 / P1) * (256 * q1) := by rw [hP1s1]
+        _ = (k1 % P1) * s1 + 256 * ((k1 / P1) * q1) := by congr 1; ac_rfl
+    have h2 : k2 * s2 = (k2 % P2) * s2 + 256 * ((k2 / P2) * q2) := by
+      calc k2 * s2
+          = (k2 % P2 + P2 * (k2 / P2)) * s2 := by rw [← hk2]
+        _ = (k2 % P2) * s2 + (P2 * (k2 / P2)) * s2 := Nat.add_mul _ _ _
+        _ = (k2 % P2) * s2 + (k2 / P2) * (P2 * s2) := by congr 1; ac_rfl
+        _ = (k2 % P2) * s2 + (k2 / P2) * (256 * q2) := by rw [hP2s2]
+        _ = (k2 % P2) * s2 + 256 * ((k2 / P2) * q2) := by congr 1; ac_rfl
+    have hc : 256 * c = 256 * ((k1 / P1) * q1) + 256 * ((k2 / P2) * q2) :=
+      Nat.mul_add 256 _ _
+    rw [h1, h2, hstMod, hc]
+    omega
+  rw [hfun, amdLds_add_const_mul_256]
+  exact hfin (k1 % P1) (Nat.mod_lt k1 hP1pos) (k2 % P2) (Nat.mod_lt k2 hP2pos)
+    (stage % N) (Nat.mod_lt stage hN)
+
+/-! ### Direct-to-LDS DMA (`buffer_load ... lds` / `global_load_lds_*`) Formal Model -/
+
+/-- Exact 64-lane target LDS byte address for AMDGPU direct-to-LDS DMA
+    (`buffer_load_* ... lds` / `global_load_lds_*`) using scalar `m0` base + immediate offset. -/
+@[inline] def amdBufferLoadLdsAddr (m0Base : Nat) (immOff : Nat) (elemBytes : Nat)
+    (lane : Fin 64) : Nat :=
+  m0Base + immOff + lane.val * elemBytes
+
+/-- Every lane of a 64-lane direct-to-LDS DMA writes strictly within the exact contiguous
+    byte range `[m0Base + immOff, m0Base + immOff + 64 * elemBytes)`. -/
+theorem amdBufferLoadLds_bounds (m0Base immOff elemBytes : Nat) (lane : Fin 64) :
+    m0Base + immOff ≤ amdBufferLoadLdsAddr m0Base immOff elemBytes lane ∧
+    amdBufferLoadLdsAddr m0Base immOff elemBytes lane + elemBytes ≤
+      m0Base + immOff + 64 * elemBytes := by
+  unfold amdBufferLoadLdsAddr
+  have hl : lane.val + 1 ≤ 64 := lane.isLt
+  have hmul : (lane.val + 1) * elemBytes ≤ 64 * elemBytes := Nat.mul_le_mul_right elemBytes hl
+  have hadd : lane.val * elemBytes + elemBytes = (lane.val + 1) * elemBytes := by
+    rw [Nat.add_mul, Nat.one_mul]
+  omega
+
+/-- Every byte in `[m0Base + immOff, m0Base + immOff + 64 * elemBytes)` (for `elemBytes > 0`)
+    is covered by a lane of the 64-lane direct-to-LDS DMA write. -/
+theorem amdBufferLoadLds_covers_range (m0Base immOff elemBytes b : Nat) (heb : 0 < elemBytes)
+    (hlo : m0Base + immOff ≤ b) (hhi : b < m0Base + immOff + 64 * elemBytes) :
+    ∃ lane : Fin 64,
+      amdBufferLoadLdsAddr m0Base immOff elemBytes lane ≤ b ∧
+      b < amdBufferLoadLdsAddr m0Base immOff elemBytes lane + elemBytes := by
+  let idx := (b - (m0Base + immOff)) / elemBytes
+  have hidxLt : idx < 64 := by
+    dsimp only [idx]
+    have hcomm : 64 * elemBytes = elemBytes * 64 := Nat.mul_comm 64 elemBytes
+    exact Nat.div_lt_of_lt_mul (by omega)
+  refine ⟨⟨idx, hidxLt⟩, ?_, ?_⟩
+  · unfold amdBufferLoadLdsAddr
+    dsimp only [idx]
+    have hdiv := Nat.div_add_mod (b - (m0Base + immOff)) elemBytes
+    have hcomm : (b - (m0Base + immOff)) / elemBytes * elemBytes =
+        elemBytes * ((b - (m0Base + immOff)) / elemBytes) := Nat.mul_comm _ _
+    omega
+  · unfold amdBufferLoadLdsAddr
+    dsimp only [idx]
+    have hmod : (b - (m0Base + immOff)) % elemBytes < elemBytes := Nat.mod_lt _ heb
+    have hdiv := Nat.div_add_mod (b - (m0Base + immOff)) elemBytes
+    have hcomm : (b - (m0Base + immOff)) / elemBytes * elemBytes =
+        elemBytes * ((b - (m0Base + immOff)) / elemBytes) := Nat.mul_comm _ _
+    omega
+
+/-- **Direct-to-LDS DMA Bank-Conflict Freedom (CDNA3 & CDNA4):**
+    For any 4B-aligned `m0Base + immOff`, contiguous 64-lane direct-to-LDS writes of width
+    `4B` (`buffer_load_dword ... lds` / `global_load_lds_b32`) and `16B`
+    (`buffer_load_dwordx4 ... lds` / `global_load_lds_b128`) achieve **0 bank conflicts**
+    on BOTH CDNA3 (`gfx942`) and CDNA4 (`gfx950`). -/
+theorem amdBufferLoadLds_cdna3_cdna4_bcf (arch : AmdGpuArch) (m0Base immOff : Nat)
+    (halign : (m0Base + immOff) % 4 = 0) :
+    MaskedAmdLdsConflictFree arch .store .b32 fullWaveMask64
+      (amdBufferLoadLdsAddr m0Base immOff 4) ∧
+    MaskedAmdLdsConflictFree arch .store .b128 fullWaveMask64
+      (amdBufferLoadLdsAddr m0Base immOff 16) := by
+  constructor
+  · cases arch <;> (
+      intro p
+      unfold MaskedAmdPhaseConflictFree
+      simp only [AmdLdsWidth.baselineCycles, ite_true]
+      intro k1 k2 j1 j2 _ _ hbank
+      unfold amdBankOfW at hbank
+      unfold amdWordAddr amdBufferLoadLdsAddr AmdLdsWidth.phaseLane at hbank ⊢
+      dsimp only [AmdLdsWidth.lanesPerPhase, AmdLdsWidth.effectiveBanks] at hbank ⊢
+      have hk1 : k1.val < 32 := k1.isLt
+      have hk2 : k2.val < 32 := k2.isLt
+      have hj1 : j1.val < 1 := j1.isLt
+      have hj2 : j2.val < 1 := j2.isLt
+      omega)
+  · cases arch with
+    | cdna3 =>
+        intro p
+        unfold MaskedAmdPhaseConflictFree
+        have hbc : AmdLdsWidth.b128.baselineCycles .cdna3 = 1 := rfl
+        simp only [hbc, ite_true]
+        intro k1 k2 j1 j2 _ _ hbank
+        unfold amdBankOfW at hbank
+        unfold amdWordAddr amdBufferLoadLdsAddr AmdLdsWidth.phaseLane at hbank ⊢
+        dsimp only [AmdLdsWidth.lanesPerPhase, AmdLdsWidth.effectiveBanks] at hbank ⊢
+        have hk1 : k1.val < 8 := k1.isLt
+        have hk2 : k2.val < 8 := k2.isLt
+        have hj1 : j1.val < 4 := j1.isLt
+        have hj2 : j2.val < 4 := j2.isLt
+        omega
+    | cdna4 =>
+        intro p
+        unfold MaskedAmdPhaseConflictFree
+        have hbc : AmdLdsWidth.b128.baselineCycles .cdna4 = 2 := rfl
+        simp only [hbc, show (2 : Nat) ≠ 1 by decide, ite_false]
+        intro k1 k2 k3 j1 j2 j3 _ _ _ hb12 hb23
+        unfold amdBankOfW at hb12 hb23
+        unfold amdWordAddr amdBufferLoadLdsAddr AmdLdsWidth.phaseLane at hb12 hb23 ⊢
+        dsimp only [AmdLdsWidth.lanesPerPhase, AmdLdsWidth.effectiveBanks] at hb12 hb23 ⊢
+        have hk1 : k1.val < 32 := k1.isLt
+        have hk2 : k2.val < 32 := k2.isLt
+        have hk3 : k3.val < 32 := k3.isLt
+        have hj1 : j1.val < 4 := j1.isLt
+        have hj2 : j2.val < 4 := j2.isLt
+        have hj3 : j3.val < 4 := j3.isLt
+        have hpig : ∀ b x1 x2 x3 : Nat, x1 < 128 → x2 < 128 → x3 < 128 →
+            (b + x1) % 64 = (b + x2) % 64 → (b + x2) % 64 = (b + x3) % 64 →
+            b + x1 = b + x2 ∨ b + x1 = b + x3 ∨ b + x2 = b + x3 := by
+          intro b x1 x2 x3 hx1 hx2 hx3 hm1 hm2
+          have h12 : x1 = x2 ∨ x1 + 64 = x2 ∨ x2 + 64 = x1 := by omega
+          have h13 : x1 = x3 ∨ x1 + 64 = x3 ∨ x3 + 64 = x1 := by omega
+          omega
+        have hrew : ∀ (k : Nat) (j : Nat),
+            (m0Base + immOff + (p.val * 32 + k) * 16) / 4 + j =
+            ((m0Base + immOff) / 4 + p.val * 128) + (4 * k + j) := by
+          intro k j; omega
+        simp only [hrew] at hb12 hb23 ⊢
+        exact hpig ((m0Base + immOff) / 4 + p.val * 128)
+          (4 * k1.val + j1.val) (4 * k2.val + j2.val) (4 * k3.val + j3.val)
+          (by omega) (by omega) (by omega) hb12 hb23
+
+/-! ### CDNA4 (`gfx950`) Transpose Load (`ds_read_b64_tr_*` / `ds_read_b96_tr_b6`) Model -/
+
+/-- CDNA4 (`gfx950`) hardware LDS transpose load instruction kinds. -/
+inductive AmdTransposeKind where
+  | tr16_b64  -- `ds_read_b64_tr_b16` / `ds_load_tr16_b64` (4×4 b16 transpose, 8B/lane)
+  | tr8_b64   -- `ds_read_b64_tr_b8`  / `ds_load_tr8_b64`  (8×8 b8 transpose, 8B/lane)
+  | tr4_b64   -- `ds_read_b64_tr_b4`  / `ds_load_tr4_b64`  (16×16 b4 transpose, 8B/lane)
+  | tr6_b96   -- `ds_read_b96_tr_b6`  / `ds_load_tr6_b96`  (16×16 b6 transpose, 12B/lane)
+  deriving Repr, BEq, DecidableEq
+
+namespace AmdTransposeKind
+
+/-- Element bit-width transposed by the CDNA4 LDS transpose instruction. -/
+def elemBits : AmdTransposeKind → Nat
+  | .tr16_b64 => 16
+  | .tr8_b64  => 8
+  | .tr4_b64  => 4
+  | .tr6_b96  => 6
+
+/-- Number of cooperating lanes in each hardware sub-tile transpose group. -/
+def groupLanes : AmdTransposeKind → Nat
+  | .tr16_b64 => 4
+  | .tr8_b64  => 8
+  | .tr4_b64  => 16
+  | .tr6_b96  => 16
+
+/-- Number of bytes read from LDS per lane. -/
+def bytesPerLane : AmdTransposeKind → Nat
+  | .tr16_b64 | .tr8_b64 | .tr4_b64 => 8
+  | .tr6_b96                        => 12
+
+/-- Underlying `AmdLdsWidth` for CDNA4 bank-conflict phasing. -/
+def ldsWidth : AmdTransposeKind → AmdLdsWidth
+  | .tr16_b64 | .tr8_b64 | .tr4_b64 => .b64
+  | .tr6_b96                        => .b96
+
+/-- Destination MFMA operand width in bits per lane (`64` for `b64`, `96` for `b96`). -/
+def mfmaOperandWidth : AmdTransposeKind → Nat
+  | .tr16_b64 | .tr8_b64 | .tr4_b64 => 64
+  | .tr6_b96                        => 96
+
+end AmdTransposeKind
+
+/-- CDNA4 64-bank 256B-cycle byte-space swizzle `Swizzle<4, 4, 4>`. -/
+def cdna4Sw444Bytes : Swizzle := ⟨4, 4, 4⟩
+
+theorem cdna4Sw444_valid : cdna4Sw444Bytes.Valid := by decide
+
+set_option maxRecDepth 4096 in
+/-- Linear 16B/row (8B/lane) `ds_read_b64_tr_b16` is bank-conflict-free on CDNA4
+    (`max_way = 1`, `0` stalls). -/
+theorem cdna4_transpose_b64_linear_bcf :
+    MaskedAmdLdsConflictFree .cdna4 .load .b64 fullWaveMask64 (fun l => l.val * 8) ∧
+    fastMaskedAmdLdsStats .cdna4 .load .b64 fullWaveMask64 (fun l => l.val * 8) = (true, 1, 0) := by
+  refine ⟨(fastMaskedAmdLdsStats_bcf_iff .cdna4 .load .b64 fullWaveMask64 _).mp (by decide), by decide⟩
+
+/-- `Swizzle<4, 4, 4>`-swizzled 128B/row MFMA tile byte address function for CDNA4
+    `ds_read_b64_tr_b16`. -/
+def cdna4TransposeSw444Addr (l : Fin 64) : Nat :=
+  cdna4Sw444Bytes.applyNat ((l.val % 16) * 128 + (l.val / 32) * 16 + ((l.val / 16) % 2) * 8)
+
+set_option maxRecDepth 4096 in
+/-- `Swizzle<4, 4, 4>`-swizzled 128B/row MFMA tile `ds_read_b64_tr_b16` is bank-conflict-free
+    on CDNA4 (`max_way = 1`, `0` stalls across both 32-lane half-wavefronts). -/
+theorem cdna4_transpose_b64_sw444_bcf :
+    MaskedAmdLdsConflictFree .cdna4 .load .b64 fullWaveMask64 cdna4TransposeSw444Addr ∧
+    fastMaskedAmdLdsStats .cdna4 .load .b64 fullWaveMask64 cdna4TransposeSw444Addr = (true, 1, 0) := by
+  refine ⟨(fastMaskedAmdLdsStats_bcf_iff .cdna4 .load .b64 fullWaveMask64 _).mp (by decide), by decide⟩
+
+/-- 4×4 `b16` sub-tile transpose permutation `(r, c) ↦ (c, r)` for CDNA4 `ds_read_b64_tr_b16`. -/
+def cdna4Transpose4x4 (p : Fin 4 × Fin 4) : Fin 4 × Fin 4 :=
+  (p.2, p.1)
+
+/-- Byte offset of element `(r, c)` inside a 4×4 `b16` sub-tile (within a 64B MFMA tile). -/
+def cdna4SubtileB16ByteOff (p : Fin 4 × Fin 4) : Nat :=
+  (p.1.val * 4 + p.2.val) * 2
+
+/-- The 4×4 `b16` sub-tile transpose permutation `(r, c) ↦ (c, r)` on `Fin 4 × Fin 4`
+    is involutive (hence bijective) and preserves bounds inside a 64B MFMA tile. -/
+theorem cdna4_transpose_b16_4x4_bijective :
+    (∀ p : Fin 4 × Fin 4, cdna4Transpose4x4 (cdna4Transpose4x4 p) = p) ∧
+    (∀ p q : Fin 4 × Fin 4, cdna4Transpose4x4 p = cdna4Transpose4x4 q → p = q) ∧
+    (∀ p : Fin 4 × Fin 4, cdna4SubtileB16ByteOff (cdna4Transpose4x4 p) + 2 ≤ 64) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro ⟨r, c⟩; rfl
+  · intro ⟨r1, c1⟩ ⟨r2, c2⟩ h
+    cases h
+    rfl
+  · intro ⟨r, c⟩
+    unfold cdna4SubtileB16ByteOff cdna4Transpose4x4
+    have hr := r.isLt
+    have hc := c.isLt
+    omega
+
 end TileCert.Hardware

@@ -35,21 +35,15 @@ lake env lean PtxCert.lean && lake env lean AmdCert.lean
 ## Validation
 
 - **Silicon counter checks:** 88/88 exact matches against `ncu` and `rocprofv3` hardware counters across NVIDIA H100 (22/22), B200 (22/22), AMD MI300X (20/20), and MI350X (24/24). See [docs/SILICON_HARDWARE_MODELS.md](docs/SILICON_HARDWARE_MODELS.md).
-- **Differential oracles & proofs:** 330+ Lean 4 theorems (standard axioms only) and 28,993 differential checks against `pycute`, host C++20 CUTLASS, and Python reference models.
+- **Differential oracles & proofs:** 437 Lean 4 theorems (standard axioms only) and 29,017 differential checks against `pycute`, host C++20 CUTLASS, and Python reference models.
 - **Upstream fixes:** Bugs and bank-conflict speedups found in CUTLASS, FlashInfer, FlashAttention, ThunderKittens, ROCm/aiter, Triton, TileLang, and CuTe are listed in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Tests
 
 ```bash
-LEAN_NUM_THREADS=2 lake build
-.venv/bin/pytest -v tests/test_ptx_v2.py tests/test_bridge.py tests/test_amd_cdna.py
-.venv/bin/python scripts/oracle_pycute.py
-.venv/bin/python scripts/oracle_bank_model.py
-.venv/bin/python scripts/oracle_hardware_models.py
-.venv/bin/python scripts/oracle_blockscaled.py
-.venv/bin/python scripts/oracle_f2_algebra.py
-.venv/bin/python scripts/oracle_amd_lds.py
-.venv/bin/python scripts/oracle_linear_layout.py
+make build
+make test
+make oracles
 ```
 
 ## References

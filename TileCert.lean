@@ -23,3 +23,4 @@ import TileCert.Bridge.Parser
 import TileCert.Bridge.CppExporter
 import TileCert.Isa.AmdIsa
 import TileCert.Isa.PtxIsa
+import TileCert.Isa.Soundness

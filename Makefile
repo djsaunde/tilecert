@@ -1,0 +1,33 @@
+LEAN_NUM_THREADS ?= 2
+PYTHON ?= $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
+PYTEST ?= $(shell if [ -x .venv/bin/pytest ]; then echo .venv/bin/pytest; else echo pytest; fi)
+
+.PHONY: build test oracles check clean
+
+build:
+	LEAN_NUM_THREADS=$(LEAN_NUM_THREADS) lake build
+
+test:
+	$(PYTEST) -v tests
+
+oracles:
+	$(PYTHON) scripts/oracle_bank_model.py
+	$(PYTHON) scripts/oracle_hardware_models.py
+	$(PYTHON) scripts/oracle_f2_algebra.py
+	$(PYTHON) scripts/oracle_amd_lds.py
+	$(PYTHON) scripts/oracle_linear_layout.py
+	@if [ -d third_party/cute-ref ]; then \
+		$(PYTHON) scripts/oracle_pycute.py; \
+	else \
+		echo "Skipping oracle_pycute.py (third_party/cute-ref not present)"; \
+	fi
+	@if [ -d third_party/cutlass/include ]; then \
+		$(PYTHON) scripts/oracle_blockscaled.py; \
+	else \
+		echo "Skipping oracle_blockscaled.py (third_party/cutlass not present)"; \
+	fi
+
+check: build test oracles
+
+clean:
+	lake clean

@@ -240,7 +240,23 @@ private structure CliOpts where
   sfBufBytes : Option Nat := none
   outHpp : Option String := none
   outLean : Option String := none
+  amdTarget : Option AmdOptTarget := none
   positional : List String := []
+
+private def parseAmdOptTarget? (s : String) : Option AmdOptTarget :=
+  match s.toLower with
+  | "cdna3" | "gfx942" | "gfx940" | "gfx941" | "mi300" | "mi300x" => some .cdna3
+  | "cdna4" | "gfx950" | "mi350" | "mi350x" | "mi355" => some .cdna4
+  | "cdna34" | "cdna3_and_4" | "cdna3+4" | "cdna" => some .cdna3And4
+  | _ => none
+
+private def toAmdLdsWidth (w : AccessWidth) : AmdLdsWidth :=
+  match w with
+  | .b8 => .b8
+  | .b16 => .b16
+  | .b32 => .b32
+  | .b64 => .b64
+  | _ => .b128
 
 private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
     Except String CliOpts :=
@@ -252,8 +268,11 @@ private partial def parseFlags (args : List String) (opts : CliOpts := {}) :
   | "--output" :: v :: rest => parseFlags rest { opts with outFile := some v }
   | "--arch" :: v :: rest =>
       match parseArchOpt v with
-      | some a => parseFlags rest { opts with arch := a }
-      | none => .error s!"unknown --arch '{v}' (expected sm90 or sm100)"
+      | some a => parseFlags rest { opts with arch := a, amdTarget := none }
+      | none =>
+          match parseAmdOptTarget? v with
+          | some t => parseFlags rest { opts with amdTarget := some t }
+          | none => .error s!"unknown --arch '{v}' (expected sm80..sm120 or cdna3|cdna4|cdna34|gfx942|gfx950)"
   | "--width" :: v :: rest =>
       match parseWidthOpt v with
       | some w => parseFlags rest { opts with width := some w }
@@ -707,12 +726,114 @@ private def emitOptimizeSummary (rep : OptimizeReport) (arch : GpuArch) (w : Acc
       IO.println s!"NEW_ROW_BYTES={newRowB}"
   IO.println s!"DIAGNOSTIC={rep.diagnostic}"
 
+private def emitAmdOptimizeSummary (res : AmdOptResult) (w : AmdLdsWidth) : IO Unit := do
+  let tgtStr := match res.target with
+    | .cdna3 => "cdna3" | .cdna4 => "cdna4" | .cdna3And4 => "cdna3+cdna4"
+  let wStr := match w with
+    | .b8 => "b8" | .b16 => "b16" | .b32 => "b32" | .b64 => "b64" | .b96 => "b96" | .b128 => "b128"
+  IO.println s!"ARCH={tgtStr}"
+  IO.println s!"WIDTH={wStr}"
+  IO.println s!"BEFORE_STALLS_CDNA3={res.beforeStallsCdna3}"
+  IO.println s!"BEFORE_STALLS_CDNA4={res.beforeStallsCdna4}"
+  IO.println s!"AFTER_STALLS_CDNA3={res.afterStallsCdna3}"
+  IO.println s!"AFTER_STALLS_CDNA4={res.afterStallsCdna4}"
+  IO.println "VERIFIED_BCF=true"
+  match res.rewrite with
+  | .identity => IO.println "STRATEGY=IDENTITY"
+  | .swizzle sw =>
+      IO.println "STRATEGY=SWIZZLE"
+      IO.println s!"SWIZZLE={formatSwizzle sw}"
+  | .rotating period vecBytes =>
+      IO.println "STRATEGY=ROTATING"
+      IO.println s!"PERIOD={period}"
+      IO.println s!"VEC_BYTES={vecBytes}"
+  | .pad padBytes =>
+      IO.println "STRATEGY=PAD_BYTES"
+      IO.println s!"PAD_BYTES={padBytes}"
+
 private def cmdOptimize (args : List String) : IO UInt32 := do
   match parseFlags args with
   | .error e => IO.eprintln s!"ERROR: {e}"; return 2
   | .ok opts =>
       let w := opts.width.getD .ldmatrix_x4
       let certName := opts.name.getD "OptimizedLayout"
+      if let some amdTarget := opts.amdTarget then
+        let wAmd := toAmdLdsWidth w
+        match opts.rows, opts.cols, opts.layout, opts.ptxExpr with
+        | some rows, some cols, _, _ =>
+            let eb := opts.elemBytes.getD 2
+            let rowBytes := cols * eb
+            let rMod := max 1 rows
+            let origAddrs : Fin 64 → Nat := fun l => (l.val % rMod) * rowBytes
+            match optimizeAmdTile2D amdTarget rows cols eb wAmd with
+            | some res =>
+                emitAmdOptimizeSummary res wAmd
+                if let some hppPath := opts.outHpp then
+                  IO.FS.writeFile hppPath (emitAmdOptimizedHipHeader certName rows cols eb res)
+                  IO.println s!"EXPORTED_HPP={hppPath}"
+                if let some leanPath := opts.outLean then
+                  IO.FS.writeFile leanPath (emitAmdOptimizedLeanCert certName amdTarget wAmd origAddrs res rowBytes)
+                  IO.println s!"EXPORTED_LEAN={leanPath}"
+                return 0
+            | none =>
+                IO.println "VERIFIED_BCF=false"
+                IO.println "STRATEGY=UNSOLVED"
+                return 1
+        | none, none, some rawLayout, _ =>
+            match parseLayoutExpr rawLayout with
+            | .error e => IO.eprintln s!"PARSE_ERROR: {e}"; return 1
+            | .ok expr =>
+                let some L := expr.toSwizzledLayout? | do
+                  IO.eprintln "ERROR: optimize --layout requires a full Layout or ComposedLayout"
+                  return 1
+                let eb := opts.elemBytes.getD 1
+                let totalElems := max 1 L.inner.shape.size
+                let bufB := totalElems * eb
+                let (rows, cols) :=
+                  match L.inner.shape with
+                  | .tuple [.atom r, .atom c] => (r, c)
+                  | _ => (64, max 1 (totalElems / 64))
+                let rowBytes := cols * eb
+                let origAddrs : Fin 64 → Nat := fun l =>
+                  let idx := if opts.accessMode == "linear" then l.val else (l.val % max 1 rows) * cols
+                  let off := L.inner.evalIdx (idx % totalElems)
+                  (if off < 0 then 0 else off.toNat) * eb
+                match optimizeAmdWave amdTarget wAmd origAddrs bufB with
+                | some res =>
+                    emitAmdOptimizeSummary res wAmd
+                    if let some hppPath := opts.outHpp then
+                      IO.FS.writeFile hppPath (emitAmdOptimizedHipHeader certName rows cols eb res)
+                      IO.println s!"EXPORTED_HPP={hppPath}"
+                    if let some leanPath := opts.outLean then
+                      IO.FS.writeFile leanPath (emitAmdOptimizedLeanCert certName amdTarget wAmd origAddrs res rowBytes)
+                      IO.println s!"EXPORTED_LEAN={leanPath}"
+                    return 0
+                | none =>
+                    IO.println "VERIFIED_BCF=false"
+                    IO.println "STRATEGY=UNSOLVED"
+                    return 1
+        | none, none, none, some ptxStr =>
+            match parsePtxSexpr ptxStr with
+            | .error e => IO.eprintln s!"PARSE_ERROR: {e}"; return 1
+            | .ok e =>
+                let origAddrs : Fin 64 → Nat := fun l =>
+                  e.eval (fun v => if v == "l" || v == "tid" then l.val else 0)
+                let maxA := (List.finRange 64).foldl (fun acc l => max acc (origAddrs l)) 0 + wAmd.bytesPerAccess
+                let bufB := max 4096 (((maxA + 4095) / 4096) * 4096)
+                match optimizeAmdWave amdTarget wAmd origAddrs bufB with
+                | some res =>
+                    emitAmdOptimizeSummary res wAmd
+                    if let some leanPath := opts.outLean then
+                      IO.FS.writeFile leanPath (emitAmdOptimizedLeanCert certName amdTarget wAmd origAddrs res 0)
+                      IO.println s!"EXPORTED_LEAN={leanPath}"
+                    return 0
+                | none =>
+                    IO.println "VERIFIED_BCF=false"
+                    IO.println "STRATEGY=UNSOLVED"
+                    return 1
+        | _, _, _, _ =>
+            IO.eprintln "ERROR: optimize requires --rows R --cols C, --layout, or --expr"
+            return 2
       match opts.layout, opts.ptxExpr, opts.rows, opts.cols with
       | some rawLayout, _, _, _ =>
           match parseLayoutExpr rawLayout with
@@ -821,6 +942,118 @@ private def cmdCheckPtxExprBatch : IO UInt32 := do
         IO.println "ERROR\t0"
   return 0
 
+private def parseJsonStringAfter (chunk key : String) : Option String :=
+  let tryPat (pat : String) : Option String :=
+    match chunk.splitOn pat with
+    | _ :: rest :: _ =>
+        match rest.splitOn "\"" with
+        | v :: _ => some v
+        | _ => none
+    | _ => none
+  match tryPat ("\"" ++ key ++ "\": \"") with
+  | some v => some v
+  | none => tryPat ("\"" ++ key ++ "\":\"")
+
+private def parseJsonNatAfter (chunk key : String) : Option Nat :=
+  let tryPat (pat : String) : Option Nat :=
+    match chunk.splitOn pat with
+    | _ :: rest :: _ =>
+        let trimmed := rest.trimAsciiStart.toString
+        let digits := String.ofList (trimmed.toList.takeWhile Char.isDigit)
+        digits.toNat?
+    | _ => none
+  match tryPat ("\"" ++ key ++ "\":") with
+  | some v => some v
+  | none => none
+
+private def hasJsonBoolAfter (chunk key : String) (expected : Bool) : Bool :=
+  let vStr := if expected then "true" else "false"
+  (chunk.splitOn ("\"" ++ key ++ "\": " ++ vStr)).length > 1 ||
+  (chunk.splitOn ("\"" ++ key ++ "\":" ++ vStr)).length > 1
+
+private def extractBaselineKeysFromJson (txt : String) : Std.HashSet String := Id.run do
+  let mut keys : Std.HashSet String := {}
+  -- Split by kernel name occurrence (handles both compact single-line and pretty JSON)
+  let kernelChunks :=
+    let p1 := txt.splitOn "\"name\":\""
+    if p1.length > 1 then p1.drop 1
+    else (txt.splitOn "\"name\": \"").drop 1
+  for kc in kernelChunks do
+    let curKernel := match kc.splitOn "\"" with | h :: _ => h | [] => ""
+    -- Split site chunks inside this kernel
+    let siteChunks :=
+      let s1 := kc.splitOn "\"opcode\":\""
+      if s1.length > 1 then s1.drop 1
+      else (kc.splitOn "\"opcode\": \"").drop 1
+    for sc in siteChunks do
+      let op := match sc.splitOn "\"" with | h :: _ => h | [] => ""
+      let siteObj := match sc.splitOn "}" with | h :: _ => h | [] => sc
+      if !op.isEmpty then
+        if (parseJsonNatAfter siteObj "max_way").getD 1 > 1 ||
+           (parseJsonNatAfter siteObj "excess_stall_cycles").getD 0 > 0 ||
+           (parseJsonNatAfter siteObj "excess_wavefronts").getD 0 > 0 then
+          keys := keys.insert s!"{curKernel}|bank_conflict|{op}"
+        if hasJsonBoolAfter siteObj "bounds_ok" false then
+          keys := keys.insert s!"{curKernel}|bounds_violation|{op}"
+        if hasJsonBoolAfter siteObj "uninit_read" true then
+          keys := keys.insert s!"{curKernel}|uninit_read|{op}"
+        if hasJsonBoolAfter siteObj "misaligned" true || hasJsonBoolAfter siteObj "aligned" false then
+          keys := keys.insert s!"{curKernel}|alignment_trap|{op}"
+        if hasJsonBoolAfter siteObj "write_race" true || hasJsonBoolAfter siteObj "write_collision" true then
+          keys := keys.insert s!"{curKernel}|write_race|{op}"
+    -- Extract kernel-level error strings
+    let errRest? :=
+      match kc.splitOn "\"errors\":[" with
+      | _ :: r :: _ => some r
+      | _ =>
+          match kc.splitOn "\"errors\": [" with
+          | _ :: r :: _ => some r
+          | _ => none
+    if let some r := errRest? then
+      let inner := match r.splitOn "]" with | h :: _ => h | [] => r
+      if !inner.trimAscii.toString.isEmpty then
+        for part in inner.splitOn "\"," do
+          let clean := part.trimAscii.toString.replace "\"" ""
+          if !clean.isEmpty then
+            keys := keys.insert s!"{curKernel}|error|{clean}"
+  return keys
+
+private def ptxCurrentFindingKeys (kernels : Array PtxKernelResult) : List String := Id.run do
+  let mut keys : List String := []
+  for k in kernels do
+    for s in k.sites do
+      if s.maxWay > 1 || s.excessWavefronts > 0 then
+        keys := keys ++ [s!"{k.name}|bank_conflict|{s.opcode}"]
+      if !s.boundsOk then
+        keys := keys ++ [s!"{k.name}|bounds_violation|{s.opcode}"]
+      if s.uninitRead then
+        keys := keys ++ [s!"{k.name}|uninit_read|{s.opcode}"]
+      if s.misaligned then
+        keys := keys ++ [s!"{k.name}|alignment_trap|{s.opcode}"]
+      if s.writeRace then
+        keys := keys ++ [s!"{k.name}|write_race|{s.opcode}"]
+    for e in k.errors do
+      keys := keys ++ [s!"{k.name}|error|{e}"]
+  return keys
+
+private def amdCurrentFindingKeys (kernels : Array AmdKernelResult) : List String := Id.run do
+  let mut keys : List String := []
+  for k in kernels do
+    for s in k.sites do
+      if s.maxWay > 1 || s.excessWavefronts > 0 then
+        keys := keys ++ [s!"{k.name}|bank_conflict|{s.opcode}"]
+      if !s.boundsOk then
+        keys := keys ++ [s!"{k.name}|bounds_violation|{s.opcode}"]
+      if s.uninitRead then
+        keys := keys ++ [s!"{k.name}|uninit_read|{s.opcode}"]
+      if !s.aligned then
+        keys := keys ++ [s!"{k.name}|alignment_trap|{s.opcode}"]
+      if s.writeCollision then
+        keys := keys ++ [s!"{k.name}|write_race|{s.opcode}"]
+    for e in k.errors do
+      keys := keys ++ [s!"{k.name}|error|{e}"]
+  return keys
+
 private def parseAmdArchFlag? (s : String) : Option AmdGpuArch :=
   let a := s.toLower
   if a == "cdna4" || a == "gfx950" || a == "mi350" || a == "mi350x" || a == "mi355" then some .cdna4
@@ -834,6 +1067,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let mut hotOnly := false
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
+  let mut baselinePath : Option String := none
   let mut rest := args
   while !rest.isEmpty do
     match rest with
@@ -844,12 +1078,13 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--hot-only" :: tl => hotOnly := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
+    | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
     | "--max-cert-sites" :: v :: tl =>
         match v.toNat? with
         | some n => maxCertSites := n; rest := tl
         | none => IO.eprintln s!"ERROR: invalid --max-cert-sites '{v}'"; return 2
     | tok :: tl =>
-        if tok.startsWith "-" then
+        if tok != "-" && tok.startsWith "-" then
           IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
         else
           filePath := some tok; rest := tl
@@ -875,12 +1110,20 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       totErr := totErr + k.errors.size
       let shownConf := if hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
       let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
-      IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} masked={k.maskedSites}"
+      IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
     if let some cp := certOut then
       IO.println s!"EMITTED_CERT={cp}"
+  if let some bp := baselinePath then
+    let baseTxt ← IO.FS.readFile bp
+    let baseKeys := extractBaselineKeysFromJson baseTxt
+    let curKeys := amdCurrentFindingKeys kernels
+    let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
+    if !jsonMode then
+      IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
+    return (if newKeys.isEmpty then 0 else 1)
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
   return (if anyErr then 1 else 0)
 
@@ -892,6 +1135,8 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let mut hotOnly := false
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
+  let mut baselinePath : Option String := none
+  let mut alignedArgs : List (String × Nat) := []
   let mut rest := args
   while !rest.isEmpty do
     match rest with
@@ -903,12 +1148,20 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--hot-only" :: tl => hotOnly := true; rest := tl
     | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
+    | "--baseline" :: v :: tl => baselinePath := some v; rest := tl
+    | "--align-arg" :: v :: tl =>
+        match v.splitOn ":" with
+        | [nm, alStr] =>
+            match alStr.toNat? with
+            | some n => alignedArgs := alignedArgs ++ [(nm, n)]; rest := tl
+            | none => IO.eprintln s!"ERROR: invalid --align-arg '{v}' (expected name:bytes)"; return 2
+        | _ => IO.eprintln s!"ERROR: invalid --align-arg '{v}' (expected name:bytes)"; return 2
     | "--max-cert-sites" :: v :: tl =>
         match v.toNat? with
         | some n => maxCertSites := n; rest := tl
         | none => IO.eprintln s!"ERROR: invalid --max-cert-sites '{v}'"; return 2
     | tok :: tl =>
-        if tok.startsWith "-" then
+        if tok != "-" && tok.startsWith "-" then
           IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
         else
           filePath := some tok; rest := tl
@@ -917,7 +1170,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
-  let kernels := auditPtxText text arch maxSites
+  let kernels := auditPtxText text arch maxSites alignedArgs
   if let some cp := certOut then
     IO.FS.writeFile cp (emitPtxLeanCert kernels maxCertSites)
   if jsonMode then
@@ -934,12 +1187,20 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       totErr := totErr + k.errors.size
       let shownConf := if hotOnly then k.smemSitesHotConf else k.smemSitesConf
       let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
-      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} masked={k.maskedSites}"
+      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
     if let some cp := certOut then
       IO.println s!"EMITTED_CERT={cp}"
+  if let some bp := baselinePath then
+    let baseTxt ← IO.FS.readFile bp
+    let baseKeys := extractBaselineKeysFromJson baseTxt
+    let curKeys := ptxCurrentFindingKeys kernels
+    let newKeys := curKeys.filter (fun key => !baseKeys.contains key)
+    if !jsonMode then
+      IO.println s!"BASELINE_DIFF: new={newKeys.length} total={curKeys.length}"
+    return (if newKeys.isEmpty then 0 else 1)
   let anyErr := kernels.any (fun k => !k.errors.isEmpty)
   return (if anyErr then 1 else 0)
 

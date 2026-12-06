@@ -149,6 +149,105 @@ def ref_amd_coalesce(arch: str, bpl: int, addrs: list[int]) -> int:
     return len(lines)
 
 
+def ref_swizzle_apply(B: int, M: int, S: int, x: int) -> int:
+    bit_msk = (1 << B) - 1
+    y_shift = M + max(0, S)
+    yyy_msk = bit_msk << y_shift
+    masked = x & yyy_msk
+    shifted = (masked >> S) if S >= 0 else (masked << (-S))
+    return x ^ shifted
+
+
+def ref_amd_rotating_row(period: int, vec_bytes: int, row: int, col_vec: int) -> int:
+    return row * (period * vec_bytes) + ((col_vec + (row % period)) % period) * vec_bytes
+
+
+def ref_amd_padded_byte(row_bytes: int, pad_bytes: int, row: int, col_byte: int) -> int:
+    return row * (row_bytes + pad_bytes) + col_byte
+
+
+def build_cdna4_optimizer_cases() -> list[tuple[str, str, str, list[int], tuple[int, int, int]]]:
+    """Structured Issue #15 CDNA4-aware swizzle / rotating / padding synthesis cross-checks.
+    Each entry is (label, arch, width, addrs64, expected_(bcf, max_way, stalls)).
+    """
+    orig_128 = [l * 128 for l in range(64)]
+    orig_256 = [l * 256 for l in range(64)]
+    sw343_128 = [ref_swizzle_apply(3, 4, 3, a) for a in orig_128]
+    sw444_128 = [ref_swizzle_apply(4, 4, 4, a) for a in orig_128]
+    sw343_256 = [ref_swizzle_apply(3, 4, 3, a) for a in orig_256]
+    sw444_256 = [ref_swizzle_apply(4, 4, 4, a) for a in orig_256]
+    rot16_64 = [ref_amd_rotating_row(16, 16, l, 0) for l in range(64)]
+    rot16_24 = [ref_amd_rotating_row(16, 16, l % 24, 0) for l in range(64)]
+    pad16_128 = [ref_amd_padded_byte(128, 16, l, 0) for l in range(64)]
+    pad16_256 = [ref_amd_padded_byte(256, 16, l, 0) for l in range(64)]
+    sw535_256 = [ref_swizzle_apply(5, 3, 5, a) for a in orig_256]
+    sw525_128 = [ref_swizzle_apply(5, 2, 5, a) for a in orig_128]
+
+    return [
+        # 128B stride b128: Swizzle<3,4,3> is clean on CDNA3 but regresses to 4 stalls on CDNA4!
+        ("orig_128B_b128",      "cdna3", "b128", orig_128,  (0,  8, 56)),
+        ("orig_128B_b128",      "cdna4", "b128", orig_128,  (0, 15, 28)),
+        ("sw343_128B_b128",     "cdna3", "b128", sw343_128, (1,  1,  0)),
+        ("sw343_128B_b128",     "cdna4", "b128", sw343_128, (0,  3,  4)),
+        ("sw444_128B_b128",     "cdna3", "b128", sw444_128, (0,  2,  8)),
+        ("sw444_128B_b128",     "cdna4", "b128", sw444_128, (1,  1,  0)),
+        ("pad16_128B_b128",     "cdna3", "b128", pad16_128, (1,  1,  0)),
+        ("pad16_128B_b128",     "cdna4", "b128", pad16_128, (1,  1,  0)),
+        # 256B stride b128: Swizzle<4,4,4>, rotating(16,16), and pad(+16) all achieve 0 stalls on BOTH!
+        ("orig_256B_b128",      "cdna3", "b128", orig_256,  (0,  8, 56)),
+        ("orig_256B_b128",      "cdna4", "b128", orig_256,  (0, 31, 60)),
+        ("sw343_256B_b128",     "cdna3", "b128", sw343_256, (0,  2,  8)),
+        ("sw343_256B_b128",     "cdna4", "b128", sw343_256, (0,  7, 12)),
+        ("sw444_256B_b128",     "cdna3", "b128", sw444_256, (1,  1,  0)),
+        ("sw444_256B_b128",     "cdna4", "b128", sw444_256, (1,  1,  0)),
+        ("rot16_64r_256B_b128", "cdna3", "b128", rot16_64,  (1,  1,  0)),
+        ("rot16_64r_256B_b128", "cdna4", "b128", rot16_64,  (1,  1,  0)),
+        ("rot16_24r_256B_b128", "cdna3", "b128", rot16_24,  (1,  1,  0)),
+        ("rot16_24r_256B_b128", "cdna4", "b128", rot16_24,  (1,  1,  0)),
+        ("pad16_256B_b128",     "cdna3", "b128", pad16_256, (1,  1,  0)),
+        ("pad16_256B_b128",     "cdna4", "b128", pad16_256, (1,  1,  0)),
+        # b64 (256B stride) & b32 (128B stride) dual-arch swizzles
+        ("sw535_256B_b64",      "cdna3", "b64",  sw535_256, (1,  1,  0)),
+        ("sw535_256B_b64",      "cdna4", "b64",  sw535_256, (1,  1,  0)),
+        ("sw525_128B_b32",      "cdna3", "b32",  sw525_128, (1,  1,  0)),
+        ("sw525_128B_b32",      "cdna4", "b32",  sw525_128, (1,  1,  0)),
+    ]
+
+
+def verify_cdna4_rewrite_bijectivity() -> None:
+    """Verify bijectivity, bounds, and natural alignment of CDNA4 swizzle/rotating/padding rewrites."""
+    # Swizzle<4,4,4> on 4096B span: involution, bijection on [0, 4096), preserves 16B alignment
+    seen_sw: set[int] = set()
+    for x in range(4096):
+        y = ref_swizzle_apply(4, 4, 4, x)
+        assert 0 <= y < 4096, f"Swizzle<4,4,4> OOB: {x} -> {y}"
+        assert ref_swizzle_apply(4, 4, 4, y) == x, f"Swizzle<4,4,4> not involution at {x}"
+        if x % 16 == 0:
+            assert y % 16 == 0, f"Swizzle<4,4,4> broke 16B alignment at {x} -> {y}"
+        seen_sw.add(y)
+    assert len(seen_sw) == 4096
+
+    # Row-rotating (period=16, vecBytes=16) on 24x16 tile: exact bijection on 384 16B slots
+    seen_rot: set[int] = set()
+    for r in range(24):
+        for c in range(16):
+            off = ref_amd_rotating_row(16, 16, r, c)
+            assert 0 <= off < 24 * 256
+            assert off % 16 == 0
+            seen_rot.add(off)
+    assert len(seen_rot) == 24 * 16
+
+    # Byte-padded (rowBytes=128, padBytes=16) on 64x128B tile: injective, in-bounds, 16B-aligned
+    seen_pad: set[int] = set()
+    for r in range(64):
+        for cb in range(0, 128, 16):
+            off = ref_amd_padded_byte(128, 16, r, cb)
+            assert 0 <= off < 64 * (128 + 16)
+            assert off % 16 == 0
+            seen_pad.add(off)
+    assert len(seen_pad) == 64 * 8
+
+
 def main() -> int:
     if not ORACLE_BIN.exists():
         print(f"ERROR: Lean oracle not found at {ORACLE_BIN}", file=sys.stderr)
@@ -238,6 +337,9 @@ def main() -> int:
                     a1 = [x + off for x in a0]
                     dual_cases.append((arch, w, kind, m, a0, a1))
 
+    cdna4_opt_cases = build_cdna4_optimizer_cases()
+    verify_cdna4_rewrite_bijectivity()
+
     lines_in = []
     for arch, w, addrs in lds_cases:
         lines_in.append(f"amd_lds\t{arch}\t{w}\t" + ",".join(map(str, addrs)))
@@ -254,6 +356,8 @@ def main() -> int:
             + "\t"
             + ",".join(map(str, a1))
         )
+    for _, arch, w, addrs, _ in cdna4_opt_cases:
+        lines_in.append(f"amd_lds\t{arch}\t{w}\t" + ",".join(map(str, addrs)))
 
     res = subprocess.run([str(ORACLE_BIN), "batch"], input="\n".join(lines_in) + "\n", text=True, capture_output=True)
     if res.returncode != 0:
@@ -261,7 +365,10 @@ def main() -> int:
         return 2
 
     out_lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-    assert len(out_lines) == len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases) + len(dual_cases)
+    assert len(out_lines) == (
+        len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases)
+        + len(dual_cases) + len(cdna4_opt_cases)
+    )
 
     mism = 0
     for i, (arch, w, addrs) in enumerate(lds_cases):
@@ -308,16 +415,32 @@ def main() -> int:
             if mism <= 5:
                 print(f"DUAL LDS MISMATCH #{d} ({arch}, {w}, {kind}): Lean={got} vs Ref={exp}", file=sys.stderr)
 
+    off5 = off4 + len(dual_cases)
+    for c_idx, (label, arch, w, addrs, expected) in enumerate(cdna4_opt_cases):
+        got = tuple(map(int, out_lines[off5 + c_idx].split(",")))
+        ref = ref_amd_lds(arch, w, addrs)
+        if got != expected or ref != expected:
+            mism += 1
+            if mism <= 10:
+                print(
+                    f"CDNA4 OPT MISMATCH #{c_idx} ({label}, {arch}, {w}): "
+                    f"Lean={got} Ref={ref} Exp={expected}",
+                    file=sys.stderr,
+                )
+
     if mism:
         print(f"FAIL: {mism} mismatches", file=sys.stderr)
         return 1
 
-    total = len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases) + len(dual_cases)
+    total = (
+        len(lds_cases) + len(coal_cases) + len(masked_cases)
+        + len(wc_cases) + len(dual_cases) + len(cdna4_opt_cases)
+    )
     print(
         f"PASS: {total}/{total} "
         f"AMD CDNA3/CDNA4 checks matched 100% "
         f"(lds={len(lds_cases)}, coalesce64={len(coal_cases)}, masked={len(masked_cases)}, "
-        f"write_collision={len(wc_cases)}, dual={len(dual_cases)})."
+        f"write_collision={len(wc_cases)}, dual={len(dual_cases)}, cdna4_opt={len(cdna4_opt_cases)})."
     )
     return 0
 

@@ -34,3 +34,6 @@ tilecert = "tilecert.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["tilecert*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

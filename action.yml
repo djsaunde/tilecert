@@ -1,0 +1,258 @@
+name: 'TileCert GPU Memory-Layout Verifier'
+description: 'Verify NVPTX (.ptx) and AMDGPU (.s) kernels with prebuilt tilecert-lean, diff-only baseline gating, and SARIF 2.1.0 Code Scanning output.'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  files:
+    description: 'Glob pattern(s) or whitespace-separated paths to .ptx / .s kernel files to audit'
+    required: true
+  arch:
+    description: 'Target GPU architecture (e.g. sm_90a, sm_100a, sm_120, cdna3, cdna4, gfx942, gfx950, or auto)'
+    required: false
+    default: 'auto'
+  baseline:
+    description: 'Optional path to a baseline JSON report for diff-only CI gating (only newly introduced findings fail)'
+    required: false
+    default: ''
+  sarif-output:
+    description: 'Output path for the generated SARIF 2.1.0 report'
+    required: false
+    default: 'tilecert.sarif'
+  upload-sarif:
+    description: 'Upload generated SARIF 2.1.0 report to GitHub Code Scanning via codeql-action'
+    required: false
+    default: 'true'
+  version:
+    description: 'TileCert release version tag to download (e.g. v0.2.0 or latest)'
+    required: false
+    default: 'latest'
+  binary-path:
+    description: 'Optional path to a prebuilt tilecert-lean executable (skips release download; useful for local/self-test)'
+    required: false
+    default: ''
+
+outputs:
+  sarif-file:
+    description: 'Path to the generated SARIF 2.1.0 file'
+    value: ${{ steps.audit.outputs.sarif_file }}
+  new-findings:
+    description: 'Number of newly introduced findings not present in the baseline'
+    value: ${{ steps.audit.outputs.new_findings }}
+  resolved-findings:
+    description: 'Number of baseline findings resolved in the current run'
+    value: ${{ steps.audit.outputs.resolved_findings }}
+  unchanged-findings:
+    description: 'Number of unchanged legacy findings present in both baseline and current run'
+    value: ${{ steps.audit.outputs.unchanged_findings }}
+  passed:
+    description: 'Whether the diff-only gate passed (true if zero new findings, false otherwise)'
+    value: ${{ steps.audit.outputs.passed }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Resolve or download tilecert-lean binary
+      id: resolve-bin
+      shell: bash
+      env:
+        INPUT_BINARY_PATH: ${{ inputs.binary-path }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ -n "$INPUT_BINARY_PATH" ]; then
+          if [ ! -f "$INPUT_BINARY_PATH" ]; then
+            echo "::error::TileCert binary-path does not exist: $INPUT_BINARY_PATH"
+            exit 2
+          fi
+          chmod +x "$INPUT_BINARY_PATH"
+          if [ ! -x "$INPUT_BINARY_PATH" ]; then
+            echo "::error::TileCert binary-path is not executable: $INPUT_BINARY_PATH"
+            exit 2
+          fi
+          TILECERT_BIN="$INPUT_BINARY_PATH"
+        else
+          INSTALL_DIR="${RUNNER_TEMP:-/tmp}/tilecert-lean-bin"
+          mkdir -p "$INSTALL_DIR"
+          ASSET="tilecert-lean-linux-x86_64.tar.gz"
+          if [ "$INPUT_VERSION" = "latest" ]; then
+            BASE_URL="https://github.com/djsaunde/tilecert/releases/latest/download"
+          else
+            BASE_URL="https://github.com/djsaunde/tilecert/releases/download/${INPUT_VERSION}"
+          fi
+          echo "Downloading ${BASE_URL}/${ASSET} ..."
+          curl -fsSL -o "${INSTALL_DIR}/${ASSET}" "${BASE_URL}/${ASSET}"
+          if curl -fsSL -o "${INSTALL_DIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"; then
+            (cd "$INSTALL_DIR" && sha256sum -c SHA256SUMS.txt)
+          fi
+          tar -xzf "${INSTALL_DIR}/${ASSET}" -C "$INSTALL_DIR"
+          TILECERT_BIN="${INSTALL_DIR}/tilecert-lean"
+          chmod +x "$TILECERT_BIN"
+        fi
+        test -x "$TILECERT_BIN"
+        "$TILECERT_BIN" --help >/dev/null
+        echo "bin=${TILECERT_BIN}" >> "$GITHUB_OUTPUT"
+
+    - name: Audit GPU kernels and run diff-only baseline check
+      id: audit
+      shell: bash
+      env:
+        TILECERT_BIN: ${{ steps.resolve-bin.outputs.bin }}
+        TILECERT_ACTION_PATH: ${{ github.action_path }}
+        INPUT_FILES: ${{ inputs.files }}
+        INPUT_ARCH: ${{ inputs.arch }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
+        INPUT_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        PYTHONPATH="${TILECERT_ACTION_PATH}${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF'
+        import glob
+        import json
+        import os
+        import re
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        from tilecert.baseline import (
+            DEFAULT_TOOL_VERSION,
+            diff_against_baseline,
+            findings_to_sarif,
+            load_baseline,
+        )
+
+        tilecert_bin = os.environ["TILECERT_BIN"]
+        raw_files = os.environ.get("INPUT_FILES", "")
+        arch_opt = os.environ.get("INPUT_ARCH", "auto").strip()
+        baseline_path = os.environ.get("INPUT_BASELINE", "").strip()
+        sarif_output = os.environ.get("INPUT_SARIF_OUTPUT", "tilecert.sarif").strip() or "tilecert.sarif"
+        version_in = os.environ.get("INPUT_VERSION", "latest").strip()
+        tool_ver = version_in.lstrip("v") if version_in and version_in != "latest" else DEFAULT_TOOL_VERSION
+
+        patterns = [tok for tok in re.split(r"[\s,]+", raw_files.strip()) if tok]
+        matched_files = []
+        seen = set()
+        for pat in patterns:
+            hits = sorted(glob.glob(pat, recursive=True))
+            if not hits and os.path.isfile(pat):
+                hits = [pat]
+            for h in hits:
+                if os.path.isfile(h) and h not in seen:
+                    seen.add(h)
+                    matched_files.append(h)
+
+        if not matched_files:
+            print(f"::error::No kernel files matched input `files`: {raw_files}", file=sys.stderr)
+            sys.exit(2)
+
+        def detect_ptx_arch(path: str) -> str:
+            try:
+                text = Path(path).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return "sm_100a"
+            m = re.search(r"^\s*\.target\s+(sm_[0-9a-zA-Z_]+)", text, flags=re.M)
+            return m.group(1) if m else "sm_100a"
+
+        reports = []
+        for fp in matched_files:
+            low = fp.lower()
+            if low.endswith(".ptx"):
+                eff_arch = detect_ptx_arch(fp) if (not arch_opt or arch_opt.lower() == "auto") else arch_opt
+                cmd = [tilecert_bin, "audit-ptx", fp, "--arch", eff_arch, "--json"]
+            elif low.endswith(".s"):
+                cmd = [tilecert_bin, "audit-amdgpu", fp, "--json"]
+                if arch_opt and arch_opt.lower() != "auto":
+                    cmd.extend(["--arch", arch_opt])
+            else:
+                print(f"::warning::Skipping unsupported file extension: {fp}")
+                continue
+
+            res = subprocess.run(cmd, text=True, capture_output=True)
+            if res.returncode not in (0, 1) or not res.stdout.strip().startswith("{"):
+                print(
+                    f"::error::tilecert-lean failed on {fp} (rc={res.returncode}): {res.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+
+            rep = json.loads(res.stdout)
+            rep["source"] = fp
+            for k in rep.get("kernels", []):
+                if isinstance(k, dict) and not k.get("source"):
+                    k["source"] = fp
+            reports.append(rep)
+
+        if baseline_path:
+            if not os.path.isfile(baseline_path):
+                print(f"::error::Baseline file not found: {baseline_path}", file=sys.stderr)
+                sys.exit(2)
+            baseline_data = load_baseline(baseline_path)
+        else:
+            baseline_data = {"findings": []}
+
+        diff = diff_against_baseline(reports, baseline_data)
+        new_findings = diff["new_findings"]
+        resolved_findings = diff["resolved_findings"]
+        unchanged_count = diff["unchanged_count"]
+        passed = bool(diff["passed"])
+
+        sarif_doc = findings_to_sarif(new_findings, tool_version=tool_ver)
+        sarif_path = Path(sarif_output)
+        sarif_path.parent.mkdir(parents=True, exist_ok=True)
+        sarif_path.write_text(json.dumps(sarif_doc, indent=2) + "\n", encoding="utf-8")
+
+        status = "PASS" if passed else "FAIL"
+        summary_line = (
+            f"TileCert Audit {status}: files={len(reports)} "
+            f"new={len(new_findings)} resolved={len(resolved_findings)} unchanged={unchanged_count}"
+        )
+        print(summary_line)
+        for nf in new_findings:
+            loc = ""
+            if nf.get("source_file"):
+                loc = f"{nf['source_file']}:{nf['source_line']}" if nf.get("source_line") else nf["source_file"]
+                loc = f" ({loc})"
+            tier = f" [tier={nf['impact_tier']}]" if nf.get("impact_tier") else ""
+            print(f"  NEW [{nf['category']}]{tier}: {nf['message']}{loc}")
+
+        step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if step_summary:
+            with open(step_summary, "a", encoding="utf-8") as sf:
+                sf.write(f"### {summary_line}\n\n")
+                if new_findings:
+                    sf.write("| Category | Kernel | Location | Message |\n")
+                    sf.write("| --- | --- | --- | --- |\n")
+                    for nf in new_findings:
+                        loc = nf.get("source_file") or ""
+                        if loc and nf.get("source_line"):
+                            loc = f"{loc}:{nf['source_line']}"
+                        sf.write(f"| `{nf['category']}` | `{nf['kernel_name']}` | `{loc}` | {nf['message']} |\n")
+
+        gh_out = os.environ.get("GITHUB_OUTPUT")
+        if gh_out:
+            with open(gh_out, "a", encoding="utf-8") as out_fh:
+                out_fh.write(f"sarif_file={sarif_output}\n")
+                out_fh.write(f"new_findings={len(new_findings)}\n")
+                out_fh.write(f"resolved_findings={len(resolved_findings)}\n")
+                out_fh.write(f"unchanged_findings={unchanged_count}\n")
+                out_fh.write(f"passed={'true' if passed else 'false'}\n")
+        PYEOF
+
+    - name: Upload SARIF 2.1.0 report to GitHub Code Scanning
+      if: ${{ inputs.upload-sarif == 'true' }}
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ steps.audit.outputs.sarif_file }}
+
+    - name: Enforce diff-only CI gate
+      if: ${{ steps.audit.outputs.passed != 'true' }}
+      shell: bash
+      env:
+        NEW_COUNT: ${{ steps.audit.outputs.new_findings }}
+        SARIF_FILE: ${{ steps.audit.outputs.sarif_file }}
+      run: |
+        echo "::error::TileCert detected ${NEW_COUNT} new GPU memory-layout finding(s). See ${SARIF_FILE} for full details."
+        exit 1

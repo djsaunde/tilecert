@@ -61,17 +61,12 @@ jobs:
       - name: Install Python package & run pytest suite
         run: |
           python3 -m pip install --break-system-packages --no-deps -e .
-          pytest -v tests/test_bridge.py tests/test_ptx_v2.py tests/test_amd_cdna.py
+          make test PYTEST=pytest
 
-      - name: Run differential oracles (25,000+ checks vs NVlabs/CuTe & hardware models)
+      - name: Run differential oracles (26,000+ checks vs NVlabs/CuTe & hardware models)
         run: |
           git clone --depth 1 https://github.com/NVlabs/CuTe.git third_party/cute-ref
-          python3 scripts/oracle_pycute.py
-          python3 scripts/oracle_bank_model.py
-          python3 scripts/oracle_hardware_models.py
-          python3 scripts/oracle_f2_algebra.py
-          python3 scripts/oracle_amd_lds.py
-          python3 scripts/oracle_linear_layout.py
+          make oracles PYTHON=python3
 
       - name: Run CLI smoke checks
         run: |
@@ -80,3 +75,4 @@ jobs:
           tilecert check --2d fi128 --rows 64 --cols 16
           tilecert check --sf nvfp4 --mn 128 --k 256
           tilecert optimize --layout "Layout<(8,128),(128,1)>" --arch sm90 --width b128
+          tilecert optimize --rows 64 --cols 64 --elem-bytes 2 --arch gfx950 --width b128

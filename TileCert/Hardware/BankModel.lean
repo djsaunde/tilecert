@@ -1649,4 +1649,123 @@ theorem maskedBankConflictFree_affine_forall_k_of_check128 (kind : AccessKind) (
   rw [List.all_eq_true] at hchk
   exact (fastMaskedBankStats_bcf_iff kind w mask _).mp (hchk k (List.mem_range.mpr hk))
 
+/-! ### Multi-IV & Ring-Buffer Periodicity Theorems (Nested Loops & Multi-Stage Pipelines) -/
+
+/-- Minimal affine loop period modulo 128B (`32 banks × 4B`):
+    `1` when `s = 0`, otherwise `128 / Nat.gcd 128 s`. -/
+def ptxPeriod128 (s : Nat) : Nat :=
+  if s == 0 then 1 else 128 / Nat.gcd 128 s
+
+theorem ptxPeriod128_eq_div_gcd (s : Nat) :
+    ptxPeriod128 s = 128 / Nat.gcd 128 s := by
+  unfold ptxPeriod128
+  by_cases hs : s = 0
+  · subst hs; decide
+  · have hne : (s == 0) = false := beq_eq_false_iff_ne.mpr hs
+    simp [hne]
+
+theorem ptxPeriod128_pos (s : Nat) : 0 < ptxPeriod128 s := by
+  rw [ptxPeriod128_eq_div_gcd]
+  exact Nat.div_gcd_pos_of_pos_left s (by decide)
+
+theorem ptxPeriod128_mul_eq (s : Nat) :
+    ptxPeriod128 s * s = 128 * (s / Nat.gcd 128 s) := by
+  rw [ptxPeriod128_eq_div_gcd]
+  have h1 : Nat.gcd 128 s * (128 / Nat.gcd 128 s) = 128 :=
+    Nat.mul_div_cancel' (Nat.gcd_dvd_left 128 s)
+  have h2 : Nat.gcd 128 s * (s / Nat.gcd 128 s) = s :=
+    Nat.mul_div_cancel' (Nat.gcd_dvd_right 128 s)
+  calc (128 / Nat.gcd 128 s) * s
+      = (128 / Nat.gcd 128 s) * (Nat.gcd 128 s * (s / Nat.gcd 128 s)) :=
+          congrArg ((128 / Nat.gcd 128 s) * ·) h2.symm
+    _ = (Nat.gcd 128 s * (128 / Nat.gcd 128 s)) * (s / Nat.gcd 128 s) := by ac_rfl
+    _ = 128 * (s / Nat.gcd 128 s) := by rw [h1]
+
+theorem ptxPeriod128_mul_mod (s : Nat) :
+    (ptxPeriod128 s * s) % 128 = 0 := by
+  rw [ptxPeriod128_mul_eq]
+  omega
+
+/-- **Universal Multi-IV & Ring-Buffer Periodicity Theorem (NVIDIA SMEM):**
+    For a nested-loop + ring-buffered address
+    `addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage` (with `N > 0`),
+    verifying `MaskedBankConflictFree` over the finite GCD-reduced product domain
+    `k1 < 128 / Nat.gcd 128 s1`, `k2 < 128 / Nat.gcd 128 s2`, `stage < N`
+    proves `MaskedBankConflictFree` for **ALL `k1 k2 stage : Nat`**. -/
+theorem maskedBankConflictFree_multiAffine_forall (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) (s1 s2 sStage N : Nat) (hN : 0 < N)
+    (hfin : ∀ k1 < 128 / Nat.gcd 128 s1, ∀ k2 < 128 / Nat.gcd 128 s2, ∀ stage < N,
+      MaskedBankConflictFree kind w mask
+        (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage)) :
+    ∀ k1 k2 stage : Nat,
+      MaskedBankConflictFree kind w mask
+        (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage) := by
+  intro k1 k2 stage
+  let p1 := ptxPeriod128 s1
+  let p2 := ptxPeriod128 s2
+  have hp1 : 0 < p1 := ptxPeriod128_pos s1
+  have hp2 : 0 < p2 := ptxPeriod128_pos s2
+  have hk1 : k1 = k1 % p1 + p1 * (k1 / p1) := by
+    have := Nat.div_add_mod k1 p1
+    omega
+  have hk2 : k2 = k2 % p2 + p2 * (k2 / p2) := by
+    have := Nat.div_add_mod k2 p2
+    omega
+  have hs1 : p1 * s1 = 128 * (s1 / Nat.gcd 128 s1) := ptxPeriod128_mul_eq s1
+  have hs2 : p2 * s2 = 128 * (s2 / Nat.gcd 128 s2) := ptxPeriod128_mul_eq s2
+  let q1 := (k1 / p1) * (s1 / Nat.gcd 128 s1)
+  let q2 := (k2 / p2) * (s2 / Nat.gcd 128 s2)
+  have h1 : k1 * s1 = (k1 % p1) * s1 + 128 * q1 := by
+    calc k1 * s1
+        = (k1 % p1 + p1 * (k1 / p1)) * s1 := by rw [← hk1]
+      _ = (k1 % p1) * s1 + (p1 * (k1 / p1)) * s1 := Nat.add_mul _ _ _
+      _ = (k1 % p1) * s1 + (k1 / p1) * (p1 * s1) := by congr 1; ac_rfl
+      _ = (k1 % p1) * s1 + 128 * q1 := by rw [hs1]; dsimp only [q1]; congr 1; ac_rfl
+  have h2 : k2 * s2 = (k2 % p2) * s2 + 128 * q2 := by
+    calc k2 * s2
+        = (k2 % p2 + p2 * (k2 / p2)) * s2 := by rw [← hk2]
+      _ = (k2 % p2) * s2 + (p2 * (k2 / p2)) * s2 := Nat.add_mul _ _ _
+      _ = (k2 % p2) * s2 + (k2 / p2) * (p2 * s2) := by congr 1; ac_rfl
+      _ = (k2 % p2) * s2 + 128 * q2 := by rw [hs2]; dsimp only [q2]; congr 1; ac_rfl
+  have hst : (stage % N) % N = stage % N := Nat.mod_eq_of_lt (Nat.mod_lt stage hN)
+  have hfun :
+      (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage) =
+      (fun l => (addr l + (k1 % p1) * s1 + (k2 % p2) * s2 + ((stage % N) % N) * sStage) +
+                128 * (q1 + q2)) := by
+    funext l
+    rw [h1, h2, hst]
+    omega
+  rw [hfun, maskedBankConflictFree_add_const_mul_128]
+  have hr1 : k1 % p1 < 128 / Nat.gcd 128 s1 := by
+    rw [← ptxPeriod128_eq_div_gcd s1]
+    exact Nat.mod_lt k1 hp1
+  have hr2 : k2 % p2 < 128 / Nat.gcd 128 s2 := by
+    rw [← ptxPeriod128_eq_div_gcd s2]
+    exact Nat.mod_lt k2 hp2
+  exact hfin (k1 % p1) hr1 (k2 % p2) hr2 (stage % N) (Nat.mod_lt stage hN)
+
+/-- Executable universal `∀ k1 k2 stage : Nat` multi-IV & ring-buffer certificate helper. -/
+theorem maskedBankConflictFree_multiAffine_of_check (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat) (s1 s2 sStage N : Nat) (hN : 0 < N)
+    (hchk :
+      (List.range (ptxPeriod128 s1)).all (fun k1 =>
+        (List.range (ptxPeriod128 s2)).all (fun k2 =>
+          (List.range N).all (fun stage =>
+            (fastMaskedBankStats kind w mask
+              (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage)).1))) = true) :
+    ∀ k1 k2 stage : Nat,
+      MaskedBankConflictFree kind w mask
+        (fun l => addr l + k1 * s1 + k2 * s2 + (stage % N) * sStage) := by
+  apply maskedBankConflictFree_multiAffine_forall kind w mask addr s1 s2 sStage N hN
+  intro k1 hk1 k2 hk2 stage hst
+  rw [← ptxPeriod128_eq_div_gcd s1] at hk1
+  rw [← ptxPeriod128_eq_div_gcd s2] at hk2
+  rw [List.all_eq_true] at hchk
+  have h1 := hchk k1 (List.mem_range.mpr hk1)
+  rw [List.all_eq_true] at h1
+  have h2 := h1 k2 (List.mem_range.mpr hk2)
+  rw [List.all_eq_true] at h2
+  have h3 := h2 stage (List.mem_range.mpr hst)
+  exact (fastMaskedBankStats_bcf_iff kind w mask _).mp h3
+
 end TileCert.Hardware
