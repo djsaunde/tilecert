@@ -1074,9 +1074,9 @@ def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
 
 
 def test_h100_and_b200_silicon_concordance_exact():
-    """Replay ALL 104 captured NVIDIA `ncu` kernels across 5 architectures
-    (A100 sm_80: 20, A10G sm_86: 20, L40S sm_89: 20, H100 sm_90a: 22, B200 sm_100a: 22)
-    against compiled Lean 4 `tilecert-oracle`, plus verify B200/B300 TMA Load/Store captures."""
+    """Replay ALL 126 captured NVIDIA `ncu` kernels across 6 architectures
+    (A100 sm_80: 20, A10G sm_86: 20, L40S sm_89: 20, H100 sm_90a: 22, B200 sm_100a: 22, B300 sm_103a: 22)
+    against compiled Lean 4 `tilecert-oracle`, plus verify B200/B300/RTX PRO 6000 TMA Load/Store captures."""
     import importlib.util
     import json
 
@@ -1105,13 +1105,18 @@ def test_h100_and_b200_silicon_concordance_exact():
                     f"{json_name} {nm}: Lean pred_excess_wf={pr['pred_excess_wf']} != ncu {row['ncu_conf']}"
                 )
 
-    # A100 (sm_80), A10G (sm_86), L40S (sm_89) (20 kernels each = 60 exact)
-    for json_name in ("a100_calibration.json", "a10g_calibration.json", "l40s_calibration.json"):
+    # A100 (sm_80: 20), A10G (sm_86: 20), L40S (sm_89: 20), B300 (sm_103a: 22) = 82 exact
+    for json_name, exp_n in (
+        ("a100_calibration.json", 20),
+        ("a10g_calibration.json", 20),
+        ("l40s_calibration.json", 20),
+        ("b300_calibration.json", 22),
+    ):
         cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
         assert os.path.isfile(cap_path), f"Missing silicon capture {cap_path}"
         raw = json.loads(open(cap_path).read())
         rows = raw["ncu_rows"]
-        assert len(rows) == 20 and raw["ncu_exact"] == 20
+        assert len(rows) == exp_n and raw["ncu_exact"] == exp_n
         for row in rows:
             nm = row["kernel"]
             pr = preds[nm]
@@ -1121,8 +1126,8 @@ def test_h100_and_b200_silicon_concordance_exact():
                 assert pr["pred_excess_wf"] == int(round(row["ncu_conf"]))
                 assert pr["pred_total_wf"] == int(round(row["ncu_wf"]))
 
-    # B200 (sm_100a) & B300 (sm_103a) TMA all-7-modes Load+Store matrix
-    for json_name in ("b200_calibration.json", "b300_calibration.json"):
+    # B200 (sm_100a), B300 (sm_103a), & RTX PRO 6000 (sm_120) TMA all-7-modes Load+Store matrix
+    for json_name in ("b200_calibration.json", "b300_calibration.json", "rtxpro6000_calibration.json"):
         cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
         raw = json.loads(open(cap_path).read())
         by_key = {(m["sid"], m["dir"]): m for m in raw["tma_modes"]}

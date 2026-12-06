@@ -1,0 +1,123 @@
+{
+  "sku": "RTXPRO6000_SM120",
+  "eff_arch": "sm_120a",
+  "device": {
+    "gpu_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    "compute_cap_major": 12,
+    "compute_cap_minor": 0,
+    "multiprocessor_count": 188,
+    "l2_cache_bytes": 134217728,
+    "warp_size": 32,
+    "max_smem_per_sm": 102400,
+    "max_smem_per_block_optin": 101376,
+    "max_smem_per_block_default": 49152,
+    "reserved_smem_per_block": 1024,
+    "cuda_driver_version": 13020,
+    "cuda_runtime_version": 12090
+  },
+  "tma_modes": [
+    {
+      "sid": 0,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 0,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 4,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S252": 0
+    },
+    {
+      "sid": 4,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S252": 0
+    },
+    {
+      "sid": 5,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 715,
+      "error": "cudaErrorIllegalInstruction"
+    },
+    {
+      "sid": 5,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_flip8b": 0
+    },
+    {
+      "sid": 6,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_S161": 0,
+      "mismatches_S262": 192
+    },
+    {
+      "sid": 6,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 715,
+      "error": "cudaErrorIllegalInstruction"
+    }
+  ],
+  "ncu_exact": 0,
+  "ncu_total": 0,
+  "ncu_rows": [],
+  "ncu_err": "\n==WARNING== Note: Running with unmodified GPU clocks. If not controlled otherwise, profiling results may be inconsistent.\n==PROF== Connected to process 2585 (/tmp/tmp5guxnfcs/conc)\n==ERROR== ERR_NVGPUCTRPERM - The user does not have permission to access NVIDIA GPU Performance Counters on the target device 0. For instructions on enabling permissions and to get more information see https://developer.nvidia.com/ERR_NVGPUCTRPERM\n==PROF== Disconnected from process 2585\n"
+}

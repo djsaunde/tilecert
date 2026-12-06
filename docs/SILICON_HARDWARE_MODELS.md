@@ -1,6 +1,6 @@
-# Silicon-Validated GPU Memory Models (9 SKUs: A100, A10G, L40S, H100, B200, B300, RTX 5090, MI300X, MI350X)
+# Silicon-Validated GPU Memory Models (10 SKUs: A100, A10G, L40S, H100, B200, B300, RTX PRO 6000, RTX 5090, MI300X, MI350X)
 
-Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **nine GPU SKUs** spanning every NVIDIA generation from Ampere through Blackwell Ultra plus AMD CDNA3 and CDNA4:
+Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **ten physical GPU SKUs** spanning every NVIDIA generation from Ampere through Blackwell Ultra plus AMD CDNA3 and CDNA4:
 
 | GPU | ISA Target | Profiler / Method | Calibration Result | Raw Capture |
 |---|---|---|---|---|
@@ -9,12 +9,13 @@ Formal verification of GPU memory layouts is only as faithful as the hardware mo
 | **NVIDIA L40S** | `sm_89` (Ada) | `ncu` + `ptxas` + device attrs (`100 KiB` SMEM) | **20 / 20 exact** | [l40s_calibration.json](../tests/gpu_validation/l40s_calibration.json) |
 | **NVIDIA Hopper H100** | `sm_90a` (Hopper) | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [h100_ncu_concordance.json](../tests/gpu_validation/h100_ncu_concordance.json) |
 | **NVIDIA Blackwell B200** | `sm_100a` (Blackwell) | `ncu` + all 7 TMA Load/Store modes + `ptxas` CUDA 12.9.1 | **22 / 22 exact + 7/7 TMA** | [b200_ncu_concordance.json](../tests/gpu_validation/b200_ncu_concordance.json), [b200_calibration.json](../tests/gpu_validation/b200_calibration.json) |
-| **NVIDIA Blackwell Ultra B300** | `sm_103a` (Blackwell Ultra) | Live all 7 TMA Load/Store modes + `ptxas` CUDA 12.9.1 + device attrs (`148 SMs`, `228 KiB` SMEM) | **7 / 7 TMA + ISA + SMEM** | [b300_calibration.json](../tests/gpu_validation/b300_calibration.json) |
+| **NVIDIA Blackwell Ultra B300** | `sm_103a` (Blackwell Ultra) | `ncu` (CUDA 13.1) + all 7 TMA Load/Store modes + `ptxas` (`148 SMs`, `228 KiB` SMEM) | **22 / 22 exact + 7/7 TMA** | [b300_calibration.json](../tests/gpu_validation/b300_calibration.json) |
+| **NVIDIA RTX PRO 6000 Blackwell** | `sm_120a` (Blackwell Server) | Live all 7 TMA Load/Store modes + device attrs (`188 SMs`, `100 KiB` SMEM) | **7 / 7 TMA + SMEM** | [rtxpro6000_calibration.json](../tests/gpu_validation/rtxpro6000_calibration.json) |
 | **NVIDIA GeForce RTX 5090** | `sm_120` (GeForce Blackwell) | Driver API + PTX 8.7/8.8 JIT + all 7 TMA modes + volatile `ld.shared` timing (`100 KiB` SMEM) | **7 / 7 TMA + ISA + bank scaling** | [rtx5090_calibration.json](../tests/gpu_validation/rtx5090_calibration.json) |
 | **AMD Instinct MI300X** | `gfx942` (CDNA3) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **20 / 20 exact** | [mi300x_concordance.json](../tests/gpu_validation/mi300x_concordance.json) |
 | **AMD Instinct MI350X** | `gfx950` (CDNA4) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **24 / 24 exact** | [mi350x_concordance.json](../tests/gpu_validation/mi350x_concordance.json) |
 
-Total hardware counter concordance: **148 / 148 exact integer matches** (`104/104` NVIDIA `ncu` across 5 architectures + `44/44` AMD `rocprofv3` across 2 architectures), replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`.
+Total hardware counter concordance: **170 / 170 exact integer matches** (`126/126` NVIDIA `ncu` across 6 architectures + `44/44` AMD `rocprofv3` across 2 architectures), replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`.
 
 ---
 
