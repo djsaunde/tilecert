@@ -208,8 +208,8 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
-  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
-  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_121a] [--max-sites N] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--assume spec] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_121a] [--max-sites N] [--assume spec] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--format sarif] [--suggest-fix] [--emit-cert Out.lean]"
 
 private structure CliOpts where
@@ -1154,6 +1154,32 @@ private def parseAmdArchFlag? (s : String) : Option AmdGpuArch :=
   else if a == "cdna3" || a == "gfx942" || a == "gfx940" || a == "gfx941" || a == "gfx90a" || a == "mi300" || a == "mi300x" then some .cdna3
   else none
 
+private inductive CliAssume where
+  | constVal (name : String) (val : Nat)
+  | aligned (name : String) (modBytes : Nat)
+
+private def parseAssumeFlag? (spec : String) : Option CliAssume :=
+  match spec.splitOn "=" with
+  | [lhsRaw, rhsRaw] =>
+      let lhs := lhsRaw.trimAscii.toString
+      let rhs := rhsRaw.trimAscii.toString
+      match rhs.toNat? with
+      | none => none
+      | some rv =>
+          match lhs.splitOn "%" with
+          | [nmRaw] =>
+              let nm := nmRaw.trimAscii.toString
+              if nm.isEmpty then none else some (.constVal nm rv)
+          | [nmRaw, modRaw] =>
+              let nm := nmRaw.trimAscii.toString
+              let md := modRaw.trimAscii.toString
+              if nm.isEmpty || rv != 0 then none
+              else match md.toNat? with
+                | some m => if m > 0 then some (.aligned nm m) else none
+                | none => none
+          | _ => none
+  | _ => none
+
 private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let mut filePath : Option String := none
   let mut archOpt : Option AmdGpuArch := none
@@ -1165,6 +1191,8 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let mut certOut : Option String := none
   let mut maxCertSites : Nat := 32
   let mut baselinePath : Option String := none
+  let mut constArgs : List (String × Nat) := []
+  let mut alignedArgs : List (String × Nat) := []
   let mut rest := args
   while !rest.isEmpty do
     match rest with
@@ -1172,6 +1200,11 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         match parseAmdArchFlag? v with
         | some a => archOpt := some a; rest := tl
         | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
+    | "--assume" :: v :: tl =>
+        match parseAssumeFlag? v with
+        | some (.constVal nm val) => constArgs := constArgs ++ [(nm, val)]; rest := tl
+        | some (.aligned nm modB) => alignedArgs := alignedArgs ++ [(nm, modB)]; rest := tl
+        | none => IO.eprintln s!"ERROR: invalid --assume '{v}' (expected name=val or name%mod=0)"; return 2
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
     | "--format" :: "json" :: tl => jsonMode := true; rest := tl
@@ -1196,14 +1229,20 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
-  let rawKernels := auditAmdAsmText text archOpt
+  let rawKernels := auditAmdAsmText text archOpt constArgs alignedArgs
   let kernels :=
     if !strictMode then rawKernels
     else rawKernels.map fun k =>
-      if k.ldsSitesTotal > k.ldsSitesSliced then
-        let unsliced := k.ldsSitesTotal - k.ldsSitesSliced
-        { k with errors := k.errors.push s!"strict mode: {unsliced} of {k.ldsSitesTotal} LDS site(s) could not be sliced/modeled" }
-      else k
+      let errs1 :=
+        if k.ldsSitesTotal > k.ldsSitesSliced then
+          let unsliced := k.ldsSitesTotal - k.ldsSitesSliced
+          k.errors.push s!"strict mode: {unsliced} of {k.ldsSitesTotal} LDS site(s) could not be sliced/modeled"
+        else k.errors
+      let errs2 :=
+        if k.unmodeledLdsOps > 0 then
+          errs1.push s!"strict mode: {k.unmodeledLdsOps} unmodeled ds_*/flat_* op(s) could touch LDS"
+        else errs1
+      { k with errors := errs2 }
   if let some cp := certOut then
     IO.FS.writeFile cp (emitAmdLeanCert kernels maxCertSites)
   if sarifMode then
@@ -1281,10 +1320,16 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
   let mut maxCertSites : Nat := 32
   let mut baselinePath : Option String := none
   let mut alignedArgs : List (String × Nat) := []
+  let mut constArgs : List (String × Nat) := []
   let mut rest := args
   while !rest.isEmpty do
     match rest with
     | "--arch" :: v :: tl => arch := v; rest := tl
+    | "--assume" :: v :: tl =>
+        match parseAssumeFlag? v with
+        | some (.constVal nm val) => constArgs := constArgs ++ [(nm, val)]; rest := tl
+        | some (.aligned nm modB) => alignedArgs := alignedArgs ++ [(nm, modB)]; rest := tl
+        | none => IO.eprintln s!"ERROR: invalid --assume '{v}' (expected name=val or name%mod=0)"; return 2
     | "--max-sites" :: v :: tl =>
         match v.toNat? with
         | some n => maxSites := n; rest := tl
@@ -1320,14 +1365,20 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     match filePath with
     | some "-" | none => (← IO.getStdin).readToEnd
     | some p => IO.FS.readFile p
-  let rawKernels := auditPtxText text arch maxSites alignedArgs
+  let rawKernels := auditPtxText text arch maxSites alignedArgs constArgs
   let kernels :=
     if !strictMode then rawKernels
     else rawKernels.map fun k =>
-      if k.smemSitesTotal > k.smemSitesSliced then
-        let unsliced := k.smemSitesTotal - k.smemSitesSliced
-        { k with errors := k.errors.push s!"strict mode: {unsliced} of {k.smemSitesTotal} SMEM site(s) could not be sliced/modeled" }
-      else k
+      let errs1 :=
+        if k.smemSitesTotal > k.smemSitesSliced then
+          let unsliced := k.smemSitesTotal - k.smemSitesSliced
+          k.errors.push s!"strict mode: {unsliced} of {k.smemSitesTotal} SMEM site(s) could not be sliced/modeled"
+        else k.errors
+      let errs2 :=
+        if k.unresolvedGenericMemOps > 0 then
+          errs1.push s!"strict mode: {k.unresolvedGenericMemOps} unresolved generic ld/st/atom/red op(s) could alias SMEM"
+        else errs1
+      { k with errors := errs2 }
   if let some cp := certOut then
     IO.FS.writeFile cp (emitPtxLeanCert kernels maxCertSites)
   if sarifMode then

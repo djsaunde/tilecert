@@ -331,25 +331,43 @@ theorem maskedBankConflictFree_add_mod32_singleWord (kind : AccessKind) (w : Acc
     intro a1 a2 h1 h2
     unfold wordAddr bankWidthBytes
     omega
-  constructor
-  · intro h p k1 k2 j1 j2 ha1 ha2 hb
-    have hj1 : j1.val = 0 := by have := j1.isLt; omega
-    have hj2 : j2.val = 0 := by have := j2.isLt; omega
-    rw [hj1, hj2] at hb ⊢
-    have hb' : bankOf ((addr (w.phaseLane p k1) + shift) % 2 ^ 32) 0 =
-               bankOf ((addr (w.phaseLane p k2) + shift) % 2 ^ 32) 0 := by
-      rw [hbank, hbank]; exact hb
-    have hw' := h p k1 k2 j1 j2 ha1 ha2 (by simpa [hj1, hj2] using hb')
-    rw [hj1, hj2] at hw'
-    exact (hword _ _ (hlt _) (hlt _)).mp hw'
-  · intro h p k1 k2 j1 j2 ha1 ha2 hb
-    have hj1 : j1.val = 0 := by have := j1.isLt; omega
-    have hj2 : j2.val = 0 := by have := j2.isLt; omega
-    rw [hj1, hj2] at hb ⊢
-    rw [hbank, hbank] at hb
-    have hw' := h p k1 k2 j1 j2 ha1 ha2 (by simpa [hj1, hj2] using hb)
-    rw [hj1, hj2] at hw'
-    exact (hword _ _ (hlt _) (hlt _)).mpr hw'
+  cases kind with
+  | load | store =>
+      constructor
+      · intro h p k1 k2 j1 j2 ha1 ha2 hb
+        have hj1 : j1.val = 0 := by have := j1.isLt; omega
+        have hj2 : j2.val = 0 := by have := j2.isLt; omega
+        rw [hj1, hj2] at hb ⊢
+        have hb' : bankOf ((addr (w.phaseLane p k1) + shift) % 2 ^ 32) 0 =
+                   bankOf ((addr (w.phaseLane p k2) + shift) % 2 ^ 32) 0 := by
+          rw [hbank, hbank]; exact hb
+        have hw' := h p k1 k2 j1 j2 ha1 ha2 (by simpa [hj1, hj2] using hb')
+        rw [hj1, hj2] at hw'
+        exact (hword _ _ (hlt _) (hlt _)).mp hw'
+      · intro h p k1 k2 j1 j2 ha1 ha2 hb
+        have hj1 : j1.val = 0 := by have := j1.isLt; omega
+        have hj2 : j2.val = 0 := by have := j2.isLt; omega
+        rw [hj1, hj2] at hb ⊢
+        rw [hbank, hbank] at hb
+        have hw' := h p k1 k2 j1 j2 ha1 ha2 (by simpa [hj1, hj2] using hb)
+        rw [hj1, hj2] at hw'
+        exact (hword _ _ (hlt _) (hlt _)).mpr hw'
+  | atomic =>
+      constructor
+      · intro h p k1 k2 j1 j2 ha1 ha2 hb
+        have hj1 : j1.val = 0 := by have := j1.isLt; omega
+        have hj2 : j2.val = 0 := by have := j2.isLt; omega
+        rw [hj1, hj2] at hb
+        have hb' : bankOf ((addr (w.phaseLane p k1) + shift) % 2 ^ 32) 0 =
+                   bankOf ((addr (w.phaseLane p k2) + shift) % 2 ^ 32) 0 := by
+          rw [hbank, hbank]; exact hb
+        exact h p k1 k2 j1 j2 ha1 ha2 (by simpa [hj1, hj2] using hb')
+      · intro h p k1 k2 j1 j2 ha1 ha2 hb
+        have hj1 : j1.val = 0 := by have := j1.isLt; omega
+        have hj2 : j2.val = 0 := by have := j2.isLt; omega
+        rw [hj1, hj2] at hb
+        rw [hbank, hbank] at hb
+        exact h p k1 k2 j1 j2 ha1 ha2 (by simpa [hj1, hj2] using hb)
 
 theorem ptxSiteAddrFn_add_shift (v : LaneVec32) (base : UInt32) (off : Int) (l : Fin 32) :
     ptxSiteAddrFn (fun i => v i + base) off l = (ptxSiteAddrFn v off l + base.toNat) % 2 ^ 32 := by
@@ -1869,11 +1887,22 @@ def stepAbsAmdInstr (st : AbsAmdState) (ins : AmdInstr) : AbsAmdState :=
       | none    => st
   | .dsMem _ _ kind _ _ dstInv? =>
       match kind, dstInv? with
-      | .load, some rng => st.invRange rng
+      | .load, some rng | .atomic, some rng => st.invRange rng
       | _, _ => st
   | .globalMem _ _ isStore _ _ dstInv? =>
       if !isStore then match dstInv? with | some rng => st.invRange rng | none => st
       else st
+  | .laneShuffle op dst src idx idx2 =>
+      let res : AbsLaneVal 64 :=
+        match st.evalOperand src with
+        | .exact vs =>
+            let vi?  := match st.evalOperand idx  with | .exact v => some v | _ => none
+            let vi2? := match st.evalOperand idx2 with | .exact v => some v | _ => none
+            match evalAmdShuffle op vs vi? vi2? with
+            | some r => .exact r
+            | none   => .top
+        | _ => .top
+      st.setReg dst res
   | .invalidate rng => st.invRange rng
 
 private theorem AbsAmdState.setReg_alignBits (st : AbsAmdState) (r : AmdReg) (v : AbsLaneVal 64) :
@@ -2075,7 +2104,7 @@ theorem stepAbsAmdInstr_sound (abs : AbsAmdState) (dyn : AmdWaveState)
       dsimp only [stepAbsAmdInstr, stepAmdInstr]
       cases kind with
       | store => exact hrel
-      | load =>
+      | load | atomic =>
           cases dstInv? with
           | none => exact hrel
           | some rng => exact AbsAmdState.concretizes_invRange hrel rng
@@ -2087,6 +2116,65 @@ theorem stepAbsAmdInstr_sound (abs : AbsAmdState) (dyn : AmdWaveState)
         | none => exact hrel
         | some rng => exact AbsAmdState.concretizes_invRange hrel rng
       · simp only [hld, Bool.false_eq_true, ite_false]; exact hrel
+  | laneShuffle op dst src idx idx2 =>
+      have hs := abs.evalOperand_sound dyn base src hrel
+      have hi := abs.evalOperand_sound dyn base idx hrel
+      have hi2 := abs.evalOperand_sound dyn base idx2 hrel
+      dsimp only [stepAbsAmdInstr, stepAmdInstr]
+      cases hds : dyn.evalOperand src with
+      | none =>
+          rw [hds] at hs
+          apply AbsAmdState.concretizes_setReg hrel dst
+          cases has : abs.evalOperand src with
+          | exact _ => rw [has] at hs; simp [AbsLaneVal.Concretizes] at hs
+          | shifted _ => simp [AbsLaneVal.Concretizes]
+          | top => simp [AbsLaneVal.Concretizes]
+      | some ds =>
+          rw [hds] at hs
+          apply AbsAmdState.concretizes_setReg hrel dst
+          cases has : abs.evalOperand src with
+          | top => simp [AbsLaneVal.Concretizes]
+          | shifted _ => simp [AbsLaneVal.Concretizes]
+          | exact vs =>
+              rw [has] at hs
+              simp only [AbsLaneVal.Concretizes] at hs
+              have hseq : ds = vs := funext hs
+              subst hseq
+              cases hai : abs.evalOperand idx with
+              | exact vi =>
+                  rw [hai] at hi
+                  cases hdi : dyn.evalOperand idx with
+                  | none => rw [hdi] at hi; simp [AbsLaneVal.Concretizes] at hi
+                  | some di =>
+                      rw [hdi] at hi
+                      simp only [AbsLaneVal.Concretizes] at hi
+                      have hieq : di = vi := funext hi
+                      subst hieq
+                      cases hai2 : abs.evalOperand idx2 with
+                      | exact vi2 =>
+                          rw [hai2] at hi2
+                          cases hdi2 : dyn.evalOperand idx2 with
+                          | none => rw [hdi2] at hi2; simp [AbsLaneVal.Concretizes] at hi2
+                          | some di2 =>
+                              rw [hdi2] at hi2
+                              simp only [AbsLaneVal.Concretizes] at hi2
+                              have hi2eq : di2 = vi2 := funext hi2
+                              subst hi2eq
+                              dsimp only
+                              cases hres : evalAmdShuffle op ds (some di) (some di2) with
+                              | none => simp [AbsLaneVal.Concretizes]
+                              | some res => intro l; rfl
+                      | shifted _ | top =>
+                          cases op <;> simp [evalAmdShuffle, AbsLaneVal.Concretizes]
+                          · rename_i li?; cases li? <;> simp
+              | shifted _ | top =>
+                  cases hai2 : abs.evalOperand idx2 with
+                  | exact vi2 =>
+                      cases op <;> simp [evalAmdShuffle, AbsLaneVal.Concretizes]
+                      · rename_i li?; cases li? <;> simp
+                  | shifted _ | top =>
+                      cases op <;> simp [evalAmdShuffle, AbsLaneVal.Concretizes]
+                      · rename_i li?; cases li? <;> simp
   | invalidate rng =>
       exact AbsAmdState.concretizes_invRange hrel rng
 
@@ -3286,7 +3374,7 @@ def stepAmdCertAbs (st : AmdCertAbsState) (ins : AmdCertInstr) : AmdCertAbsState
       | none => st
   | .dsMem _ kind _ _ dstInv? =>
       match kind, dstInv? with
-      | .load, some rng => st.invRange rng
+      | .load, some rng | .atomic, some rng => st.invRange rng
       | _, _ => st
   | .invalidate rng => st.invRange rng
 
@@ -3534,7 +3622,7 @@ theorem stepAmdCertAbs_sound (abs : AmdCertAbsState) (dyn : AmdWaveState)
       dsimp only [stepAmdCertAbs, AmdCertInstr.toAmdInstr, stepAmdInstr]
       cases kind with
       | store => exact hrel
-      | load =>
+      | load | atomic =>
           cases dstInv? with
           | none => exact hrel
           | some rng => exact AmdCertAbsState.concretizes_invRange hrel rng
