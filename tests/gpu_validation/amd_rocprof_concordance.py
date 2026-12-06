@@ -245,6 +245,50 @@ extern "C" __global__ void lds_st_b32_exec_lt16_cdna4_only(uint32_t* out) {
     }
 }
 
+// ---------- DUAL-OFFSET `ds_read2`, `ds_read_b96`, & CDNA4 `ds_read_tr16_b64` SUITE ----------
+
+typedef uint32_t u32x2 __attribute__((ext_vector_type(2)));
+typedef uint32_t u32x3 __attribute__((ext_vector_type(3)));
+
+extern "C" __global__ void lds_read2_b32_clean_phase_split(uint32_t* out) {
+    uint32_t l = lane64();
+    // 16-lane phase split: off0=0 -> banks 0..15, off1=16 (64B) -> banks 16..31 -> 0 conflicts on CDNA3!
+    uint32_t addr = ((l & 15u) * 4u) + ((l >> 4) * 128u);
+    u32x2 v;
+    asm volatile("ds_read2_b32 %0, %1 offset0:0 offset1:16\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
+    out[l] = v.x ^ v.y;
+}
+
+extern "C" __global__ void lds_read2_b32_cross_offset_conflict(uint32_t* out) {
+    uint32_t l = lane64();
+    // Cross-offset conflict on CDNA3: off0=0 -> banks 0..15, off1=32 (128B) -> banks 0..15 AGAIN -> 2-way (4 cycles)!
+    // On 64-bank CDNA4: off0 -> banks 0..31, off1 -> banks 32..63 -> 0 conflicts!
+    uint32_t addr = l * 4u;
+    u32x2 v;
+    asm volatile("ds_read2_b32 %0, %1 offset0:0 offset1:32\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
+    out[l] = v.x ^ v.y;
+}
+
+extern "C" __global__ void lds_b96_linear_clean(uint32_t* out) {
+    uint32_t l = lane64();
+    uint32_t addr = l * 12u;
+    u32x3 v;
+    asm volatile("ds_read_b96 %0, %1\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
+    out[l] = v.x ^ v.y ^ v.z;
+}
+
+extern "C" __global__ void lds_tr16_b64_cdna4_clean(uint32_t* out) {
+    uint32_t l = lane64();
+    uint32_t addr = l * 8u;
+    u32x2 v;
+#if defined(__gfx950__)
+    asm volatile("ds_read_tr16_b64 %0, %1\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
+#else
+    asm volatile("ds_read_b64 %0, %1\n\ts_waitcnt lgkmcnt(0)" : "=v"(v) : "v"(addr) : "memory");
+#endif
+    out[l] = v.x ^ v.y;
+}
+
 // ---------- GLOBAL 64B COALESCING SUITE (3 kernels) ----------
 
 extern "C" __global__ void gmem_b32_coalesced(const uint32_t* in, uint32_t* out) {
@@ -289,6 +333,10 @@ int main() {
     hipLaunchKernelGGL(lds_st_b32_same_addr_coalesced, g, b, 32768, 0, d_out);
     hipLaunchKernelGGL(lds_st_b32_exec_lane0_clean, g, b, 32768, 0, d_out);
     hipLaunchKernelGGL(lds_st_b32_exec_lt16_cdna4_only, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_read2_b32_clean_phase_split, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_read2_b32_cross_offset_conflict, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_b96_linear_clean, g, b, 32768, 0, d_out);
+    hipLaunchKernelGGL(lds_tr16_b64_cdna4_clean, g, b, 32768, 0, d_out);
     hipLaunchKernelGGL(gmem_b32_coalesced, g, b, 0, 0, d_in, d_out);
     hipLaunchKernelGGL(gmem_b128_coalesced, g, b, 0, 0, reinterpret_cast<const u32x4*>(d_in), d_out);
     hipLaunchKernelGGL(gmem_b32_stride16_uncoalesced, g, b, 0, 0, d_in, d_out);
@@ -347,6 +395,17 @@ def build_model_specs() -> List[Dict[str, Any]]:
          "addrs": [0 for _ in range(64)]},
         {"name": "lds_st_b32_exec_lt16_cdna4_only", "kind": "lds", "width": "b32", "is_store": True, "mask": (1 << 16) - 1,
          "addrs": [l * 16 for l in range(64)]},
+        # Dual-offset `ds_read2`, `ds_read_b96`, and CDNA4 `ds_read_tr16_b64`
+        {"name": "lds_read2_b32_clean_phase_split", "kind": "lds_dual", "width": "b32", "is_store": False, "mask": full64,
+         "addrs0": [((l & 15) * 4) + ((l >> 4) * 128) for l in range(64)],
+         "addrs1": [((l & 15) * 4) + ((l >> 4) * 128) + 64 for l in range(64)]},
+        {"name": "lds_read2_b32_cross_offset_conflict", "kind": "lds_dual", "width": "b32", "is_store": False, "mask": full64,
+         "addrs0": [l * 4 for l in range(64)],
+         "addrs1": [l * 4 + 128 for l in range(64)]},
+        {"name": "lds_b96_linear_clean", "kind": "lds", "width": "b96", "is_store": False, "mask": full64,
+         "addrs": [l * 12 for l in range(64)]},
+        {"name": "lds_tr16_b64_cdna4_clean", "kind": "lds", "width": "b64", "is_store": False, "mask": full64,
+         "addrs": [l * 8 for l in range(64)]},
         # Global 64B coalescing
         {"name": "gmem_b32_coalesced", "kind": "gmem", "elem_bytes": 4, "addrs": [l * 4 for l in range(64)]},
         {"name": "gmem_b128_coalesced", "kind": "gmem", "elem_bytes": 16, "addrs": [l * 16 for l in range(64)]},
@@ -358,14 +417,19 @@ def query_lean_predictions(arch_norm: str) -> Dict[str, Dict[str, Any]]:
     """Query compiled Lean 4 `tilecert-oracle` for exact hardware-model predictions,
     falling back to the bit-identical `tilecert.amdgpu` model on GPU-only hosts without Lean."""
     specs = build_model_specs()
-    lds_specs = [sp for sp in specs if sp["kind"] == "lds"]
+    lds_specs = [sp for sp in specs if sp["kind"] in ("lds", "lds_dual")]
     preds: Dict[str, Dict[str, Any]] = {}
     if os.path.isfile(LEAN_ORACLE):
         lines: List[str] = []
         for sp in lds_specs:
             k_str = "store" if sp["is_store"] else "load"
-            a_str = ",".join(str(a) for a in sp["addrs"])
-            lines.append(f"amd_lds_masked\t{arch_norm}\t{sp['width']}\t{k_str}\t{sp['mask']}\t{a_str}")
+            if sp["kind"] == "lds_dual":
+                a0_str = ",".join(str(a) for a in sp["addrs0"])
+                a1_str = ",".join(str(a) for a in sp["addrs1"])
+                lines.append(f"amd_lds_dual_masked\t{arch_norm}\t{sp['width']}\t{k_str}\t{sp['mask']}\t{a0_str}\t{a1_str}")
+            else:
+                a_str = ",".join(str(a) for a in sp["addrs"])
+                lines.append(f"amd_lds_masked\t{arch_norm}\t{sp['width']}\t{k_str}\t{sp['mask']}\t{a_str}")
         r = subprocess.run([LEAN_ORACLE, "batch"], input="\n".join(lines) + "\n", text=True, capture_output=True, check=True)
         out_lines = [ln.strip() for ln in r.stdout.strip().splitlines() if ln.strip()]
         assert len(out_lines) == len(lds_specs), f"Expected {len(lds_specs)} oracle lines, got {len(out_lines)}"
@@ -386,12 +450,17 @@ def query_lean_predictions(arch_norm: str) -> Dict[str, Dict[str, Any]]:
             }
     else:
         sys.path.insert(0, REPO_ROOT)
-        from tilecert.amdgpu import check_amd_lds_bank_conflicts
+        from tilecert.amdgpu import check_amd_lds_bank_conflicts, check_amd_lds_dual_bank_conflicts
 
         for sp in lds_specs:
-            mw, ex, wit = check_amd_lds_bank_conflicts(
-                arch_norm, sp["width"], sp["addrs"], is_store=sp["is_store"], exec_mask=sp["mask"]
-            )
+            if sp["kind"] == "lds_dual":
+                mw, ex, wit = check_amd_lds_dual_bank_conflicts(
+                    arch_norm, sp["width"], sp["addrs0"], sp["addrs1"], is_store=sp["is_store"], exec_mask=sp["mask"]
+                )
+            else:
+                mw, ex, wit = check_amd_lds_bank_conflicts(
+                    arch_norm, sp["width"], sp["addrs"], is_store=sp["is_store"], exec_mask=sp["mask"]
+                )
             preds[sp["name"]] = {
                 "kind": "lds",
                 "width": sp["width"],

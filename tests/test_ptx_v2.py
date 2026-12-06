@@ -664,12 +664,20 @@ def test_issues_1_5_6_7_arch_store_b256_and_alignment_traps():
     r_sm120_bad = _run_cli(["check-tma", "--arch", "sm120", "--mode", "SW128_32B", "--base", "1024"])
     assert r_sm120_bad.returncode == 1
 
-    # Issue #5: load vs store sub-word bank broadcast separation (`ld.shared.u8` vs `st.shared.u8` at addr = tid)
+    # Issue #5 (silicon-validated on real H100 sm_90a & B200 sm_100a NCU):
+    #   - Sub-word `st.shared.u8` at addr = tid byte-enable-combines (1-way, 0 conflicts!)
+    #   - Same-word `st.shared.u32` at addr = 0 resolves in 1 wavefront (0 conflicts; race checked separately)
+    #   - Two distinct words on bank 0 (`(l & 1) * 128`) -> exact 2-way (1 excess wavefront)
+    #   - 32 distinct words on bank 0 (`l * 128`) -> exact 32-way (31 excess wavefronts)
     from tilecert.ptx import check_warp_bank_conflicts
     addrs_b8 = {l: l for l in range(32)}
-    mw_ld, _, _ = check_warp_bank_conflicts(addrs_b8, 1, is_store=False)
-    mw_st, _, _ = check_warp_bank_conflicts(addrs_b8, 1, is_store=True)
-    assert mw_ld == 1 and mw_st == 4
+    mw_ld, ex_ld, _ = check_warp_bank_conflicts(addrs_b8, 1, is_store=False)
+    mw_st, ex_st, _ = check_warp_bank_conflicts(addrs_b8, 1, is_store=True)
+    assert mw_ld == 1 and ex_ld == 0 and mw_st == 1 and ex_st == 0
+    mw_2w, ex_2w, _ = check_warp_bank_conflicts({l: (l & 1) * 128 for l in range(32)}, 4, is_store=True)
+    assert mw_2w == 2 and ex_2w == 1
+    mw_32w, ex_32w, _ = check_warp_bank_conflicts({l: l * 128 for l in range(32)}, 4, is_store=True)
+    assert mw_32w == 32 and ex_32w == 31
 
     # Issue #6: Blackwell b256 (32B contiguous = conflict-free; 64B stride = 2-way conflict)
     r_b256_ok = _run_cli(["check-ptx-expr", "--expr", "(mul l 32)", "--width", "b256"])

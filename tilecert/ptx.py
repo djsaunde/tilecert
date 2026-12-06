@@ -568,16 +568,19 @@ def check_warp_bank_conflicts(
     num_phases_override: Optional[int] = None,
 ) -> Tuple[int, int, Optional[Tuple[int, int, int, int, int, int]]]:
     """
-    Hardware-faithful shared-memory bank-conflict model:
+    Hardware-faithful shared-memory bank-conflict model (validated on real NVIDIA H100 `sm_90a`
+    and Blackwell B200 `sm_100a` Nsight Compute counters):
       - b8/b16/b32: 1 phase × 32 lanes × 1 bank/lane
       - b64:        2 phases × 16 lanes × 2 banks/lane
       - b128/ldm:   4 phases ×  8 lanes × 4 banks/lane (`ldmatrix/stmatrix .x1` = 1 phase, `.x2` = 2 phases)
-      - b256 (SM100): 8 phases × 4 lanes × 8 banks/lane
-      - Loads (`is_store=False`): word-level broadcasts (`addr // 4` identical) are conflict-free.
-      - Stores (`is_store=True`): no hardware write broadcast; distinct lanes targeting the same
-        bank serialize (including sub-word `st.shared.b8`/`b16` writes to the same 32-bit word).
+      - b256:       8 phases ×  4 lanes × 8 banks/lane
+      - Both loads AND stores count distinct 32-bit words (`addr // 4`) per bank per phase:
+        sub-word `st.shared.b8`/`b16` writes to distinct bytes/halves of the same 32-bit word
+        byte-enable-combine in 1 wavefront (`0` conflicts), and same-word writes coalesce in 1
+        wavefront (`0` conflicts; byte-level write-write races are checked separately).
       - Inactive lanes (missing from `lane_addrs`) do not participate.
     """
+    _ = is_store
     if not lane_addrs:
         return 1, 0, None
     if access_bytes <= 4:
@@ -594,45 +597,25 @@ def check_warp_bank_conflicts(
     excess = 0
     first_wit = None
     for p in range(num_phases):
-        if not is_store:
-            bank_words: Dict[int, Dict[int, Tuple[int, int]]] = {}
-            for l in range(p * phase_lanes, (p + 1) * phase_lanes):
-                if l not in lane_addrs:
-                    continue
-                base = lane_addrs[l]
-                for w in range(words_per_lane):
-                    byte_a = base + 4 * w
-                    word = byte_a // 4
-                    bank = word % 32
-                    entries = bank_words.setdefault(bank, {})
-                    if word not in entries:
-                        if entries and first_wit is None:
-                            other_l, other_a = next(iter(entries.values()))
-                            first_wit = (p, other_l, l, bank, other_a, byte_a)
-                        entries[word] = (l, byte_a)
-            if bank_words:
-                pmw = max(len(ws) for ws in bank_words.values())
-                max_way = max(max_way, pmw)
-                excess += pmw - 1
-        else:
-            # Store path: no write broadcast — count every distinct `(lane, word_off)` per bank
-            bank_hits: Dict[int, List[Tuple[int, int]]] = {}
-            for l in range(p * phase_lanes, (p + 1) * phase_lanes):
-                if l not in lane_addrs:
-                    continue
-                base = lane_addrs[l]
-                for w in range(words_per_lane):
-                    byte_a = base + 4 * w
-                    bank = (byte_a // 4) % 32
-                    hits = bank_hits.setdefault(bank, [])
-                    if hits and first_wit is None:
-                        other_l, other_a = hits[0]
+        bank_words: Dict[int, Dict[int, Tuple[int, int]]] = {}
+        for l in range(p * phase_lanes, (p + 1) * phase_lanes):
+            if l not in lane_addrs:
+                continue
+            base = lane_addrs[l]
+            for w in range(words_per_lane):
+                byte_a = base + 4 * w
+                word = byte_a // 4
+                bank = word % 32
+                entries = bank_words.setdefault(bank, {})
+                if word not in entries:
+                    if entries and first_wit is None:
+                        other_l, other_a = next(iter(entries.values()))
                         first_wit = (p, other_l, l, bank, other_a, byte_a)
-                    hits.append((l, byte_a))
-            if bank_hits:
-                pmw = max(len(hs) for hs in bank_hits.values())
-                max_way = max(max_way, pmw)
-                excess += pmw - 1
+                    entries[word] = (l, byte_a)
+        if bank_words:
+            pmw = max(len(ws) for ws in bank_words.values())
+            max_way = max(max_way, pmw)
+            excess += pmw - 1
     return max_way, excess, first_wit
 
 

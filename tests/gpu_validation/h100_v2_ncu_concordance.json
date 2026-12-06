@@ -1,0 +1,359 @@
+{
+  "gpu": "NVIDIA H100 80GB HBM3",
+  "arch_flag": "sm_90a",
+  "verdict": 19,
+  "exact": 18,
+  "total": 22,
+  "rows": [
+    {
+      "kernel": "smem_ld_b32_linear_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b32",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b32_broadcast_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b32",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b32_stride32_32way",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b32",
+        "kind": "load",
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 31,
+      "ncu_wf": 32,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b128_sw343_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b128",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b128_sw252_sm100_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b128",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_ldmatrix_x1_inactive_garbage",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "ldmatrix_x1",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_ldmatrix_x2_inactive_garbage",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "ldmatrix_x2",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 2
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 2,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_linear_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_stride32_32way",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 31,
+      "ncu_wf": 32,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_same_word",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": false,
+      "exact_ok": false
+    },
+    {
+      "kernel": "smem_st_b32_two_words_same_bank",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 1,
+      "ncu_wf": 2,
+      "verdict_ok": true,
+      "exact_ok": false
+    },
+    {
+      "kernel": "smem_st_b8_same_word_distinct_bytes",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b8",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 4,
+        "pred_excess_wf": 3,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": false,
+      "exact_ok": false
+    },
+    {
+      "kernel": "smem_st_b16_same_word_distinct_halves",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b16",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 1,
+        "pred_total_wf": 2
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": false,
+      "exact_ok": false
+    },
+    {
+      "kernel": "smem_st_b32_pred_lane0_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_stmatrix_x4_sw343_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "ldmatrix_x4",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_stmatrix_x1_inactive_garbage",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "ldmatrix_x1",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b128_sw343_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b128",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b128_noswizzle_conflict",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b128",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 8,
+        "pred_excess_wf": 28,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 28,
+      "ncu_wf": 32,
+      "verdict_ok": true,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_coalesced_u32_4sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 4
+      },
+      "ncu_sectors": 4,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_coalesced_u128_16sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 16
+      },
+      "ncu_sectors": 16,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_misaligned_plus4_5sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 5
+      },
+      "ncu_sectors": 5,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_stride8_u32_32sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 32
+      },
+      "ncu_sectors": 32,
+      "ncu_reqs": 1,
+      "exact_ok": true
+    }
+  ]
+}

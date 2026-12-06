@@ -68,6 +68,28 @@ def sim_hardware_banks(width: str, addrs: list[int]) -> tuple[int, int, int]:
     return (conflict_free, max_way, excess_wavefronts)
 
 
+def sim_hardware_banks_masked(width: str, kind: str, mask: int, addrs: list[int]) -> tuple[int, int, int]:
+    """Silicon-validated reference simulator (H100 sm_90a & B200 sm_100a NCU):
+    counts distinct 32-bit words per bank for both loads and stores under 32-bit mask."""
+    _ = kind
+    num_phases, lanes_per_phase, words_per_lane, _ = WIDTH_SPEC[width]
+    max_way = 1
+    excess_wavefronts = 0
+    for p in range(num_phases):
+        bank_to_words: dict[int, set[int]] = defaultdict(set)
+        for k in range(lanes_per_phase):
+            lane = p * lanes_per_phase + k
+            if not ((mask >> lane) & 1):
+                continue
+            base_word = addrs[lane] // 4
+            for j in range(words_per_lane):
+                w = base_word + j
+                bank_to_words[w % 32].add(w)
+        phase_way = max((len(ws) for ws in bank_to_words.values()), default=1)
+        max_way = max(max_way, phase_way)
+        excess_wavefronts += phase_way - 1
+    conflict_free = 1 if max_way == 1 else 0
+    return (conflict_free, max_way, excess_wavefronts)
 def run_bank_oracle(num_random: int = 2000, seed: int = 20261205) -> None:
     if not ORACLE_BIN.exists():
         raise SystemExit(f"Missing Lean oracle binary: {ORACLE_BIN}. Run `LEAN_NUM_THREADS=4 lake build` first.")
@@ -135,6 +157,28 @@ def run_bank_oracle(num_random: int = 2000, seed: int = 20261205) -> None:
             col_off = rng.choice([0, 4, 8, 16, 32, 48])
             addrs = [sw((l % 8) * stride + col_off) for l in range(32)]
         add_case(f"rand_{i}_{mode}", w, addrs)
+
+    # 3. Silicon-validated masked load & store checks (`bankcheck_masked`)
+    full32 = (1 << 32) - 1
+    def add_masked(desc: str, width: str, kind: str, mask: int, addrs: list[int]) -> None:
+        cf, mw, ex = sim_hardware_banks_masked(width, kind, mask, addrs)
+        queries.append(f"bankcheck_masked\t{width}\t{kind}\t{mask}\t" + ",".join(str(a) for a in addrs))
+        expected.append(f"{cf},{mw},{ex}")
+        meta.append(f"{desc} [{width},{kind}]")
+
+    for kind in ("load", "store"):
+        add_masked("same_word_b32", "b32", kind, full32, [0] * 32)
+        add_masked("two_words_same_bank_b32", "b32", kind, full32, [(l & 1) * 128 for l in range(32)])
+        add_masked("subword_b8_coalesce", "b8", kind, full32, list(range(32)))
+        add_masked("subword_b16_coalesce", "b16", kind, full32, [l * 2 for l in range(32)])
+        add_masked("pred_lane0", "b32", kind, 1, [0] * 32)
+        add_masked("ldm_x1_inactive", "ldmatrix_x1", kind, full32, [l * 16 if l < 8 else l * 128 for l in range(32)])
+        add_masked("ldm_x2_inactive", "ldmatrix_x2", kind, full32, [l * 16 if l < 16 else l * 128 for l in range(32)])
+        for j in range(150):
+            w = rng.choice(widths)
+            m = rng.getrandbits(32)
+            addrs = [rng.choice([0, 1, 2, 4, 8, 128, rng.randrange(0, 512)]) for _ in range(32)]
+            add_masked(f"rand_masked_{j}", w, kind, m, addrs)
 
     proc = subprocess.run(
         [str(ORACLE_BIN), "batch"],
