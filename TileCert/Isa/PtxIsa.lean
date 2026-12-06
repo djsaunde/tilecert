@@ -615,14 +615,27 @@ structure PtxSmemDecl where
   baseOffset : Nat := 0
   deriving Repr
 
+private def isSmemDeclLine (ln : String) : Bool :=
+  let s := trimS ln
+  s.startsWith ".shared" || s.startsWith ".extern .shared" ||
+  s.startsWith ".visible .shared" || s.startsWith ".weak .shared" ||
+  s.startsWith ".common .shared" || s.startsWith ".visible .extern .shared"
+
 private def parseSmemDecl? (ln : String) : Option PtxSmemDecl := Id.run do
   let mut s := trimS ln
   if s.endsWith ";" then s := trimS (s.dropEnd 1).toString
   let mut isExt := false
-  if s.startsWith ".extern" then
-    isExt := true
-    let (_, rest) := splitFirstWsPtx s
-    s := rest
+  let mut stripping := true
+  while stripping do
+    if s.startsWith ".extern" then
+      isExt := true
+      let (_, rest) := splitFirstWsPtx s
+      s := rest
+    else if s.startsWith ".visible" || s.startsWith ".weak" || s.startsWith ".common" then
+      let (_, rest) := splitFirstWsPtx s
+      s := rest
+    else
+      stripping := false
   if !s.startsWith ".shared" then return none
   let (_, rest0) := splitFirstWsPtx s
   let mut cur := rest0
@@ -824,7 +837,7 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
           curFile? := fileTable[fid]?
           curLine? := some lno
         continue
-      if stmt.startsWith ".shared" || stmt.startsWith ".extern .shared" then
+      if isSmemDeclLine stmt then
         if let some d := parseSmemDecl? stmt then
           if !d.isExtern then
             let d' := { d with baseOffset := nextOff }
@@ -904,7 +917,7 @@ def parsePtxModuleEntries (ptx : String) : Array ParsedPtxKernel := Id.run do
         fileTable := fileTable.insert fid fpath
       i := i + 1
       continue
-    if ln.startsWith ".shared" || ln.startsWith ".extern .shared" then
+    if isSmemDeclLine ln then
       if let some d := parseSmemDecl? ln then
         globalSmem := globalSmem.insert d.name d
       i := i + 1

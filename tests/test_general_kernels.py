@@ -533,3 +533,38 @@ amd_triple_loop:
     assert set(s["iv_strides"]) == {64, 128, 256}
     cert_txt = verify_lean_cert_and_axioms(cert)
     assert "maskedAmdLdsConflictFree_affineList_of_check" in cert_txt
+
+
+def test_ptx_clang_visible_shared_linkage_declarations() -> None:
+    """Regression test for LLVM/clang NVPTX `.visible .shared` module declarations."""
+    ptx = """
+.version 7.8
+.target sm_90
+.address_size 64
+.visible .shared .align 128 .u32 shared_counter;
+.visible .shared .align 128 .b8 ring[512];
+.visible .entry clang_visible_shared()
+{
+    .reg .b32 %r<6>;
+    .reg .b64 %rd<6>;
+    mov.u32 %r0, %tid.x;
+    and.b32 %r1, %r0, 31;
+    mov.u64 %rd0, shared_counter;
+    atom.shared.add.u32 %r2, [%rd0], 1;
+    mul.wide.u32 %rd1, %r1, 4;
+    mov.u64 %rd2, ring;
+    add.s64 %rd3, %rd2, %rd1;
+    ld.shared.u32 %r3, [%rd3];
+    ret;
+}
+"""
+    res = run_cli("audit-ptx", "-", "--arch", "sm_90a", "--strict", "--json", stdin_text=ptx)
+    assert res.returncode == 0, res.stderr + res.stdout
+    k = json.loads(res.stdout)["kernels"][0]
+    assert k["smem_sites_total"] == 2
+    assert k["smem_sites_sliced"] == 2
+    assert k["smem_atomic_ops"] == 1
+    assert k["smem_sites_bank_conflicts"] == 1
+    assert k["smem_sites_verified_bcf"] == 1
+    assert k["smem_site_reports"][0]["max_way"] == 32
+    assert k["smem_site_reports"][1]["bank_conflict_free"] is True
