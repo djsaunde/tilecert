@@ -1,7 +1,8 @@
 # TODO
 
 ## Upstream Bug Hunting (Post-Silicon Validation)
-- [ ] **MI350X (`gfx950` CDNA4) & B200 (`sm_100a`) bug hunt in the wild:** run the silicon-validated `tilecert-lean audit-amdgpu --arch gfx950` and `tilecert-lean audit-ptx --arch sm_100a` across `ROCm/aiter`, `HipKittens`, `vllm`/`sglang` ROCm kernels, and `triton` to catch real CDNA4 regressions (e.g., MI300X `Swizzle<3,4,3>` patterns ported naively to MI350X, which are conflict-free on CDNA3 but stall on CDNA4) and submit upstream PRs.
+- [x] **MI350X (`gfx950` CDNA4) corpus scan & benchmark:** scanned 56 ROCm 7.2.4 `.s` files (`HipKittens` + `ROCm/aiter`, 2,652 kernels) and 54 CUDA 12.9 `.ptx` files; benchmarked top candidates on live MI350X (`mhc_post_pre_gfx950` skipped as HBM-bound +0.8%; `mla/fp8` shipped as **`ROCm/aiter#9317`** with -94.1% LDS conflicts & +10.2% speedup).
+- [ ] Optional follow-up: profile remaining MI300X (`gfx942`) candidates (`aiter/csrc/kernels/mhc_kernels.cu` 8-way `ds_read_b128`, `fmoe_g1u1_bf16_small_m.cu` dual-offset `ds_read2st64_b32`).
 
 ## Open Upstream PR Follow-Up
 - [ ] **`flashinfer-ai/flashinfer#10418`:** fill out PR description template sections so `Description check` passes (note: CodeRabbit's `_max_total_num_rows` ordering note at `flashinfer/prefill.py:6204` is pre-existing upstream code, outside PR scope).
