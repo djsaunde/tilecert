@@ -99,17 +99,28 @@ def computeShapePerCTA (shape ctaSplitNum : List Nat) : List Nat :=
     | d :: ds, s :: ss => (d / max 1 s) :: go ds ss
   go shape ctaSplitNum
 
+/-- Drop leading pipelining stage dimension(s) when a `memdesc` has higher rank than its 2D
+    shared encoding `order` (matches Triton's `dropPipeliningDim` in `LinearLayoutConversions.cpp`). -/
+def dropPipeliningDims (shapePerCTA : List Nat) (encRank : Nat) : List Nat :=
+  if shapePerCTA.length > encRank && encRank ≥ 1 then
+    shapePerCTA.drop (shapePerCTA.length - encRank)
+  else
+    shapePerCTA
+
 /-- Extract the two fastest `(numRows, numCols)` dimensions from `shapePerCTA` and `order`.
     In Triton, `order[0]` is the contiguous (`col`) dimension and `order[1]` is `row`. -/
 def extractRowColDims (shapePerCTA order : List Nat) : Nat × Nat :=
-  let rank := shapePerCTA.length
+  let effShape :=
+    if !order.isEmpty then dropPipeliningDims shapePerCTA order.length
+    else dropPipeliningDims shapePerCTA 2
+  let rank := effShape.length
   if rank == 0 then (1, 1)
-  else if rank == 1 then (1, shapePerCTA.headD 1)
+  else if rank == 1 then (1, effShape.headD 1)
   else
     let colDim := order.getD 0 (rank - 1)
     let rowDim := order.getD 1 (rank - 2)
-    let numCols := shapePerCTA.getD colDim (shapePerCTA.getD (rank - 1) 1)
-    let numRows := shapePerCTA.getD rowDim (shapePerCTA.getD (rank - 2) 1)
+    let numCols := effShape.getD colDim (effShape.getD (rank - 1) 1)
+    let numRows := effShape.getD rowDim (effShape.getD (rank - 2) 1)
     (numRows, numCols)
 
 /-- Fast structural log2 with bounded fuel (reduces cleanly inside kernel `by decide` without WF overhead). -/
@@ -211,7 +222,7 @@ def ttgirSharedEncValid (enc : TtgirSharedEnc) (numRows numCols elemBytes : Nat)
   | .nvmmaShared swizW _ elemBits _ _ =>
       (swizW = 0 ∨ swizW = 32 ∨ swizW = 64 ∨ swizW = 128) ∧
       elemBits ≥ 4 ∧
-      (numCols * elemBytes) % max 16 swizW = 0
+      (numRows = 1 ∨ (numCols * elemBytes) % max 16 swizW = 0)
   | .paddedShared interval _ _ _ =>
       interval ≥ 1
   | .sharedLinear inBits outBits bases =>
@@ -235,7 +246,7 @@ def checkTtgirSharedEncValid (enc : TtgirSharedEnc) (numRows numCols elemBytes :
   | .nvmmaShared swizW _ elemBits _ _ =>
       decide (swizW = 0 ∨ swizW = 32 ∨ swizW = 64 ∨ swizW = 128) &&
       decide (elemBits ≥ 4) &&
-      decide ((numCols * elemBytes) % max 16 swizW = 0)
+      decide (numRows = 1 ∨ (numCols * elemBytes) % max 16 swizW = 0)
   | .paddedShared interval _ _ _ =>
       decide (interval ≥ 1)
   | .sharedLinear inBits outBits bases =>
@@ -740,7 +751,11 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
   let mut tmemStores := 0
   let mut tcgen5Mmas := 0
   let mut totalSmemBytes := 0
+  let mut curFuncSmemBytes := 0
+  let mut maxFuncSmemBytes := 0
   let mut totalTmemCols := 0
+  let mut curFuncTmemCols := 0
+  let mut maxFuncTmemCols := 0
   let mut errors : Array String := #[]
   let mut warnings : Array String := #[]
   let mut tmemAllocTwoCtas : Array Bool := #[]
@@ -764,7 +779,13 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
     let ln := trimStr raw
     if ln.isEmpty || ln.startsWith "//" then continue
     if let some kn := parseFuncName? ln then
+      if curFuncSmemBytes > target.smemLimitBytes then
+        errors := errors.push s!"({curKernel}): static local_alloc SMEM {curFuncSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
+      if curFuncTmemCols > SM100_MAX_TMEM_COLS then
+        errors := errors.push s!"({curKernel}): TMEM allocations require {curFuncTmemCols} cols > SM100 hardware limit 512"
       curKernel := kn
+      curFuncSmemBytes := 0
+      curFuncTmemCols := 0
       if !kernels.contains kn then kernels := kernels.push kn
     if hasSubStr ln "ttg.local_load" then localLoads := localLoads + 1
     if hasSubStr ln "ttg.local_store" then localStores := localStores + 1
@@ -806,7 +827,9 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
             let elemBytes := max 1 (elemBits / 8)
             let elems := spCta.foldl (· * ·) 1
             let bytes := elems * elemBytes
-            totalSmemBytes := totalSmemBytes + bytes
+            curFuncSmemBytes := curFuncSmemBytes + bytes
+            maxFuncSmemBytes := max maxFuncSmemBytes curFuncSmemBytes
+            totalSmemBytes := maxFuncSmemBytes
             let valid := checkTtgirSharedEncValid enc numRows numCols elemBytes
             let (bcf, stallMetric) := evalTtgirColReadConflict target enc numRows numCols elemBytes
             let mut siteErrs : Array String := #[]
@@ -832,7 +855,9 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
             let allocRows := spCta.getD 0 128
             let allocCols := spCta.getD 1 128
             let reqCols := ttgirTmemRequiredCols enc allocRows allocCols elemBits
-            totalTmemCols := totalTmemCols + reqCols
+            curFuncTmemCols := curFuncTmemCols + reqCols
+            maxFuncTmemCols := max maxFuncTmemCols curFuncTmemCols
+            totalTmemCols := maxFuncTmemCols
             tmemAllocTwoCtas := tmemAllocTwoCtas.push enc.twoCTAs
             let valid := checkTtgirTmemEncValid target enc allocRows allocCols elemBits
             let mut siteErrs : Array String := #[]
@@ -854,11 +879,11 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
               if !target.supportsTmem then
                 errors := errors.push s!"line {lineIdx} ({curKernel}): ttng.tmem_alloc unsupported on {target.toArchString} (requires sm_100a)"
 
-  -- Whole-module capacity & 2-CTA consistency checks
-  if totalSmemBytes > target.smemLimitBytes then
-    errors := errors.push s!"total static local_alloc SMEM {totalSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
-  if totalTmemCols > SM100_MAX_TMEM_COLS then
-    errors := errors.push s!"total TMEM allocations require {totalTmemCols} cols > SM100 hardware limit 512"
+  -- Final function capacity & 2-CTA consistency checks
+  if curFuncSmemBytes > target.smemLimitBytes then
+    errors := errors.push s!"({curKernel}): static local_alloc SMEM {curFuncSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
+  if curFuncTmemCols > SM100_MAX_TMEM_COLS then
+    errors := errors.push s!"({curKernel}): TMEM allocations require {curFuncTmemCols} cols > SM100 hardware limit 512"
   if !tmemAllocTwoCtas.isEmpty && !mmaTwoCtas.isEmpty then
     for mtc in mmaTwoCtas do
       if !tmemAllocTwoCtas.contains mtc then
