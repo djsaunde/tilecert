@@ -71,6 +71,6 @@ LEAN_NUM_THREADS=2 lake build
 
 ## Inspiration & Related Work
 
-- **CuTe Layout Algebra** — Colfax Research, [*Formalizing CuTe Layout Algebra* (`arXiv:2603.02298v2`)](https://arxiv.org/abs/2603.02298).
+- **CuTe Layout Algebra** — Cris Cecka (NVIDIA), [*CuTe Layout Representation and Algebra* (`arXiv:2603.02298v2`)](https://arxiv.org/abs/2603.02298).
 - **PTX Verification in Lean** — Luk Koska, Tom Koska, and Ben Koska (SF Tensor), [*Formalizing PTX in Lean to Prove GPU Kernel Correctness* (`arXiv:2611.04447v1`)](https://arxiv.org/html/2611.04447v1).
 - **Kernel-Checked Binary Equivalence** — Tacit Research, [*Optimizing beyond the compiler with kernel-checked equivalence proofs*](https://tacitresearch.com/blog/proved-faster-machine-code/).
