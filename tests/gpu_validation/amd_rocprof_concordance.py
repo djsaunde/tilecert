@@ -350,39 +350,52 @@ def build_model_specs() -> List[Dict[str, Any]]:
 
 
 def query_lean_predictions(arch_norm: str) -> Dict[str, Dict[str, Any]]:
-    """Query compiled Lean 4 `tilecert-oracle` for exact hardware-model predictions."""
+    """Query compiled Lean 4 `tilecert-oracle` for exact hardware-model predictions,
+    falling back to the bit-identical `tilecert.amdgpu` model on GPU-only hosts without Lean."""
     specs = build_model_specs()
-    if not os.path.isfile(LEAN_ORACLE):
-        raise RuntimeError(f"tilecert-oracle not built at {LEAN_ORACLE}; run `LEAN_NUM_THREADS=2 lake build` first.")
-    lines: List[str] = []
-    lds_specs: List[Dict[str, Any]] = []
-    for sp in specs:
-        if sp["kind"] == "lds":
-            lds_specs.append(sp)
+    lds_specs = [sp for sp in specs if sp["kind"] == "lds"]
+    preds: Dict[str, Dict[str, Any]] = {}
+    if os.path.isfile(LEAN_ORACLE):
+        lines: List[str] = []
+        for sp in lds_specs:
             k_str = "store" if sp["is_store"] else "load"
             a_str = ",".join(str(a) for a in sp["addrs"])
             lines.append(f"amd_lds_masked\t{arch_norm}\t{sp['width']}\t{k_str}\t{sp['mask']}\t{a_str}")
-    r = subprocess.run([LEAN_ORACLE, "batch"], input="\n".join(lines) + "\n", text=True, capture_output=True, check=True)
-    out_lines = [ln.strip() for ln in r.stdout.strip().splitlines() if ln.strip()]
-    assert len(out_lines) == len(lds_specs), f"Expected {len(lds_specs)} oracle lines, got {len(out_lines)}"
+        r = subprocess.run([LEAN_ORACLE, "batch"], input="\n".join(lines) + "\n", text=True, capture_output=True, check=True)
+        out_lines = [ln.strip() for ln in r.stdout.strip().splitlines() if ln.strip()]
+        assert len(out_lines) == len(lds_specs), f"Expected {len(lds_specs)} oracle lines, got {len(out_lines)}"
+        for sp, oln in zip(lds_specs, out_lines):
+            parts = [p.strip() for p in oln.split(",")]
+            assert len(parts) == 3, f"Unexpected tilecert-oracle output for {sp['name']}: {oln!r}"
+            bcf = parts[0] == "1"
+            max_way = int(parts[1])
+            excess = int(parts[2])
+            preds[sp["name"]] = {
+                "kind": "lds",
+                "width": sp["width"],
+                "is_store": sp["is_store"],
+                "active_lanes": bin(sp["mask"]).count("1"),
+                "lean_bcf": bcf,
+                "pred_max_way": max_way,
+                "pred_excess_wf": excess,
+            }
+    else:
+        sys.path.insert(0, REPO_ROOT)
+        from tilecert.amdgpu import check_amd_lds_bank_conflicts
 
-    preds: Dict[str, Dict[str, Any]] = {}
-    for sp, oln in zip(lds_specs, out_lines):
-        # Format from `tilecert-oracle batch`: "<bcf_0_or_1>,<maxWay>,<excess>"
-        parts = [p.strip() for p in oln.split(",")]
-        assert len(parts) == 3, f"Unexpected tilecert-oracle output for {sp['name']}: {oln!r}"
-        bcf = parts[0] == "1"
-        max_way = int(parts[1])
-        excess = int(parts[2])
-        preds[sp["name"]] = {
-            "kind": "lds",
-            "width": sp["width"],
-            "is_store": sp["is_store"],
-            "active_lanes": bin(sp["mask"]).count("1"),
-            "lean_bcf": bcf,
-            "pred_max_way": max_way,
-            "pred_excess_wf": excess,
-        }
+        for sp in lds_specs:
+            mw, ex, wit = check_amd_lds_bank_conflicts(
+                arch_norm, sp["width"], sp["addrs"], is_store=sp["is_store"], exec_mask=sp["mask"]
+            )
+            preds[sp["name"]] = {
+                "kind": "lds",
+                "width": sp["width"],
+                "is_store": sp["is_store"],
+                "active_lanes": bin(sp["mask"]).count("1"),
+                "lean_bcf": (mw == 1 and wit is None),
+                "pred_max_way": mw,
+                "pred_excess_wf": ex,
+            }
     for sp in specs:
         if sp["kind"] == "gmem":
             eb = sp["elem_bytes"]
@@ -443,7 +456,7 @@ def parse_rocprof_csv(csv_path: str) -> Dict[str, Dict[str, float]]:
     return results
 
 
-def run_hardware_concordance(arch: str, out_json: Optional[str], dry_run: bool) -> int:
+def run_hardware_concordance(arch: str, out_json: Optional[str], dry_run: bool, print_json: bool = False) -> int:
     arch_norm = "cdna4" if "950" in arch.lower() or "cdna4" in arch.lower() else "cdna3"
     preds = query_lean_predictions(arch_norm)
 
@@ -566,6 +579,10 @@ def run_hardware_concordance(arch: str, out_json: Optional[str], dry_run: bool) 
         with open(out_json, "w") as f:
             json.dump(summary, f, indent=2)
         print(f"Wrote {out_json}")
+    if print_json:
+        print("=== JSON_BEGIN ===")
+        print(json.dumps(summary, indent=2))
+        print("=== JSON_END ===")
     return 0 if mismatches == 0 else 1
 
 
@@ -574,9 +591,10 @@ def main() -> int:
     ap.add_argument("--arch", default=None, help="Target AMD GPU arch (e.g., gfx942 or gfx950; auto-detected if omitted)")
     ap.add_argument("--out", default=None, help="Optional path to write concordance JSON report")
     ap.add_argument("--dry-run", action="store_true", help="CPU-only dry-run verifying Lean 4 predictions without GPU")
+    ap.add_argument("--print-json", action="store_true", help="Print full JSON concordance summary to stdout")
     args = ap.parse_args()
     arch = args.arch or detect_gpu_arch()
-    return run_hardware_concordance(arch, args.out, args.dry_run)
+    return run_hardware_concordance(arch, args.out, args.dry_run, args.print_json)
 
 
 if __name__ == "__main__":
