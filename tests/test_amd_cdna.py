@@ -26,6 +26,7 @@ from tilecert.amdgpu import (  # noqa: E402
     amd_distinct_cache_lines_64,
     audit_amdgpu_module,
     check_amd_lds_bank_conflicts,
+    check_amd_lds_store_collisions,
 )
 
 
@@ -53,11 +54,41 @@ def test_python_lean_amd_lds_parity():
         assert py_mw == mw
         assert py_ex == ex
 
-    # Verify store conflict semantics (no write broadcast)
-    mw_s1, _, wit_s1 = check_amd_lds_bank_conflicts("cdna3", "b32", [0] * 64, is_store=True)
-    assert mw_s1 == 32 and wit_s1 is not None
-    mw_s2, _, wit_s2 = check_amd_lds_bank_conflicts("cdna4", "b8", list(range(64)), is_store=True)
-    assert mw_s2 == 4 and wit_s2 is not None
+    # Verify MI300X silicon-validated store semantics:
+    #   1) Same-dword stores coalesce in 1 cycle (SQ_LDS_BANK_CONFLICT = 0, max_way = 1)
+    #   2) Distinct-dword same-bank stores conflict (l*128 on CDNA3 -> 32-way, 62 excess cycles)
+    #   3) Write-write collisions (same 32-bit dword) are tracked separately by check_amd_lds_store_collisions
+    mw_s1, ex_s1, wit_s1 = check_amd_lds_bank_conflicts("cdna3", "b32", [0] * 64, is_store=True)
+    assert mw_s1 == 1 and ex_s1 == 0 and wit_s1 is None
+    mw_s2, ex_s2, wit_s2 = check_amd_lds_bank_conflicts("cdna4", "b8", list(range(64)), is_store=True)
+    assert mw_s2 == 1 and ex_s2 == 0 and wit_s2 is None
+    mw_s3, ex_s3, wit_s3 = check_amd_lds_bank_conflicts("cdna3", "b32", [l * 128 for l in range(64)], is_store=True)
+    assert mw_s3 == 32 and ex_s3 == 62 and wit_s3 is not None
+
+    # Verify separate intra-wavefront write-write collision detector + Lean oracle parity
+    cf1, maxw1, colw1, cwit1 = check_amd_lds_store_collisions("b32", [0] * 64)
+    assert cf1 is False and maxw1 == 64 and colw1 == 1 and cwit1 == (0, 1, 0)
+    cf2, maxw2, colw2, cwit2 = check_amd_lds_store_collisions("b8", list(range(64)))
+    assert cf2 is False and maxw2 == 4 and colw2 == 16 and cwit2 == (0, 1, 0)
+    cf3, maxw3, colw3, cwit3 = check_amd_lds_store_collisions("b32", [l * 128 for l in range(64)])
+    assert cf3 is True and maxw3 == 1 and colw3 == 0 and cwit3 is None
+
+    full64 = (1 << 64) - 1
+    st_reqs = "\n".join([
+        f"amd_lds_masked\tcdna3\tb32\tstore\t{full64}\t" + ",".join(["0"] * 64),
+        f"amd_lds_masked\tcdna3\tb32\tstore\t{full64}\t" + ",".join(str(l * 128) for l in range(64)),
+        f"amd_lds_write_collision\tb32\t{full64}\t" + ",".join(["0"] * 64),
+        f"amd_lds_write_collision\tb8\t{full64}\t" + ",".join(str(l) for l in range(64)),
+        f"amd_lds_write_collision\tb32\t{full64}\t" + ",".join(str(l * 128) for l in range(64)),
+    ]) + "\n"
+    rs = subprocess.run([LEAN_ORACLE, "batch"], input=st_reqs, text=True, capture_output=True, check=True)
+    assert rs.stdout.strip().splitlines() == [
+        "1,1,0",
+        "0,32,62",
+        "0,64,1",
+        "0,4,16",
+        "1,1,0",
+    ]
 
     # Verify 64B global coalescing parity with Lean oracle
     coal_cases = [
@@ -143,8 +174,11 @@ big_lds_and_store_and_align:
     ; Broadcast read at addr 0 -> conflict-free load
     v_mov_b32_e32 v2, 0
     ds_read_b32 v3, v2
-    ; Same-bank store at addr 0 -> bank conflict!
+    ; Same-dword store at addr 0 -> coalesces in 1 cycle on CDNA3/CDNA4 silicon (0 bank conflicts!)
     ds_write_b32 v2, v3
+    ; Distinct-dword same-bank store at addr = lane * 256 -> 32-way (CDNA3) / 64-way (CDNA4) store bank conflict!
+    v_lshlrev_b32_e32 v10, 8, v0
+    ds_write_b32 v10, v3
     ; Misaligned b128 read at addr = lane * 16 + 4 -> alignment trap!
     v_lshlrev_b32_e32 v4, 4, v0
     ds_read_b128 v[8:11], v4 offset:4
@@ -168,11 +202,15 @@ big_lds_and_store_and_align:
     assert any("exceeds cdna3 CU limit" in e for e in a_cdna3.errors)
     assert not any("exceeds cdna4 CU limit" in e for e in a_cdna4.errors)
 
-    # Load broadcast passes, store same-bank fails, misaligned b128 fails
+    # Load broadcast passes, same-dword store coalesces, distinct-dword same-bank store fails, misaligned b128 fails
     assert a_cdna4.lds_site_reports[0].bank_conflict_free is True
-    assert a_cdna4.lds_site_reports[1].bank_conflict_free is False
+    assert a_cdna4.lds_site_reports[1].bank_conflict_free is True
     assert a_cdna4.lds_site_reports[1].is_store is True
-    assert a_cdna4.lds_site_reports[2].aligned is False
+    assert a_cdna4.lds_site_reports[2].bank_conflict_free is False
+    assert a_cdna4.lds_site_reports[2].is_store is True
+    assert a_cdna4.lds_site_reports[2].max_way == 64
+    assert a_cdna3.lds_site_reports[2].max_way == 32
+    assert a_cdna4.lds_site_reports[3].aligned is False
     assert a_cdna4.ds_transpose_ops == 1
     assert a_cdna4.buffer_lds_ops == 1
 

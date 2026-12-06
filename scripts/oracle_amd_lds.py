@@ -66,6 +66,45 @@ def ref_amd_lds(arch: str, width: str, addrs: list[int]) -> tuple[int, int, int]
     return bcf, max_way, excess
 
 
+def ref_amd_lds_masked(arch: str, width: str, kind: str, mask: int, addrs: list[int]) -> tuple[int, int, int]:
+    _ = kind  # CDNA3/CDNA4 silicon counts distinct 32-bit dwords per bank for both loads and stores
+    num_banks, wmap = ARCH_SPECS[arch]
+    num_phases, lanes_per_phase, words_per_lane, _ = wmap[width]
+    max_way = 1
+    excess = 0
+    for p in range(num_phases):
+        bank_words: dict[int, set[int]] = defaultdict(set)
+        for k in range(lanes_per_phase):
+            lane = p * lanes_per_phase + k
+            if not ((mask >> lane) & 1):
+                continue
+            base_w = addrs[lane] // 4
+            for j in range(words_per_lane):
+                w = base_w + j
+                bank_words[w % num_banks].add(w)
+        pmw = max((len(ws) for ws in bank_words.values()), default=1)
+        max_way = max(max_way, pmw)
+        excess += pmw - 1
+    bcf = 1 if max_way == 1 else 0
+    return bcf, max_way, excess
+
+
+def ref_amd_write_collision(width: str, mask: int, addrs: list[int]) -> tuple[int, int, int]:
+    _, wmap = ARCH_SPECS["cdna3"]
+    _, _, words_per_lane, _ = wmap[width]
+    counts: dict[int, int] = defaultdict(int)
+    for lane in range(64):
+        if not ((mask >> lane) & 1):
+            continue
+        base_w = addrs[lane] // 4
+        for j in range(words_per_lane):
+            counts[base_w + j] += 1
+    max_w = max(counts.values(), default=1)
+    col_w = sum(1 for c in counts.values() if c > 1)
+    cf = 1 if max_w == 1 else 0
+    return cf, max_w, col_w
+
+
 def ref_amd_coalesce64(bpl: int, addrs: list[int]) -> int:
     lines: set[int] = set()
     for a in addrs:
@@ -118,11 +157,42 @@ def main() -> int:
             base = rng.randrange(0, 256)
             coal_cases.append((bpl, [base + l * stride for l in range(64)]))
 
+    masked_cases: list[tuple[str, str, str, int, list[int]]] = []
+    full64 = (1 << 64) - 1
+    for arch in ("cdna3", "cdna4"):
+        for w in ("b8", "b32", "b64", "b128"):
+            for kind in ("load", "store"):
+                # Same-dword broadcast / coalesced store, full-mask & masked
+                masked_cases.append((arch, w, kind, full64, [0] * 64))
+                masked_cases.append((arch, w, kind, full64, [l * 128 for l in range(64)]))
+                masked_cases.append((arch, w, kind, 1, [0] * 64))
+                masked_cases.append((arch, w, kind, (1 << 16) - 1, [l * 16 for l in range(64)]))
+                masked_cases.append((arch, w, kind, 0, [l * 128 for l in range(64)]))
+                for _ in range(25):
+                    m = rng.getrandbits(64)
+                    addrs = [rng.choice([0, 4, 8, 128, 256, rng.randrange(0, 512) * 4]) for _ in range(64)]
+                    masked_cases.append((arch, w, kind, m, addrs))
+
+    wc_cases: list[tuple[str, int, list[int]]] = []
+    for w in ("b8", "b32", "b64", "b128"):
+        wc_cases.append((w, full64, [0] * 64))
+        wc_cases.append((w, full64, [l * 16 for l in range(64)]))
+        wc_cases.append((w, 1, [0] * 64))
+        wc_cases.append((w, 0, [0] * 64))
+        for _ in range(40):
+            m = rng.getrandbits(64)
+            addrs = [rng.randrange(0, 128) * 4 for _ in range(64)]
+            wc_cases.append((w, m, addrs))
+
     lines_in = []
     for arch, w, addrs in lds_cases:
         lines_in.append(f"amd_lds\t{arch}\t{w}\t" + ",".join(map(str, addrs)))
     for bpl, addrs in coal_cases:
         lines_in.append(f"amd_coalesce\t{bpl}\t" + ",".join(map(str, addrs)))
+    for arch, w, kind, m, addrs in masked_cases:
+        lines_in.append(f"amd_lds_masked\t{arch}\t{w}\t{kind}\t{m}\t" + ",".join(map(str, addrs)))
+    for w, m, addrs in wc_cases:
+        lines_in.append(f"amd_lds_write_collision\t{w}\t{m}\t" + ",".join(map(str, addrs)))
 
     res = subprocess.run([str(ORACLE_BIN), "batch"], input="\n".join(lines_in) + "\n", text=True, capture_output=True)
     if res.returncode != 0:
@@ -130,7 +200,7 @@ def main() -> int:
         return 2
 
     out_lines = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
-    assert len(out_lines) == len(lds_cases) + len(coal_cases)
+    assert len(out_lines) == len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases)
 
     mism = 0
     for i, (arch, w, addrs) in enumerate(lds_cases):
@@ -150,13 +220,33 @@ def main() -> int:
             if mism <= 5:
                 print(f"COALESCE MISMATCH #{j} (bpl={bpl}): Lean={got} vs Ref={exp}", file=sys.stderr)
 
+    off2 = off + len(coal_cases)
+    for k, (arch, w, kind, m, addrs) in enumerate(masked_cases):
+        got = tuple(map(int, out_lines[off2 + k].split(",")))
+        exp = ref_amd_lds_masked(arch, w, kind, m, addrs)
+        if got != exp:
+            mism += 1
+            if mism <= 5:
+                print(f"MASKED LDS MISMATCH #{k} ({arch}, {w}, {kind}): Lean={got} vs Ref={exp}", file=sys.stderr)
+
+    off3 = off2 + len(masked_cases)
+    for t, (w, m, addrs) in enumerate(wc_cases):
+        got = tuple(map(int, out_lines[off3 + t].split(",")))
+        exp = ref_amd_write_collision(w, m, addrs)
+        if got != exp:
+            mism += 1
+            if mism <= 5:
+                print(f"WRITE COLLISION MISMATCH #{t} ({w}): Lean={got} vs Ref={exp}", file=sys.stderr)
+
     if mism:
         print(f"FAIL: {mism} mismatches", file=sys.stderr)
         return 1
 
+    total = len(lds_cases) + len(coal_cases) + len(masked_cases) + len(wc_cases)
     print(
-        f"PASS: {len(lds_cases) + len(coal_cases)}/{len(lds_cases) + len(coal_cases)} "
-        f"AMD CDNA3/CDNA4 checks matched 100% (lds={len(lds_cases)}, coalesce64={len(coal_cases)})."
+        f"PASS: {total}/{total} "
+        f"AMD CDNA3/CDNA4 checks matched 100% "
+        f"(lds={len(lds_cases)}, coalesce64={len(coal_cases)}, masked={len(masked_cases)}, write_collision={len(wc_cases)})."
     )
     return 0
 

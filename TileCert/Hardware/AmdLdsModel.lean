@@ -16,7 +16,13 @@
       * `b64`:            2 phases × 32 lanes × 2 banks/lane
       * `b96`:            4 phases × 16 lanes × 3 banks/lane
       * `b128`:           4 phases × 16 lanes × 4 banks/lane
-  - Load word-broadcast exemption vs. store serialization (`AccessKind`).
+  - Silicon-validated MI300X (`gfx942` `rocprofv3`) LDS bank-conflict semantics:
+      * Hardware bank-conflict stalls (`SQ_LDS_BANK_CONFLICT`): distinct 32-bit dwords hitting the
+        same bank conflict for BOTH loads (`ds_read_*`) and stores (`ds_write_*`); same-dword
+        writes coalesce in 1 cycle (`SQ_LDS_BANK_CONFLICT = 0`).
+      * Intra-wavefront write-write collisions (`MaskedAmdLdsWriteCollisionFree`) and strict
+        no-broadcast bank-injection (`MaskedAmdLdsStrictStoreFree`) are modeled separately from
+        hardware bank-conflict stalls, with a mechanized exact decomposition theorem.
   - 64-byte global L1/L2 cache-line coalescing across 64-lane wavefronts.
 
   Zero external dependencies (Lean 4 core Init/Std only).
@@ -122,7 +128,9 @@ end AmdLdsWidth
 
 /-! ### Declarative AMD LDS Bank-Conflict-Free Specifications (`Prop`) -/
 
-/-- Load phase conflict-freedom: same bank implies identical 32-bit word (hardware broadcast). -/
+/-- Hardware LDS phase bank-conflict freedom (CDNA3/CDNA4 `SQ_LDS_BANK_CONFLICT = 0`):
+    same bank implies identical 32-bit dword (applies to both `ds_read_*` broadcast and
+    `ds_write_*` same-dword write coalescing, validated on MI300X silicon). -/
 def AmdPhaseConflictFree (arch : AmdGpuArch) (w : AmdLdsWidth)
     (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) : Prop :=
   ∀ (k1 k2 : Fin (w.lanesPerPhase arch)) (j1 j2 : Fin w.wordsPerLane),
@@ -134,7 +142,8 @@ def AmdPhaseConflictFree (arch : AmdGpuArch) (w : AmdLdsWidth)
 def AmdLdsConflictFree (arch : AmdGpuArch) (w : AmdLdsWidth) (addr : Fin 64 → Nat) : Prop :=
   ∀ p : Fin (w.numPhases arch), AmdPhaseConflictFree arch w addr p
 
-/-- Store phase conflict-freedom: no write broadcast; distinct lane/word pairs on the same bank conflict. -/
+/-- Strict phase bank-injection (both bank-conflict-free AND intra-phase write-write
+    collision-free): distinct lane/word pairs never map to the same bank. -/
 def AmdPhaseStoreConflictFree (arch : AmdGpuArch) (w : AmdLdsWidth)
     (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) : Prop :=
   ∀ (k1 k2 : Fin (w.lanesPerPhase arch)) (j1 j2 : Fin w.wordsPerLane),
@@ -423,28 +432,29 @@ abbrev fullWaveMask64 : Nat := 2 ^ 64 - 1
 @[inline] def laneActive64 (mask : Nat) (l : Fin 64) : Bool :=
   mask.testBit l.val
 
-/-- Predicated CDNA3/CDNA4 LDS phase conflict-freedom under `(arch, kind, w, mask)`:
+/-- Predicated CDNA3/CDNA4 LDS hardware bank-conflict freedom under `(arch, kind, w, mask)`:
     - Only active lanes (`laneActive64 mask l = true`) participate.
-    - For `.load`, same bank requires same 32-bit dword (hardware broadcast).
-    - For `.store`, distinct active lane/word accesses to the same bank conflict. -/
-def MaskedAmdPhaseConflictFree (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    - Validated on real AMD MI300X (`gfx942`) silicon (`rocprofv3 --pmc SQ_LDS_BANK_CONFLICT`):
+      for BOTH `.load` (`ds_read_*`) and `.store` (`ds_write_*`), same-bank accesses stall iff
+      they target distinct 32-bit dwords (`amdWordAddr1 ≠ amdWordAddr2`). Same-dword writes
+      coalesce in 1 cycle with `SQ_LDS_BANK_CONFLICT = 0`, while intra-wavefront write-write
+      races are modeled separately by `MaskedAmdLdsWriteCollisionFree`. -/
+def MaskedAmdPhaseConflictFree (arch : AmdGpuArch) (_kind : AccessKind) (w : AmdLdsWidth)
     (mask : Nat) (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) : Prop :=
   ∀ (k1 k2 : Fin (w.lanesPerPhase arch)) (j1 j2 : Fin w.wordsPerLane),
     laneActive64 mask (w.phaseLane arch p k1) = true →
     laneActive64 mask (w.phaseLane arch p k2) = true →
     amdBankOf arch (addr (w.phaseLane arch p k1)) j1.val =
       amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val →
-    match kind with
-    | .load  => amdWordAddr (addr (w.phaseLane arch p k1)) j1.val =
-                  amdWordAddr (addr (w.phaseLane arch p k2)) j2.val
-    | .store => k1 = k2 ∧ j1 = j2
+    amdWordAddr (addr (w.phaseLane arch p k1)) j1.val =
+      amdWordAddr (addr (w.phaseLane arch p k2)) j2.val
 
-/-- Predicated 64-lane AMD LDS bank-conflict-freedom across all transaction phases. -/
+/-- Predicated 64-lane AMD LDS hardware bank-conflict freedom across all transaction phases. -/
 def MaskedAmdLdsConflictFree (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
     (mask : Nat) (addr : Fin 64 → Nat) : Prop :=
   ∀ p : Fin (w.numPhases arch), MaskedAmdPhaseConflictFree arch kind w mask addr p
 
-def checkMaskedAmdPhaseConflictFree (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+def checkMaskedAmdPhaseConflictFree (arch : AmdGpuArch) (_kind : AccessKind) (w : AmdLdsWidth)
     (mask : Nat) (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) : Bool :=
   (List.finRange (w.lanesPerPhase arch)).all fun k1 =>
     (List.finRange (w.lanesPerPhase arch)).all fun k2 =>
@@ -454,9 +464,7 @@ def checkMaskedAmdPhaseConflictFree (arch : AmdGpuArch) (kind : AccessKind) (w :
           let l2 := w.phaseLane arch p k2
           if laneActive64 mask l1 && laneActive64 mask l2 &&
               (amdBankOf arch (addr l1) j1.val == amdBankOf arch (addr l2) j2.val) then
-            match kind with
-            | .load  => amdWordAddr (addr l1) j1.val == amdWordAddr (addr l2) j2.val
-            | .store => k1 == k2 && j1 == j2
+            amdWordAddr (addr l1) j1.val == amdWordAddr (addr l2) j2.val
           else true
 
 def checkMaskedAmdLdsConflictFree (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
@@ -479,7 +487,7 @@ theorem checkMaskedAmdPhaseConflictFree_eq_true_iff (arch : AmdGpuArch) (kind : 
           amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val)) = true := by
       simp [ha1, ha2, hbank]
     rw [hcond] at hstep
-    cases kind <;> simpa using hstep
+    simpa using hstep
   · intro h k1 k2 j1 j2
     by_cases hcond : (laneActive64 mask (w.phaseLane arch p k1) &&
         laneActive64 mask (w.phaseLane arch p k2) &&
@@ -487,8 +495,7 @@ theorem checkMaskedAmdPhaseConflictFree_eq_true_iff (arch : AmdGpuArch) (kind : 
           amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val)) = true
     · simp only [hcond, ite_true]
       simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      have hres := h k1 k2 j1 j2 hcond.1.1 hcond.1.2 hcond.2
-      cases kind <;> simpa using hres
+      simpa using h k1 k2 j1 j2 hcond.1.1 hcond.1.2 hcond.2
     · simp [hcond]
 
 theorem checkMaskedAmdLdsConflictFree_eq_true_iff (arch : AmdGpuArch) (kind : AccessKind)
@@ -515,6 +522,14 @@ theorem laneActive64_full (l : Fin 64) : laneActive64 fullWaveMask64 l = true :=
   rw [hpow]
   exact decide_eq_true hl
 
+/-- Silicon-validated CDNA3/CDNA4 equivalence: hardware LDS bank-conflict freedom (`SQ_LDS_BANK_CONFLICT = 0`)
+    depends on distinct 32-bit dwords per bank identically for loads and stores. -/
+theorem maskedAmdLdsConflictFree_load_iff_store (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) :
+    MaskedAmdLdsConflictFree arch .load w mask addr ↔
+      MaskedAmdLdsConflictFree arch .store w mask addr :=
+  Iff.rfl
+
 /-- Full-mask equivalence for loads (`EXEC = 0xFFFFFFFFFFFFFFFF`). -/
 theorem maskedAmdLdsConflictFree_full_load_iff (arch : AmdGpuArch) (w : AmdLdsWidth)
     (addr : Fin 64 → Nat) :
@@ -525,15 +540,12 @@ theorem maskedAmdLdsConflictFree_full_load_iff (arch : AmdGpuArch) (w : AmdLdsWi
   · intro h p k1 k2 j1 j2 _ _ hbank
     exact h p k1 k2 j1 j2 hbank
 
-/-- Full-mask equivalence for stores (`EXEC = 0xFFFFFFFFFFFFFFFF`). -/
+/-- Full-mask equivalence for stores (`EXEC = 0xFFFFFFFFFFFFFFFF`): matches MI300X silicon
+    where same-dword `ds_write_*` coalesces in 1 cycle (`SQ_LDS_BANK_CONFLICT = 0`). -/
 theorem maskedAmdLdsConflictFree_full_store_iff (arch : AmdGpuArch) (w : AmdLdsWidth)
     (addr : Fin 64 → Nat) :
-    MaskedAmdLdsConflictFree arch .store w fullWaveMask64 addr ↔ AmdLdsStoreConflictFree arch w addr := by
-  constructor
-  · intro h p k1 k2 j1 j2 hbank
-    exact h p k1 k2 j1 j2 (laneActive64_full _) (laneActive64_full _) hbank
-  · intro h p k1 k2 j1 j2 _ _ hbank
-    exact h p k1 k2 j1 j2 hbank
+    MaskedAmdLdsConflictFree arch .store w fullWaveMask64 addr ↔ AmdLdsConflictFree arch w addr :=
+  maskedAmdLdsConflictFree_full_load_iff arch w addr
 
 /-- Empty `EXEC` mask (`mask = 0`) never has LDS bank conflicts. -/
 theorem maskedAmdLdsConflictFree_empty (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
@@ -554,10 +566,8 @@ theorem maskedAmdLdsConflictFree_mono (arch : AmdGpuArch) (kind : AccessKind) (w
 theorem maskedAmdLdsConflictFree_store_imp_load (arch : AmdGpuArch) (w : AmdLdsWidth)
     (mask : Nat) (addr : Fin 64 → Nat)
     (h : MaskedAmdLdsConflictFree arch .store w mask addr) :
-    MaskedAmdLdsConflictFree arch .load w mask addr := by
-  intro p k1 k2 j1 j2 ha1 ha2 hbank
-  rcases h p k1 k2 j1 j2 ha1 ha2 hbank with ⟨rfl, rfl⟩
-  rfl
+    MaskedAmdLdsConflictFree arch .load w mask addr :=
+  h
 
 /-- Single-lane `EXEC` theorem (`if (lane == c)`): any single active lane `1 <<< c` is ALWAYS
     LDS bank-conflict-free for both loads and stores on CDNA3 and CDNA4. -/
@@ -592,9 +602,173 @@ theorem maskedAmdLdsConflictFree_single_lane (arch : AmdGpuArch) (kind : AccessK
     · rw [h32] at hbank hj1 hj2; omega
     · rw [h64] at hbank hj1 hj2; omega
   subst hj
-  cases kind
-  · rfl
-  · exact ⟨rfl, rfl⟩
+  rfl
+
+/-! ### Intra-Wavefront Write-Write Collision Freedom & Strict Store Decomposition -/
+
+/-- Intra-phase write-write collision freedom: no two distinct active `(lane, word)` accesses
+    in phase `p` write the same 32-bit dword (correctness / data-race property, separate from
+    hardware `SQ_LDS_BANK_CONFLICT` stalls). -/
+def MaskedAmdPhaseWriteCollisionFree (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) : Prop :=
+  ∀ (k1 k2 : Fin (w.lanesPerPhase arch)) (j1 j2 : Fin w.wordsPerLane),
+    laneActive64 mask (w.phaseLane arch p k1) = true →
+    laneActive64 mask (w.phaseLane arch p k2) = true →
+    amdWordAddr (addr (w.phaseLane arch p k1)) j1.val =
+      amdWordAddr (addr (w.phaseLane arch p k2)) j2.val →
+    k1 = k2 ∧ j1 = j2
+
+/-- Full-wavefront intra-wavefront write-write collision freedom across all 64 lanes:
+    no two distinct active `(lane, word)` accesses in the wavefront target the same 32-bit dword.
+    Independent of bank count (detects both intra-phase and cross-phase same-dword store races). -/
+def MaskedAmdLdsWriteCollisionFree (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat) : Prop :=
+  ∀ (l1 l2 : Fin 64) (j1 j2 : Fin w.wordsPerLane),
+    laneActive64 mask l1 = true →
+    laneActive64 mask l2 = true →
+    amdWordAddr (addr l1) j1.val = amdWordAddr (addr l2) j2.val →
+    l1 = l2 ∧ j1 = j2
+
+def checkMaskedAmdLdsWriteCollisionFree (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat) : Bool :=
+  (List.finRange 64).all fun l1 =>
+    (List.finRange 64).all fun l2 =>
+      (List.finRange w.wordsPerLane).all fun j1 =>
+        (List.finRange w.wordsPerLane).all fun j2 =>
+          if laneActive64 mask l1 && laneActive64 mask l2 &&
+              (amdWordAddr (addr l1) j1.val == amdWordAddr (addr l2) j2.val) then
+            l1 == l2 && j1 == j2
+          else true
+
+theorem checkMaskedAmdLdsWriteCollisionFree_eq_true_iff (w : AmdLdsWidth) (mask : Nat)
+    (addr : Fin 64 → Nat) :
+    checkMaskedAmdLdsWriteCollisionFree w mask addr = true ↔
+      MaskedAmdLdsWriteCollisionFree w mask addr := by
+  unfold checkMaskedAmdLdsWriteCollisionFree MaskedAmdLdsWriteCollisionFree
+  simp only [List.all_eq_true, List.mem_finRange, forall_const]
+  constructor
+  · intro h l1 l2 j1 j2 ha1 ha2 hword
+    have hstep := h l1 l2 j1 j2
+    have hcond : (laneActive64 mask l1 && laneActive64 mask l2 &&
+        (amdWordAddr (addr l1) j1.val == amdWordAddr (addr l2) j2.val)) = true := by
+      simp [ha1, ha2, hword]
+    rw [hcond] at hstep
+    simpa using hstep
+  · intro h l1 l2 j1 j2
+    by_cases hcond : (laneActive64 mask l1 && laneActive64 mask l2 &&
+        (amdWordAddr (addr l1) j1.val == amdWordAddr (addr l2) j2.val)) = true
+    · simp only [hcond, ite_true]
+      simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+      simpa using h l1 l2 j1 j2 hcond.1.1 hcond.1.2 hcond.2
+    · simp [hcond]
+
+instance instDecidableMaskedAmdLdsWriteCollisionFree (w : AmdLdsWidth) (mask : Nat)
+    (addr : Fin 64 → Nat) : Decidable (MaskedAmdLdsWriteCollisionFree w mask addr) :=
+  decidable_of_iff (checkMaskedAmdLdsWriteCollisionFree w mask addr = true)
+    (checkMaskedAmdLdsWriteCollisionFree_eq_true_iff w mask addr)
+
+/-- Full-wavefront write-write collision freedom implies per-phase write-write collision freedom. -/
+theorem maskedAmdLdsWriteCollisionFree_imp_phase (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat)
+    (h : MaskedAmdLdsWriteCollisionFree w mask addr) :
+    ∀ p : Fin (w.numPhases arch), MaskedAmdPhaseWriteCollisionFree arch w mask addr p := by
+  intro p k1 k2 j1 j2 ha1 ha2 hword
+  rcases h (w.phaseLane arch p k1) (w.phaseLane arch p k2) j1 j2 ha1 ha2 hword with ⟨hl, hj⟩
+  refine ⟨?_, hj⟩
+  apply Fin.ext
+  have hval := congrArg Fin.val hl
+  simp only [AmdLdsWidth.phaseLane] at hval
+  omega
+
+/-- Single-lane `EXEC` theorem for write-write collisions: any single active lane `1 <<< c`
+    never exhibits an intra-wavefront write-write collision. -/
+theorem maskedAmdLdsWriteCollisionFree_single_lane (w : AmdLdsWidth) (c : Fin 64)
+    (addr : Fin 64 → Nat) :
+    MaskedAmdLdsWriteCollisionFree w (1 <<< c.val) addr := by
+  intro l1 l2 j1 j2 ha1 ha2 hword
+  have h1 : l1.val = c.val := by
+    unfold laneActive64 at ha1
+    rw [Nat.shiftLeft_eq, Nat.one_mul, Nat.testBit_two_pow] at ha1
+    exact (decide_eq_true_eq.mp ha1).symm
+  have h2 : l2.val = c.val := by
+    unfold laneActive64 at ha2
+    rw [Nat.shiftLeft_eq, Nat.one_mul, Nat.testBit_two_pow] at ha2
+    exact (decide_eq_true_eq.mp ha2).symm
+  have hl : l1 = l2 := Fin.ext (by omega)
+  subst hl
+  refine ⟨rfl, Fin.ext ?_⟩
+  unfold amdWordAddr at hword
+  omega
+
+/-- Predicated strict bank-injection for stores (no two distinct active `(lane, word)` accesses
+    in a phase hit the same bank — neither distinct words nor same word). -/
+def MaskedAmdPhaseStrictStoreFree (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) (p : Fin (w.numPhases arch)) : Prop :=
+  ∀ (k1 k2 : Fin (w.lanesPerPhase arch)) (j1 j2 : Fin w.wordsPerLane),
+    laneActive64 mask (w.phaseLane arch p k1) = true →
+    laneActive64 mask (w.phaseLane arch p k2) = true →
+    amdBankOf arch (addr (w.phaseLane arch p k1)) j1.val =
+      amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val →
+    k1 = k2 ∧ j1 = j2
+
+def MaskedAmdLdsStrictStoreFree (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) : Prop :=
+  ∀ p : Fin (w.numPhases arch), MaskedAmdPhaseStrictStoreFree arch w mask addr p
+
+theorem maskedAmdLdsStrictStoreFree_full_iff (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (addr : Fin 64 → Nat) :
+    MaskedAmdLdsStrictStoreFree arch w fullWaveMask64 addr ↔ AmdLdsStoreConflictFree arch w addr := by
+  constructor
+  · intro h p k1 k2 j1 j2 hbank
+    exact h p k1 k2 j1 j2 (laneActive64_full _) (laneActive64_full _) hbank
+  · intro h p k1 k2 j1 j2 _ _ hbank
+    exact h p k1 k2 j1 j2 hbank
+
+/-- **Exact Decomposition Theorem (Bank Stalls vs. Write-Write Collisions):**
+    Strict store bank-injection (`MaskedAmdLdsStrictStoreFree`) holds if and only if
+    (1) hardware LDS bank-conflict freedom (`MaskedAmdLdsConflictFree`, i.e., `SQ_LDS_BANK_CONFLICT = 0`)
+    holds AND (2) intra-phase write-write collision freedom (`MaskedAmdPhaseWriteCollisionFree`) holds. -/
+theorem maskedAmdLdsStrictStoreFree_iff (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) :
+    MaskedAmdLdsStrictStoreFree arch w mask addr ↔
+      MaskedAmdLdsConflictFree arch .store w mask addr ∧
+        ∀ p : Fin (w.numPhases arch), MaskedAmdPhaseWriteCollisionFree arch w mask addr p := by
+  constructor
+  · intro h
+    refine ⟨?_, ?_⟩
+    · intro p k1 k2 j1 j2 ha1 ha2 hbank
+      rcases h p k1 k2 j1 j2 ha1 ha2 hbank with ⟨rfl, rfl⟩
+      rfl
+    · intro p k1 k2 j1 j2 ha1 ha2 hword
+      apply h p k1 k2 j1 j2 ha1 ha2
+      unfold amdBankOf
+      rw [hword]
+  · rintro ⟨hbcf, hwc⟩ p k1 k2 j1 j2 ha1 ha2 hbank
+    have hword := hbcf p k1 k2 j1 j2 ha1 ha2 hbank
+    exact hwc p k1 k2 j1 j2 ha1 ha2 hword
+
+/-- Fast executable write-write collision detector across all 64 active lanes:
+    returns `(isCollisionFree, maxWritersPerWord, collidingWordCount)`. -/
+def fastMaskedAmdLdsWriteCollisionStats (w : AmdLdsWidth) (mask : Nat) (addr : Fin 64 → Nat) :
+    Bool × Nat × Nat := Id.run do
+  let mut counts : List (Nat × Nat) := []
+  let wpl := w.wordsPerLane
+  for i in [0:64] do
+    if h : i < 64 then
+      let l : Fin 64 := ⟨i, h⟩
+      if laneActive64 mask l then
+        let a := addr l
+        for j in [0:wpl] do
+          let wa := amdWordAddr a j
+          let rec inc (xs : List (Nat × Nat)) : List (Nat × Nat) :=
+            match xs with
+            | [] => [(wa, 1)]
+            | (k, c) :: tl => if k == wa then (k, c + 1) :: tl else (k, c) :: inc tl
+          counts := inc counts
+  let mut maxW : Nat := 1
+  let mut colWords : Nat := 0
+  for (_, c) in counts do
+    if c > maxW then maxW := c
+    if c > 1 then colWords := colWords + 1
+  return (maxW == 1, maxW, colWords)
 
 /-! ### Shift-Invariance & Universal Loop-IV Periodicity Theorems (AMD CDNA3/CDNA4) -/
 
@@ -614,25 +788,15 @@ theorem maskedAmdLdsConflictFree_add_const_mul_cycle (arch : AmdGpuArch) (kind :
     intro a1 a2 j1 j2
     unfold amdWordAddr
     cases arch <;> dsimp [AmdGpuArch.bankCycleBytes, AmdGpuArch.numBanks] <;> omega
-  cases kind
-  · constructor
-    · intro h p k1 k2 j1 j2 ha1 ha2 hb
-      have hb' : amdBankOf arch (addr (w.phaseLane arch p k1) + arch.bankCycleBytes * c) j1.val =
-                 amdBankOf arch (addr (w.phaseLane arch p k2) + arch.bankCycleBytes * c) j2.val := by
-        rw [hbankEq, hbankEq]; exact hb
-      exact (hwordEq _ _ _ _).mp (h p k1 k2 j1 j2 ha1 ha2 hb')
-    · intro h p k1 k2 j1 j2 ha1 ha2 hb
-      rw [hbankEq, hbankEq] at hb
-      exact (hwordEq _ _ _ _).mpr (h p k1 k2 j1 j2 ha1 ha2 hb)
-  · constructor
-    · intro h p k1 k2 j1 j2 ha1 ha2 hb
-      have hb' : amdBankOf arch (addr (w.phaseLane arch p k1) + arch.bankCycleBytes * c) j1.val =
-                 amdBankOf arch (addr (w.phaseLane arch p k2) + arch.bankCycleBytes * c) j2.val := by
-        rw [hbankEq, hbankEq]; exact hb
-      exact h p k1 k2 j1 j2 ha1 ha2 hb'
-    · intro h p k1 k2 j1 j2 ha1 ha2 hb
-      rw [hbankEq, hbankEq] at hb
-      exact h p k1 k2 j1 j2 ha1 ha2 hb
+  constructor
+  · intro h p k1 k2 j1 j2 ha1 ha2 hb
+    have hb' : amdBankOf arch (addr (w.phaseLane arch p k1) + arch.bankCycleBytes * c) j1.val =
+               amdBankOf arch (addr (w.phaseLane arch p k2) + arch.bankCycleBytes * c) j2.val := by
+      rw [hbankEq, hbankEq]; exact hb
+    exact (hwordEq _ _ _ _).mp (h p k1 k2 j1 j2 ha1 ha2 hb')
+  · intro h p k1 k2 j1 j2 ha1 ha2 hb
+    rw [hbankEq, hbankEq] at hb
+    exact (hwordEq _ _ _ _).mpr (h p k1 k2 j1 j2 ha1 ha2 hb)
 
 /-- **Universal Loop-IV Periodicity Theorem (AMD CDNA3/CDNA4, General Stride):**
     Checking `k < arch.bankCycleBytes` (128 on CDNA3, 256 on CDNA4) proves `MaskedAmdLdsConflictFree`
@@ -710,17 +874,26 @@ def amdPhaseEntries (arch : AmdGpuArch) (w : AmdLdsWidth) (mask : Nat) (addr : F
         (⟨wa % arch.numBanks, Nat.mod_lt _ (amdNumBanks_pos arch)⟩, wa)
     else []
 
-/-- Single-pass `O(lanesPerPhase * wordsPerLane)` verified masked & direction-aware runtime
-    evaluator for AMD CDNA3/CDNA4 LDS bank conflicts. -/
-def fastMaskedAmdLdsStats (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` verified masked runtime evaluator for
+    AMD CDNA3/CDNA4 hardware LDS bank-conflict stalls (`SQ_LDS_BANK_CONFLICT`):
+    counts distinct 32-bit dwords per bank for both `.load` and `.store`, matching MI300X silicon. -/
+def fastMaskedAmdLdsStats (arch : AmdGpuArch) (_kind : AccessKind) (w : AmdLdsWidth)
     (mask : Nat) (addr : Fin 64 → Nat) : Bool × Nat × Nat :=
   let (mw, ex) :=
     (List.finRange (w.numPhases arch)).foldl (fun (accMw, accEx) p =>
       let entries := amdPhaseEntries arch w mask addr p
-      let pm :=
-        match kind with
-        | .load  => phaseLoadMaxWay arch.numBanks entries
-        | .store => phaseStoreMaxWay arch.numBanks (entries.map Prod.fst)
+      let pm := phaseLoadMaxWay arch.numBanks entries
+      (max accMw pm, accEx + (pm - 1))) (1, 0)
+  (mw == 1, mw, ex)
+
+/-- Single-pass `O(lanesPerPhase * wordsPerLane)` verified evaluator for strict store bank-injection
+    (no two distinct active `(lane, word)` accesses hit the same bank in a phase). -/
+def fastMaskedAmdLdsStrictStoreStats (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) : Bool × Nat × Nat :=
+  let (mw, ex) :=
+    (List.finRange (w.numPhases arch)).foldl (fun (accMw, accEx) p =>
+      let entries := amdPhaseEntries arch w mask addr p
+      let pm := phaseStoreMaxWay arch.numBanks (entries.map Prod.fst)
       (max accMw pm, accEx + (pm - 1))) (1, 0)
   (mw == 1, mw, ex)
 
@@ -814,15 +987,9 @@ theorem fastMaskedAmdLdsStats_bcf_iff (arch : AmdGpuArch) (kind : AccessKind) (w
   dsimp only
   rw [beq_iff_eq]
   let f : Fin (w.numPhases arch) → Nat := fun p =>
-    let entries := amdPhaseEntries arch w mask addr p
-    match kind with
-    | .load  => phaseLoadMaxWay arch.numBanks entries
-    | .store => phaseStoreMaxWay arch.numBanks (entries.map Prod.fst)
-  have hfge : ∀ p ∈ List.finRange (w.numPhases arch), f p ≥ 1 := by
-    intro p _
-    cases kind
-    · exact phaseLoadMaxWay_ge_one arch.numBanks _
-    · exact phaseStoreMaxWay_ge_one arch.numBanks _
+    phaseLoadMaxWay arch.numBanks (amdPhaseEntries arch w mask addr p)
+  have hfge : ∀ p ∈ List.finRange (w.numPhases arch), f p ≥ 1 := fun p _ =>
+    phaseLoadMaxWay_ge_one arch.numBanks _
   have hfold := foldl_max_ge_one f (List.finRange (w.numPhases arch)) 1 0 (Nat.le_refl 1) hfge
   change ((List.finRange (w.numPhases arch)).foldl (fun (m, e) p => (max m (f p), e + (f p - 1))) (1, 0)).1 = 1 ↔ _
   rw [hfold.2]
@@ -831,46 +998,68 @@ theorem fastMaskedAmdLdsStats_bcf_iff (arch : AmdGpuArch) (kind : AccessKind) (w
   constructor
   · intro h p k1 k2 j1 j2 ha1 ha2 hbank
     have hp1 := h p
-    cases kind
-    · dsimp only [f] at hp1
-      rw [phaseLoadMaxWay_eq_one_iff] at hp1
-      have he1 : (⟨amdBankOf arch (addr (w.phaseLane arch p k1)) j1.val,
-                   Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
-                  amdWordAddr (addr (w.phaseLane arch p k1)) j1.val) ∈
-                  amdPhaseEntries arch w mask addr p :=
-        (amdPhaseEntries_mem arch w mask addr p _).mpr ⟨k1, j1, ha1, rfl, rfl⟩
-      have he2 : (⟨amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val,
-                   Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
-                  amdWordAddr (addr (w.phaseLane arch p k2)) j2.val) ∈
-                  amdPhaseEntries arch w mask addr p :=
-        (amdPhaseEntries_mem arch w mask addr p _).mpr ⟨k2, j2, ha2, rfl, rfl⟩
-      exact hp1 _ he1 _ he2 (Fin.ext hbank)
-    · dsimp only [f] at hp1
-      rw [phaseStoreMaxWay_eq_one_iff, amdPhaseBanks_eq_map,
-          nodup_map_of_inj (amdActivePairs_nodup arch w mask p)] at hp1
-      have h1 : (k1, j1) ∈ amdActivePairs arch w mask p := (amdActivePairs_mem arch w mask p _).mpr ha1
-      have h2 : (k2, j2) ∈ amdActivePairs arch w mask p := (amdActivePairs_mem arch w mask p _).mpr ha2
-      have heq := hp1 (k1, j1) h1 (k2, j2) h2 (Fin.ext hbank)
-      cases heq
-      exact ⟨rfl, rfl⟩
+    dsimp only [f] at hp1
+    rw [phaseLoadMaxWay_eq_one_iff] at hp1
+    have he1 : (⟨amdBankOf arch (addr (w.phaseLane arch p k1)) j1.val,
+                 Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
+                amdWordAddr (addr (w.phaseLane arch p k1)) j1.val) ∈
+                amdPhaseEntries arch w mask addr p :=
+      (amdPhaseEntries_mem arch w mask addr p _).mpr ⟨k1, j1, ha1, rfl, rfl⟩
+    have he2 : (⟨amdBankOf arch (addr (w.phaseLane arch p k2)) j2.val,
+                 Nat.mod_lt _ (amdNumBanks_pos arch)⟩,
+                amdWordAddr (addr (w.phaseLane arch p k2)) j2.val) ∈
+                amdPhaseEntries arch w mask addr p :=
+      (amdPhaseEntries_mem arch w mask addr p _).mpr ⟨k2, j2, ha2, rfl, rfl⟩
+    exact hp1 _ he1 _ he2 (Fin.ext hbank)
   · intro h p
-    cases kind
-    · dsimp only [f]
-      rw [phaseLoadMaxWay_eq_one_iff]
-      intro e1 he1 e2 he2 hbk
-      rcases (amdPhaseEntries_mem arch w mask addr p e1).mp he1 with ⟨k1, j1, ha1, hb1, hw1⟩
-      rcases (amdPhaseEntries_mem arch w mask addr p e2).mp he2 with ⟨k2, j2, ha2, hb2, hw2⟩
-      rw [hw1, hw2]
-      exact h p k1 k2 j1 j2 ha1 ha2 (by rw [← hb1, ← hb2, hbk])
-    · dsimp only [f]
-      rw [phaseStoreMaxWay_eq_one_iff, amdPhaseBanks_eq_map,
-          nodup_map_of_inj (amdActivePairs_nodup arch w mask p)]
-      intro kj1 h1 kj2 h2 hbk
-      have ha1 := (amdActivePairs_mem arch w mask p kj1).mp h1
-      have ha2 := (amdActivePairs_mem arch w mask p kj2).mp h2
-      have hbVal : amdBankOf arch (addr (w.phaseLane arch p kj1.1)) kj1.2.val =
-                   amdBankOf arch (addr (w.phaseLane arch p kj2.1)) kj2.2.val := congrArg Fin.val hbk
-      rcases h p kj1.1 kj2.1 kj1.2 kj2.2 ha1 ha2 hbVal with ⟨hk, hj⟩
-      exact Prod.ext hk hj
+    dsimp only [f]
+    rw [phaseLoadMaxWay_eq_one_iff]
+    intro e1 he1 e2 he2 hbk
+    rcases (amdPhaseEntries_mem arch w mask addr p e1).mp he1 with ⟨k1, j1, ha1, hb1, hw1⟩
+    rcases (amdPhaseEntries_mem arch w mask addr p e2).mp he2 with ⟨k2, j2, ha2, hb2, hw2⟩
+    rw [hw1, hw2]
+    exact h p k1 k2 j1 j2 ha1 ha2 (by rw [← hb1, ← hb2, hbk])
+
+/-- **End-to-End Strict Store Bank-Injection Refinement Theorem (AMD CDNA3/CDNA4):**
+    `fastMaskedAmdLdsStrictStoreStats` returns `true` iff `MaskedAmdLdsStrictStoreFree` holds
+    (i.e. both hardware bank-conflict-free AND intra-phase write-write collision-free). -/
+theorem fastMaskedAmdLdsStrictStoreStats_iff (arch : AmdGpuArch) (w : AmdLdsWidth)
+    (mask : Nat) (addr : Fin 64 → Nat) :
+    (fastMaskedAmdLdsStrictStoreStats arch w mask addr).1 = true ↔
+      MaskedAmdLdsStrictStoreFree arch w mask addr := by
+  unfold fastMaskedAmdLdsStrictStoreStats
+  dsimp only
+  rw [beq_iff_eq]
+  let f : Fin (w.numPhases arch) → Nat := fun p =>
+    phaseStoreMaxWay arch.numBanks ((amdPhaseEntries arch w mask addr p).map Prod.fst)
+  have hfge : ∀ p ∈ List.finRange (w.numPhases arch), f p ≥ 1 := fun p _ =>
+    phaseStoreMaxWay_ge_one arch.numBanks _
+  have hfold := foldl_max_ge_one f (List.finRange (w.numPhases arch)) 1 0 (Nat.le_refl 1) hfge
+  change ((List.finRange (w.numPhases arch)).foldl (fun (m, e) p => (max m (f p), e + (f p - 1))) (1, 0)).1 = 1 ↔ _
+  rw [hfold.2]
+  simp only [true_and, List.mem_finRange, forall_const]
+  unfold MaskedAmdLdsStrictStoreFree MaskedAmdPhaseStrictStoreFree
+  constructor
+  · intro h p k1 k2 j1 j2 ha1 ha2 hbank
+    have hp1 := h p
+    dsimp only [f] at hp1
+    rw [phaseStoreMaxWay_eq_one_iff, amdPhaseBanks_eq_map,
+        nodup_map_of_inj (amdActivePairs_nodup arch w mask p)] at hp1
+    have h1 : (k1, j1) ∈ amdActivePairs arch w mask p := (amdActivePairs_mem arch w mask p _).mpr ha1
+    have h2 : (k2, j2) ∈ amdActivePairs arch w mask p := (amdActivePairs_mem arch w mask p _).mpr ha2
+    have heq := hp1 (k1, j1) h1 (k2, j2) h2 (Fin.ext hbank)
+    cases heq
+    exact ⟨rfl, rfl⟩
+  · intro h p
+    dsimp only [f]
+    rw [phaseStoreMaxWay_eq_one_iff, amdPhaseBanks_eq_map,
+        nodup_map_of_inj (amdActivePairs_nodup arch w mask p)]
+    intro kj1 h1 kj2 h2 hbk
+    have ha1 := (amdActivePairs_mem arch w mask p kj1).mp h1
+    have ha2 := (amdActivePairs_mem arch w mask p kj2).mp h2
+    have hbVal : amdBankOf arch (addr (w.phaseLane arch p kj1.1)) kj1.2.val =
+                 amdBankOf arch (addr (w.phaseLane arch p kj2.1)) kj2.2.val := congrArg Fin.val hbk
+    rcases h p kj1.1 kj2.1 kj1.2 kj2.2 ha1 ha2 hbVal with ⟨hk, hj⟩
+    exact Prod.ext hk hj
 
 end TileCert.Hardware

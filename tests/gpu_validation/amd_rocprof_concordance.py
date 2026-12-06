@@ -308,7 +308,7 @@ def _swizzle(B: int, M: int, S: int, x: int) -> int:
 
 
 def build_model_specs() -> List[Dict[str, Any]]:
-    """Canonical analytical specifications for all 18 micro-kernels."""
+    """Canonical analytical specifications for all 20 micro-kernels."""
     full64 = (1 << 64) - 1
     return [
         # LDS loads
@@ -341,7 +341,7 @@ def build_model_specs() -> List[Dict[str, Any]]:
          "addrs": [l * 4 for l in range(64)]},
         {"name": "lds_st_b32_stride32_conflict", "kind": "lds", "width": "b32", "is_store": True, "mask": full64,
          "addrs": [l * 128 for l in range(64)]},
-        {"name": "lds_st_b32_same_addr_coalesced", "kind": "lds", "width": "b32", "is_store": False, "mask": full64,
+        {"name": "lds_st_b32_same_addr_coalesced", "kind": "lds", "width": "b32", "is_store": True, "mask": full64,
          "addrs": [0 for _ in range(64)], "silicon_note": "CDNA3 coalesces same-dword writes in 1 cycle (SQ_LDS_BANK_CONFLICT=0)"},
         {"name": "lds_st_b32_exec_lane0_clean", "kind": "lds", "width": "b32", "is_store": True, "mask": 1,
          "addrs": [0 for _ in range(64)]},

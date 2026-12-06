@@ -358,6 +358,28 @@ private def evalCommand (parts : List String) : Except String String :=
             .ok s!"{if bcf then 1 else 0},{mw},{ex}"
           else .error "internal size error"
       | _, _, _, _, _ => .error s!"parse error: amd_lds_masked {archStr} {widthStr} {kindStr}"
+  | ["amd_lds_write_collision", widthStr, maskStr, addrsStr] =>
+      let wOpt : Option AmdLdsWidth :=
+        match widthStr with
+        | "b8" => some .b8 | "b16" => some .b16 | "b32" => some .b32
+        | "b64" => some .b64 | "b96" => some .b96 | "b128" => some .b128
+        | _ => none
+      let parseArr64 (s : String) : Option (Array Nat) := do
+        let ps := s.splitOn ","
+        if ps.length != 64 then none
+        let mut arr : Array Nat := #[]
+        for p in ps do
+          let n ← p.trimAscii.toString.toNat?
+          arr := arr.push n
+        return arr
+      match wOpt, maskStr.toNat?, parseArr64 addrsStr with
+      | some w, some mask, some arr =>
+          if hsz : arr.size = 64 then
+            let addr : Fin 64 → Nat := fun l => arr[l.val]'(by omega)
+            let (cf, maxW, colW) := fastMaskedAmdLdsWriteCollisionStats w mask addr
+            .ok s!"{if cf then 1 else 0},{maxW},{colW}"
+          else .error "internal size error"
+      | _, _, _ => .error s!"parse error: amd_lds_write_collision {widthStr}"
   | ["amd_coalesce", bplStr, addrsStr] =>
       let parseArr64 (s : String) : Option (Array Nat) := do
         let ps := s.splitOn ","

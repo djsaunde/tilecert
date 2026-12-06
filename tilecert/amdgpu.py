@@ -84,11 +84,19 @@ def check_amd_lds_bank_conflicts(
     exec_mask: int = (1 << 64) - 1,
 ) -> Tuple[int, int, Optional[Tuple[int, int, int, int]]]:
     """
-    Exact bit-for-bit mirror of `TileCert/Hardware/AmdLdsModel.lean` (with optional 64-bit AMDGPU
-    EXEC mask so predicated / single-lane writes do not trigger false conflicts).
+    Exact bit-for-bit mirror of `TileCert/Hardware/AmdLdsModel.lean` (`fastMaskedAmdLdsStats`),
+    validated on real AMD MI300X (`gfx942`) silicon via `rocprofv3 --pmc SQ_LDS_BANK_CONFLICT`.
+
+    On AMD CDNA3/CDNA4 silicon, hardware LDS bank-conflict stalls count distinct 32-bit dwords
+    hitting each bank for BOTH loads (`ds_read_*`) and stores (`ds_write_*`): same-dword writes
+    coalesce in 1 cycle (`SQ_LDS_BANK_CONFLICT = 0`). Intra-wavefront write-write collisions
+    (same 32-bit dword written by multiple active lanes) are checked separately via
+    `check_amd_lds_store_collisions`.
+
     Returns `(max_way, excess_wavefronts, first_witness)` where `first_witness` is
     `(phase, lane1, lane2, bank)` or `None` if conflict-free.
     """
+    _ = is_store  # Retained in API signature for parity with `MaskedAmdLdsConflictFree`
     a = normalize_amd_arch(arch)
     assert len(addrs) == 64, f"Expected 64-lane wavefront addresses, got {len(addrs)}"
     nbanks = ARCH_SPECS[a]["num_banks"]
@@ -100,52 +108,62 @@ def check_amd_lds_bank_conflicts(
     first_witness: Optional[Tuple[int, int, int, int]] = None
 
     for p in range(num_phases):
-        if not is_store:
-            # Load: distinct 4B words hitting each bank (same word broadcasts free)
-            bank_words: Dict[int, Dict[int, int]] = {}  # bank -> {word_addr: first_lane}
-            phase_max = 1
-            for k in range(lpp):
-                lane = p * lpp + k
-                if not ((exec_mask >> lane) & 1):
-                    continue
-                base_addr = addrs[lane]
-                for j in range(words):
-                    wa = (base_addr + 4 * j) // 4
-                    bk = wa % nbanks
-                    d = bank_words.setdefault(bk, {})
-                    if wa not in d:
-                        if d and first_witness is None:
-                            other_lane = next(iter(d.values()))
-                            first_witness = (p, other_lane, lane, bk)
-                        d[wa] = lane
-                        if len(d) > phase_max:
-                            phase_max = len(d)
-            if phase_max > max_way:
-                max_way = phase_max
-            excess += phase_max - 1
-        else:
-            # Store: NO write broadcast; every active (lane, word) pair hitting a bank serializes
-            bank_hits: Dict[int, List[Tuple[int, int]]] = {}
-            phase_max = 1
-            for k in range(lpp):
-                lane = p * lpp + k
-                if not ((exec_mask >> lane) & 1):
-                    continue
-                base_addr = addrs[lane]
-                for j in range(words):
-                    wa = (base_addr + 4 * j) // 4
-                    bk = wa % nbanks
-                    lst = bank_hits.setdefault(bk, [])
-                    if lst and first_witness is None:
-                        first_witness = (p, lst[0][0], lane, bk)
-                    lst.append((lane, j))
-                    if len(lst) > phase_max:
-                        phase_max = len(lst)
-            if phase_max > max_way:
-                max_way = phase_max
-            excess += phase_max - 1
+        # Distinct 4B dwords hitting each bank (same-dword broadcast/write-coalescing is 1-way)
+        bank_words: Dict[int, Dict[int, int]] = {}  # bank -> {word_addr: first_lane}
+        phase_max = 1
+        for k in range(lpp):
+            lane = p * lpp + k
+            if not ((exec_mask >> lane) & 1):
+                continue
+            base_addr = addrs[lane]
+            for j in range(words):
+                wa = (base_addr + 4 * j) // 4
+                bk = wa % nbanks
+                d = bank_words.setdefault(bk, {})
+                if wa not in d:
+                    if d and first_witness is None:
+                        other_lane = next(iter(d.values()))
+                        first_witness = (p, other_lane, lane, bk)
+                    d[wa] = lane
+                    if len(d) > phase_max:
+                        phase_max = len(d)
+        if phase_max > max_way:
+            max_way = phase_max
+        excess += phase_max - 1
 
     return max_way, excess, first_witness
+
+
+def check_amd_lds_store_collisions(
+    width: str,
+    addrs: Sequence[int],
+    exec_mask: int = (1 << 64) - 1,
+) -> Tuple[bool, int, int, Optional[Tuple[int, int, int]]]:
+    """
+    Detect intra-wavefront LDS write-write collisions (two distinct active `(lane, word)` accesses
+    writing the same 32-bit dword across all 64 lanes). Exact mirror of
+    `TileCert/Hardware/AmdLdsModel.lean:fastMaskedAmdLdsWriteCollisionStats`.
+
+    Returns `(collision_free, max_writers_per_word, colliding_words, first_witness)` where
+    `first_witness` is `(lane1, lane2, word_addr)` or `None`.
+    """
+    assert len(addrs) == 64, f"Expected 64-lane wavefront addresses, got {len(addrs)}"
+    words = WIDTH_SPECS[width]["words"]
+    word_lanes: Dict[int, List[int]] = {}
+    first_witness: Optional[Tuple[int, int, int]] = None
+    for lane in range(64):
+        if not ((exec_mask >> lane) & 1):
+            continue
+        base_addr = addrs[lane]
+        for j in range(words):
+            wa = (base_addr + 4 * j) // 4
+            lst = word_lanes.setdefault(wa, [])
+            if lst and first_witness is None:
+                first_witness = (lst[0], lane, wa)
+            lst.append(lane)
+    max_writers = max((len(v) for v in word_lanes.values()), default=1)
+    colliding_words = sum(1 for v in word_lanes.values() if len(v) > 1)
+    return (max_writers == 1), max_writers, colliding_words, first_witness
 
 
 def amd_distinct_cache_lines_64(addrs: Sequence[int], elem_bytes: int) -> int:
