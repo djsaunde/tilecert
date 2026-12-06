@@ -13,8 +13,4 @@ tilecert.egg-info/
 
 # Third-party reference clones
 third_party/
-
-# Local non-project downloads / artifacts
-google-cloud-sdk/
-google-cloud-cli-*.tar.gz
 *.bin

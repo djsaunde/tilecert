@@ -25,13 +25,13 @@ unmeasured on NVIDIA silicon:
 
 Usage:
   # Local CPU-only dry-run (queries compiled Lean 4 `tilecert-oracle` with zero GPU):
-  .venv/bin/python tests/gpu_validation/modal_b200_ncu_concordance.py --dry-run
+  .venv/bin/python tests/gpu_validation/nvidia_ncu_concordance.py --dry-run
 
   # Real NVIDIA B200 (`sm_100a`) via Modal API (auto-provisions & auto-terminates):
-  .venv/bin/modal run tests/gpu_validation/modal_b200_ncu_concordance.py --gpu B200
+  .venv/bin/modal run tests/gpu_validation/nvidia_ncu_concordance.py --gpu B200
 
   # Real NVIDIA H100 (`sm_90a`) via Modal API:
-  .venv/bin/modal run tests/gpu_validation/modal_b200_ncu_concordance.py --gpu H100
+  .venv/bin/modal run tests/gpu_validation/nvidia_ncu_concordance.py --gpu H100
 """
 
 from __future__ import annotations
@@ -564,7 +564,7 @@ def cli_main() -> int:
             else:
                 print(f"  [GM] {k:38s} sectors={p['pred_sectors']:2d}")
         return 0
-    print("Run via Modal API: `.venv/bin/modal run tests/gpu_validation/modal_b200_ncu_concordance.py --gpu B200`")
+    print("Run via Modal API: `.venv/bin/modal run tests/gpu_validation/nvidia_ncu_concordance.py --gpu B200`")
     return 0
 
 

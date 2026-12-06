@@ -1055,4 +1055,36 @@ def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path):
     assert py_100["b256_sm100_only"].ok is True
 
 
+def test_h100_and_b200_silicon_concordance_exact():
+    """Replay real NVIDIA H100 (sm_90a, 22 kernels) and B200 (sm_100a, 22 kernels) `ncu`
+    silicon captures against compiled Lean 4 `tilecert-oracle` and verify 44/44 EXACT match."""
+    import importlib.util
+    import json
+
+    harness_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", "nvidia_ncu_concordance.py")
+    spec = importlib.util.spec_from_file_location("nvidia_ncu_concordance", harness_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    preds = mod.query_lean_predictions(include_b256=False)
+
+    for json_name in ("h100_ncu_concordance.json", "b200_ncu_concordance.json"):
+        cap_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", json_name)
+        assert os.path.isfile(cap_path), f"Missing silicon capture {cap_path}"
+        raw = json.loads(open(cap_path).read())
+        rows = raw["rows"]
+        assert len(rows) == 22
+        for row in rows:
+            nm = row["kernel"]
+            pr = preds[nm]
+            if pr["cat"] == "gmem":
+                assert pr["pred_sectors"] == int(round(row["ncu_sectors"])), (
+                    f"{json_name} {nm}: Lean pred_sectors={pr['pred_sectors']} != ncu {row['ncu_sectors']}"
+                )
+            else:
+                assert pr["pred_excess_wf"] == int(round(row["ncu_conf"])), (
+                    f"{json_name} {nm}: Lean pred_excess_wf={pr['pred_excess_wf']} != ncu {row['ncu_conf']}"
+                )
+
+
+
 
