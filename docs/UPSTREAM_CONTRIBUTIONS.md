@@ -14,6 +14,7 @@ Upstream PRs and issues found by TileCert's Lean 4 layout verifier, PTX CTA engi
 | `HazyResearch/ThunderKittens` | [#229](https://github.com/HazyResearch/ThunderKittens/pull/229) | Blackwell `mxfp8`/`nvfp4` quantize kernels: B200 `ncu` load/store conflicts `-95.2%`/`-92.6%`, `0 B` stack, **1.20×** `mxfp8` / **1.10×** `nvfp4` speedup, 0 bit diffs |
 | `Dao-AILab/flash-attention` | [#3309](https://github.com/Dao-AILab/flash-attention/pull/3309) | FP8 `Swizzle<3,3,3>` triggers H100 `cudaErrorMisalignedAddress` (XID 13) → `Swizzle<3,4,3>` succeeds; FP32 `ncu` conflicts `4 → 0` |
 | `ROCm/aiter` | [#9317](https://github.com/ROCm/aiter/pull/9317) | `mla/fp8` (`streaming`/`rotating`/`prefetch`): MI350X `rocprofv3` LDS conflicts `-92.4%` to `-94.3%` (`8.91M → 524K`), **+10.2%** `streaming` speedup, 0 bit diffs |
+| `ROCm/aiter` | [#9318](https://github.com/ROCm/aiter/pull/9318) | `fused_split_gdr_update.cu`: fixes `BK=256` uninitialized LDS `NaN` (`→ 0.00012` max err), `K<BK` OOB reads (`21×` err drop), and MI300X LDS conflicts `8.65M → 524K` (-93.9%) |
 | `tile-ai/tilelang` | [#5290](https://github.com/tile-ai/tilelang/pull/5290) | AMD CDNA MFMA swizzle OOB & collisions on non-power-of-two inner dims |
 | `triton-lang/triton` | [#13128](https://github.com/triton-lang/triton/pull/13128) | `AMDRotatingSharedEncodingAttr::toLinearLayout` `shapePerCTA` mapping bug |
 | `NVlabs/CuTe` | [#8](https://github.com/NVlabs/CuTe/pull/8) | `F2` `left_inverse` / `right_inverse` algebraic specification fix |

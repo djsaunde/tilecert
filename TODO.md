@@ -1,13 +1,12 @@
 # TODO
 
 ## Upstream Bug Hunting (Post-Silicon Validation)
-- [x] **MI350X (`gfx950` CDNA4) corpus scan & benchmark:** scanned 56 ROCm 7.2.4 `.s` files (`HipKittens` + `ROCm/aiter`, 2,652 kernels) and 54 CUDA 12.9 `.ptx` files; benchmarked top candidates on live MI350X (`mhc_post_pre_gfx950` skipped as HBM-bound +0.8%; `mla/fp8` shipped as **`ROCm/aiter#9317`** with -94.1% LDS conflicts & +10.2% speedup).
-- [ ] Optional follow-up: profile remaining MI300X (`gfx942`) candidates (`aiter/csrc/kernels/mhc_kernels.cu` 8-way `ds_read_b128`, `fmoe_g1u1_bf16_small_m.cu` dual-offset `ds_read2st64_b32`).
+- [x] **MI350X (`gfx950` CDNA4) & MI300X (`gfx942` CDNA3) corpus scan & benchmarks:** scanned 56 ROCm 7.2.4 `.s` files (`HipKittens` + `ROCm/aiter`, 2,652 kernels) and 54 CUDA 12.9 `.ptx` files. Benchmarked and shipped **`ROCm/aiter#9317`** (`mla/fp8`, MI350X -94.1% LDS conflicts, +10.2% `streaming` speedup) and **`ROCm/aiter#9318`** (`fused_split_gdr_update.cu`, MI300X `BK=256` `NaN` fix, `K<BK` OOB fix, -93.9% LDS conflicts). Triaged and skipped HBM-bound/non-hot-loop hits (`mhc_post_pre_gfx950` +0.8%, `mha_native` CDNA3-only, `fmoe_g1u1_bf16_small_m` 8-step epilogue, `mhc_kernels.cu` async `buffer_load ... lds`).
 
 ## Open Upstream PR Follow-Up
-- [x] **`ROCm/aiter#9317`:** added `@aiter-bot` `PR Self-Review` section for revision `50d7d1ba365a`.
+- [x] **`ROCm/aiter#9317` & `#9318`:** both include `@aiter-bot` `PR Self-Review` sections and live silicon verification tables.
 - [x] **`flashinfer-ai/flashinfer#10418`:** filled out PR description template sections for `Description check`.
-- [ ] Monitor maintainer reviews across all 22 open upstream PRs/issues (14 TileCert tool-found in `docs/UPSTREAM_CONTRIBUTIONS.md` + 8 auditor-agent PRs across `vllm`, `sglang`, `flashinfer`).
+- [ ] Monitor maintainer reviews across all 23 open upstream PRs/issues (15 TileCert tool-found in `docs/UPSTREAM_CONTRIBUTIONS.md` + 8 auditor-agent PRs across `vllm`, `sglang`, `flashinfer`).
 
 ## Repo Cleanup
 - [x] Removed 627 MB of local non-project clutter (`google-cloud-cli-linux-x86_64.tar.gz`, `google-cloud-sdk/`) and cleaned `.gitignore`.
