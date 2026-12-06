@@ -147,21 +147,20 @@ theorem sm120_sw128_32B_descriptor_valid (stage : Nat) :
     } := by
   prove_valid_descriptor
 
--- Negative control 3b: `SW128_64B` rejected on GeForce Blackwell SM120 (hardware trap rc=715 on RTX 5090!)
-/--
-error: prove_valid_descriptor failed: unsupported TMA swizzle mode TileCert.Hardware.TmaSwizzleMode.b128_64B on architecture TileCert.Hardware.GpuArch.sm120 (64B-base TMA swizzle requires Datacenter Blackwell SM100; traps on GeForce SM120 with CUDA_ERROR_ILLEGAL_INSTRUCTION)
--/
-#guard_msgs in
-example : ValidSmemDescriptor {
-    arch              := .sm120
-    mode              := .b128_64B
-    swizzle           := sm100Sw128_64BBytes
-    baseByteOffset    := 0
-    leadingByteOffset := 128
-    strideByteOffset  := 1024
-    elemBytes         := 2
-    rowBytes          := 128
-  } := by
+/-- Silicon-verified GeForce Blackwell RTX 5090 (`sm120`) accepts `SW128_64B` (`Swizzle<1, 6, 1>`,
+    store-only; TMA load traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION`). -/
+theorem sm120_sw128_64B_store_descriptor_valid (stage : Nat) :
+    ValidSmemDescriptor {
+      arch              := .sm120
+      mode              := .b128_64B
+      swizzle           := sm100Sw128_64BBytes
+      baseByteOffset    := stage * 1024
+      leadingByteOffset := 128
+      strideByteOffset  := 1024
+      elemBytes         := 2
+      rowBytes          := 128
+    } ∧ ¬ ValidTmaDirection .b128_64B .load ∧ ValidTmaDirection .b128_64B .store := by
+  refine ⟨?_, by decide, by decide⟩
   prove_valid_descriptor
 
 -- Negative control 4: Non-multiple `rowBytes = 96` under `SW128` (128B period) rejected!

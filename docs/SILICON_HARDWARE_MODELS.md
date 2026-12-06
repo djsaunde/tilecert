@@ -52,19 +52,19 @@ TileCert separates **hardware bank-conflict stalls** (`MaskedBankConflictFree` /
 
 As specified in the PTX ISA manual (and verified on H100 and B200), `ldmatrix.x1` and `stmatrix.x1` read pointer operands only from lanes `0..7` (1 phase), and `ldmatrix.x2` reads only from lanes `0..15` (2 phases). Passing worst-case conflicting addresses in unused lanes `8..31` (or `16..31`) produces **0 bank conflicts and 1 (or 2) wavefronts**, which static 32-lane checkers must respect to avoid false positives.
 
-### Underdocumented Behavior: GeForce Blackwell RTX 5090 (`sm_120`) Supports 32B-Base TMA Swizzles, While `128B_ATOM_64B` Traps Despite Driver Acceptance
+### Calibration Finding: GeForce Blackwell RTX 5090 (`sm_120`) Supports Full Blackwell TMA Swizzles (`128B_ATOM_32B` Load/Store, `128B_ATOM_64B` Store-Only as `Swizzle<1,6,1>`)
 
-Live execution on a physical **NVIDIA GeForce RTX 5090** (`cc 12.0`, Driver `621.14`, 170 SMs, 96 MiB L2) surfaced two concrete spec surprises that our original `sm_120` model had wrong:
+Live execution on a physical **NVIDIA GeForce RTX 5090** (`cc 12.0`, Driver `621.14`, 170 SMs, 96 MiB L2) caught two spec bugs in our earlier model (and a copy-paste bug in CUTLASS's `copy_traits_sm90_tma_swizzle.hpp`):
 
 - **Hardware limits & ISA gates (confirmed via `cuDeviceGetAttribute` and PTX 8.7/8.8 JIT on `.target sm_120` / `sm_120a`):**
   - `MAX_SMEM_PER_SM = 102,400 B` (`100 KiB`), `MAX_SMEM_PER_BLOCK_OPTIN = 101,376 B` (`99 KiB` usable, `1,024 B` reserved).
   - `ld.global.v8.u32` (256-bit **global** load, PTX 8.8): **supported**.
   - `ld.shared.v8.u32` (256-bit **shared** load `b256`), `tcgen05.alloc`, and `wgmma.fence`: **rejected** by PTX JIT (`rc=218`).
-- **TMA swizzle modes (`cuTensorMapEncodeTiled` + live `cp.async.bulk.tensor.2d` byte readback):**
-  - `NONE` (`0`), `32B` (`1`), `64B` (`2`), `128B` (`3`): execute cleanly and match `Swizzle<0..3, 4, 3>` with `0` byte mismatches.
-  - **`128B_ATOM_32B` (`4`)**: executes cleanly and matches **`Swizzle<2, 5, 2>` with `0 / 256` word mismatches** (also used by FlashInfer's production `sm_120` MXFP4 MoE kernels).
-  - **`128B_ATOM_32B_FLIP_8B` (`5`)**: executes cleanly and matches `Swizzle<2, 5, 2>(x) ^ (((x >> 7) & 1) << 3)` with `0 / 256` word mismatches.
-  - **`128B_ATOM_64B` (`6`)**: **driver/hardware mismatch!** `cuTensorMapEncodeTiled` returns `CUDA_SUCCESS (0)` on Driver `621.14`, **but executing `cp.async.bulk.tensor.2d` on physical RTX 5090 hardware traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION (715)`** (verified on both 1024B and 2048B 4096B-aligned tiles under `sm_120` and `sm_120a`) and poisons the CUDA context. TileCert now catches `SW128_64B` on `sm120` statically (`ValidTmaModeForArch .sm120 .b128_64B = False`) while accepting `SW128_32B` (`sm120_arch_invariants` in [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean)).
+- **TMA swizzle modes (`cuTensorMapEncodeTiled` + live `cp.async.bulk.tensor.2d` load & store byte readback):**
+  - `NONE` (`0`), `32B` (`1`), `64B` (`2`), `128B` (`3`): Load & Store execute cleanly and match `Swizzle<0..3, 4, 3>` (`0` byte mismatches).
+  - **`128B_ATOM_32B` (`4`)**: Load & Store execute cleanly and match **`Swizzle<2, 5, 2>` (`0 / 256` word mismatches)** (also used by FlashInfer's production `sm_120` MXFP4 MoE kernels).
+  - **`128B_ATOM_32B_FLIP_8B` (`5`)**: Load & Store execute cleanly and match `Swizzle<2, 5, 2>(x) ^ (((x >> 7) & 1) << 3)` (`0 / 256` word mismatches).
+  - **`128B_ATOM_64B` (`6`)**: **Store-only by architectural specification** (NVIDIA CUDA Driver API Reference Manual; `cuTensorMapEncodeTiled` is direction-agnostic and returns `0`). On physical RTX 5090, TMA **Load** traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION (715)` while TMA **Store** (`shared::cta -> global`) succeeds cleanly (`rc=0`) and matches **`Swizzle<1, 6, 1>` (`0 / 256` word mismatches**, vs. `192 / 256` mismatches for `Swizzle<2, 6, 2>`). Formalized in `ValidTmaDirection`, `sm100Sw128_64BBytes := ⟨1, 6, 1⟩`, and `sm120_arch_invariants` ([Swizzle.lean](../TileCert/Swizzle.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean)).
 - **Shared-memory bank-conflict latency scaling (`ld.volatile.shared`, cycles/load over 256 loads):**
   - `b32`: broadcast `4.14`, 1-way `4.12`, 4-way `8.12`, 8-way `16.12`, 16-way `32.12`, 32-way `64.12` (exact 2× scaling per doubling).
   - `b64`: broadcast `4.14`, 1-way `4.16`, 2-way `8.14`, 8-way `32.13`, 16-way `64.13` (exact 2-phase × 16-lane × 2-bank scaling).

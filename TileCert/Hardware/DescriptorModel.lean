@@ -27,7 +27,7 @@ inductive GpuArch where
   | sm89   -- Ada L40S/RTX 4090 (100 KiB SMEM, no TMA/WGMMA/TMEM)
   | sm90   -- Hopper H100/H200 (228 KiB SMEM, `wgmma` + SM90 TMA 16B-base swizzles)
   | sm100  -- Datacenter Blackwell B200/GB200 (228 KiB SMEM, `tcgen05`/TMEM + SM100 TMA 16B/32B/64B-base swizzles + b256 SMEM)
-  | sm120  -- GeForce Blackwell RTX 5090 (100 KiB SMEM, 16B & 32B-base TMA swizzles, no 64B-base TMA / `tcgen05` / TMEM / `wgmma` / `b256`)
+  | sm120  -- GeForce Blackwell RTX 5090 (100 KiB SMEM, full Blackwell TMA swizzles incl. 32B/store-only 64B, no `tcgen05` / TMEM / `wgmma` / `b256`)
   deriving Repr, BEq, DecidableEq
 
 /-- Per-SM maximum configurable shared-memory capacity in bytes. -/
@@ -66,8 +66,8 @@ inductive TmaSwizzleMode where
   | b32       -- `B32` / `SWIZZLE_32B`:                     `Swizzle<1, 4, 3>` (16B base, 32B period)
   | b64       -- `B64` / `SWIZZLE_64B`:                     `Swizzle<2, 4, 3>` (16B base, 64B period)
   | b128_16B  -- `B128` (`SWIZZLE_BASE_16B`):               `Swizzle<3, 4, 3>` (16B base, 128B period)
-  | b128_32B  -- `B128_ATOM_32B` (`SWIZZLE_BASE_32B`):      `Swizzle<2, 5, 2>` (32B base, 128B period, SM100 & SM120)
-  | b128_64B  -- `B128_ATOM_64B` (`SWIZZLE_BASE_64B`):      `Swizzle<2, 6, 2>` (64B base, 128B period, SM100 only; traps on SM120)
+  | b128_32B  -- `B128_ATOM_32B` (`SWIZZLE_BASE_32B`):      `Swizzle<2, 5, 2>` (32B base, 128B period, SM100 & SM120, Load & Store)
+  | b128_64B  -- `B128_ATOM_64B` (`SWIZZLE_BASE_64B`):      `Swizzle<1, 6, 1>` (64B base, 128B period, SM100 & SM120, Store-only)
   deriving Repr, BEq, DecidableEq
 
 /-- Exact CUTLASS byte-space `Swizzle<B, M, S>` corresponding to each hardware TMA swizzle mode
@@ -78,7 +78,7 @@ def tmaSwizzleOfMode : TmaSwizzleMode → Swizzle
   | .b64      => HardwareAtoms.sm90Sw64Bytes        -- ⟨2, 4, 3⟩
   | .b128_16B => HardwareAtoms.sm90Sw128Bytes       -- ⟨3, 4, 3⟩
   | .b128_32B => HardwareAtoms.sm100Sw128_32BBytes  -- ⟨2, 5, 2⟩
-  | .b128_64B => HardwareAtoms.sm100Sw128_64BBytes  -- ⟨2, 6, 2⟩
+  | .b128_64B => HardwareAtoms.sm100Sw128_64BBytes  -- ⟨1, 6, 1⟩
 
 /-- Swizzle repeating period in bytes along the contiguous tile dimension.
     Row sizes must be multiples of this period so neighboring rows/tiles never alias across
@@ -91,13 +91,28 @@ def swizzlePeriodBytes : TmaSwizzleMode → Nat
   | .b128_32B => 128
   | .b128_64B => 128
 
+/-- TMA transfer direction (`global → shared::cta` load vs `shared::cta → global` store). -/
+inductive TmaDirection where
+  | load
+  | store
+  deriving Repr, BEq, DecidableEq
+
+/-- Direction compatibility for TMA swizzle modes (CUDA Driver API & RTX 5090 silicon-verified):
+    `b128_64B` (`CU_TENSOR_MAP_SWIZZLE_128B_ATOM_64B`) is **Store-only** on Blackwell
+    (executing TMA Load traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION`). All other modes support Load & Store. -/
+def ValidTmaDirection (mode : TmaSwizzleMode) (dir : TmaDirection) : Prop :=
+  match mode, dir with
+  | .b128_64B, .load => False
+  | _, _ => True
+
+instance instDecidableValidTmaDirection (mode : TmaSwizzleMode) (dir : TmaDirection) :
+    Decidable (ValidTmaDirection mode dir) := by
+  cases mode <;> cases dir <;> unfold ValidTmaDirection <;> infer_instance
+
 /-- Architecture compatibility predicate (silicon-verified on H100 `sm_90a`, B200 `sm_100a`, and RTX 5090 `sm_120`):
     - SM80 / SM86 / SM89 (Ampere / Ada): no hardware TMA descriptors (`False`).
     - SM90 (Hopper): 16B-base modes (`disable`, `b32`, `b64`, `b128_16B`).
-    - SM120 (GeForce Blackwell RTX 5090): 16B-base AND 32B-base (`b128_32B`, `Swizzle<2,5,2>`);
-      `b128_64B` is rejected because physical RTX 5090 traps with `CUDA_ERROR_ILLEGAL_INSTRUCTION (715)`
-      even though the CUDA driver accepts `cuTensorMapEncodeTiled`.
-    - SM100 (Datacenter Blackwell): all 6 modes including `b128_32B` and `b128_64B`. -/
+    - SM100 (Datacenter Blackwell) & SM120 (GeForce Blackwell): all 6 modes (`b128_64B` is Store-only via `ValidTmaDirection`). -/
 def ValidTmaModeForArch (arch : GpuArch) (mode : TmaSwizzleMode) : Prop :=
   match arch, mode with
   | .sm80, _ => False
@@ -105,7 +120,6 @@ def ValidTmaModeForArch (arch : GpuArch) (mode : TmaSwizzleMode) : Prop :=
   | .sm89, _ => False
   | .sm90, .b128_32B => False
   | .sm90, .b128_64B => False
-  | .sm120, .b128_64B => False
   | _, _ => True
 
 instance instDecidableValidTmaModeForArch (arch : GpuArch) (mode : TmaSwizzleMode) :
@@ -168,8 +182,6 @@ def checkValidDescriptor (d : SmemDescriptor) : Except String Unit :=
     .error (match d.arch with
       | .sm80 | .sm86 | .sm89 =>
           s!"unsupported TMA swizzle mode {repr d.mode} on architecture {repr d.arch} (TMA descriptors require Hopper SM90 or newer)"
-      | .sm120 =>
-          s!"unsupported TMA swizzle mode {repr d.mode} on architecture {repr d.arch} (64B-base TMA swizzle requires Datacenter Blackwell SM100; traps on GeForce SM120 with CUDA_ERROR_ILLEGAL_INSTRUCTION)"
       | _ =>
           s!"unsupported TMA swizzle mode {repr d.mode} on architecture {repr d.arch} (32B/64B-base swizzles require Blackwell SM100)")
   else if d.swizzle ≠ tmaSwizzleOfMode d.mode then
@@ -243,8 +255,8 @@ theorem sm86_arch_invariants :
   intro mode; cases mode <;> simp [ValidTmaModeForArch]
 
 /-- SM120 (GeForce Blackwell RTX 5090) silicon-verified invariants:
-    100 KiB SMEM, supports 16B-base and 32B-base (`SW128_32B`) TMA swizzles, rejects 64B-base
-    (`SW128_64B`, hardware trap `CUDA_ERROR_ILLEGAL_INSTRUCTION`), and has no `wgmma`, `tcgen05`/TMEM, or `b256` SMEM. -/
+    100 KiB SMEM, supports all Blackwell TMA swizzle modes (`b128_32B` = `Swizzle<2,5,2>`,
+    `b128_64B` = `Swizzle<1,6,1>` store-only), and has no `wgmma`, `tcgen05`/TMEM, or `b256` SMEM. -/
 theorem sm120_arch_invariants :
     GpuArch.sm120.maxSmemBytes = 100 * 1024 ∧
     GpuArch.sm120.supportsTma = true ∧
@@ -254,7 +266,9 @@ theorem sm120_arch_invariants :
     GpuArch.sm100.supportsB256Smem = true ∧
     ValidTmaModeForArch .sm120 .b128_16B ∧
     ValidTmaModeForArch .sm120 .b128_32B ∧
-    ¬ ValidTmaModeForArch .sm120 .b128_64B := by
+    ValidTmaModeForArch .sm120 .b128_64B ∧
+    ¬ ValidTmaDirection .b128_64B .load ∧
+    ValidTmaDirection .b128_64B .store := by
   decide
 
 end TileCert.Hardware

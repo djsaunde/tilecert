@@ -221,8 +221,7 @@ structure OptimizeReport where
 /-- Canonical TMA modes ordered by preference for a given target GPU architecture. -/
 def canonicalTmaModesForArch (arch : GpuArch) : List TmaSwizzleMode :=
   match arch with
-  | .sm100 => [.b128_16B, .b64, .b32, .b128_32B, .b128_64B, .disable]
-  | .sm120 => [.b128_16B, .b64, .b32, .b128_32B, .disable]
+  | .sm100 | .sm120 => [.b128_16B, .b64, .b32, .b128_32B, .b128_64B, .disable]
   | .sm90 => [.b128_16B, .b64, .b32, .disable]
   | .sm80 | .sm86 | .sm89 => []
 

@@ -496,8 +496,9 @@ def sm90Sw128Bytes : Swizzle := ⟨3, 4, 3⟩
 /-- SM100 Blackwell `SW128_32B` / `tcgen05` (`SWIZZLE_BASE_32B`): `Swizzle<2, 5, 2>`. -/
 def sm100Sw128_32BBytes : Swizzle := ⟨2, 5, 2⟩
 
-/-- SM100 Blackwell `SW128_64B` (`SWIZZLE_BASE_64B`): `Swizzle<2, 6, 2>`. -/
-def sm100Sw128_64BBytes : Swizzle := ⟨2, 6, 2⟩
+/-- Blackwell (`SM100`/`SM120`) `SW128_64B` (`CU_TENSOR_MAP_SWIZZLE_128B_ATOM_64B`, store-only):
+    `Swizzle<1, 6, 1>` (64B atom, 128B period; verified 0/256 mismatches on physical RTX 5090 TMA store). -/
+def sm100Sw128_64BBytes : Swizzle := ⟨1, 6, 1⟩
 
 /-! #### Element-Space Upcasted Swizzles (FP8 = 1B, FP16/BF16 = 2B, FP32 = 4B) -/
 

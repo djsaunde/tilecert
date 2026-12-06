@@ -100,6 +100,7 @@ class TmaDescriptorConfig:
     box_inner_elems: int     # contiguous inner box dimension in elements
     box_outer_elems: int     # outer box dimension (rows)
     smem_base_addr: int = 0
+    direction: str = "any"   # "any" | "load" | "store"
 
     def swizzle_bytes(self) -> int:
         return {
@@ -115,8 +116,8 @@ class TmaDescriptorConfig:
         errs: List[str] = []
         if self.arch == "sm90" and self.swizzle_mode in ("SW128_32B", "SW128_64B"):
             errs.append(f"TMA mode {self.swizzle_mode} requires sm100 (Blackwell), not sm90")
-        if self.arch == "sm120" and self.swizzle_mode == "SW128_64B":
-            errs.append("TMA mode SW128_64B requires sm100 (Datacenter Blackwell); traps on GeForce sm120")
+        if self.swizzle_mode == "SW128_64B" and self.direction == "load":
+            errs.append("TMA mode SW128_64B is store-only (traps with CUDA_ERROR_ILLEGAL_INSTRUCTION on TMA load)")
         sw_b = self.swizzle_bytes()
         req_align = 16 if self.swizzle_mode == "DISABLE" else 8 * sw_b
         if self.smem_base_addr % req_align != 0:
