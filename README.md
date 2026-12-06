@@ -1,15 +1,17 @@
 # TileCert
 
-A Lean 4 verifier and static analyzer for GPU shared-memory layouts, swizzles, bank conflicts, and compiled PTX / AMDGPU kernels.
+A Lean 4 verifier and static analyzer for GPU memory layouts, swizzles, descriptors, and compiled PTX / AMDGPU kernels.
 
-TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with zero `sorry`, custom axioms, or `native_decide`.
+TileCert is written in Lean 4 (`v4.36.0`, `Init` + `Std` only, no Mathlib) with zero `sorry`, custom axioms, or `native_decide`. The native `tilecert-lean` binary audits `.ptx` and `.s` files directly in Lean without Python in the trusted computing base and emits standalone `.lean` proof certificates (`--emit-cert`).
 
-## What's included
+## What it checks
 
-- **Layout & swizzle algebra** ([TileCert/](TileCert.lean)): CuTe layouts (`idx2crd`, `crd2idx`, `coalesce`, partial `compose`, `complement`, `logical_divide`, inverses), `Swizzle<B, M, S>`, `ComposedLayout`, `upcast`/`downcast`, and GF(2) linear layouts.
-- **Hardware memory models** ([TileCert/Hardware/](TileCert/Hardware/BankModel.lean)): NVIDIA 32-bank SMEM (`sm_80`–`sm_120`, `ldmatrix`/`stmatrix`, `wgmma`/TMA, Blackwell `tcgen05` TMEM and block-scaled layouts), AMD CDNA3 (`gfx942`) and CDNA4 (`gfx950`) LDS and cache-line models, and automatic conflict-free swizzle/padding synthesis.
-- **Native PTX & AMDGPU auditors** ([PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [AmdIsa.lean](TileCert/Isa/AmdIsa.lean)): `tilecert-lean` audits compiled `.ptx` and `.s` files directly in Lean without Python in the trusted computing base, and `--emit-cert` emits standalone `.lean` proof files checked by `lake env lean`.
-- **Optional Python CLI** ([tilecert/cli.py](tilecert/cli.py)): wrapper for `.cubin`/`.so`/`.hsaco` disassembly, SARIF output, and C++20 CuTe header export.
+- **Swizzle & layout correctness** ([TileCert/](TileCert.lean), [BoundsModel.lean](TileCert/Hardware/BoundsModel.lean), [ConsistencyModel.lean](TileCert/Hardware/ConsistencyModel.lean), [LinearLayout.lean](TileCert/Hardware/LinearLayout.lean)): non-injective swizzles (silent data collisions), out-of-bounds offsets, 32-bit index overflow, producer-consumer layout mismatches, GF(2) linear-layout rank/bijectivity (including Triton rotating layouts), and CuTe algebra preconditions (`|S| >= B`, partial composition divisibility).
+- **Shared-memory & LDS bank conflicts** ([BankModel.lean](TileCert/Hardware/BankModel.lean), [AmdLdsModel.lean](TileCert/Hardware/AmdLdsModel.lean)): exact conflict counts and replay wavefronts/stall cycles for NVIDIA `sm_80`–`sm_120` (`b8`–`b256`, `ldmatrix`/`stmatrix`) and AMD CDNA3 (`gfx942`) / CDNA4 (`gfx950`, width-dependent 32/64-bank half-wavefront crossbar, `ds_read2`/`ds_write2`, `ds_read_b64_tr_b*`).
+- **Alignment & write-race traps** ([PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [AmdIsa.lean](TileCert/Isa/AmdIsa.lean)): 8B/16B/32B natural vector alignment violations (`cudaErrorMisalignedAddress`) and intra-warp / intra-wavefront overlapping-byte write-write data races.
+- **TMA, `wgmma`, and Blackwell `tcgen05` TMEM** ([DescriptorModel.lean](TileCert/Hardware/DescriptorModel.lean), [TmemModel.lean](TileCert/Hardware/TmemModel.lean), [BlockScaledModel.lean](TileCert/Hardware/BlockScaledModel.lean)): TMA/`wgmma` base/LBO/SBO alignment and swizzle modes (`SW32`–`SW128_32B`), per-arch SMEM/LDS limits, `tcgen05` `.packed` vs. `.sparse16b` mismatches, TMEM column overruns, 4-warp ownership, `cta_group::2`, and MXFP8/MXFP4/NVFP4 scale-factor layouts.
+- **Global memory coalescing** ([CoalesceModel.lean](TileCert/Hardware/CoalesceModel.lean), [AmdLdsModel.lean](TileCert/Hardware/AmdLdsModel.lean)): exact 32-byte NVIDIA sectors and AMD 64-byte L1 / 128-byte L2-TCC cache-line requests.
+- **Verified rewrite synthesis & export** ([OptimizerModel.lean](TileCert/Hardware/OptimizerModel.lean), [CppExporter.lean](TileCert/Bridge/CppExporter.lean)): synthesizes conflict-free swizzles or row padding with a Lean 4 proof and exports C++20 CuTe headers.
 
 ## Quickstart
 
@@ -22,11 +24,12 @@ uv pip install --python .venv/bin/python --no-deps -e .
 .lake/build/bin/tilecert-lean audit-amdgpu kernel.s --arch gfx950 --emit-cert AmdCert.lean --json
 lake env lean PtxCert.lean && lake env lean AmdCert.lean
 
-# Python wrapper (supports .ptx, .cubin, .so, .s, .hsaco, SARIF)
+# Check layouts, 2D swizzles, TMA descriptors, and binaries (optional Python wrapper for .cubin/.so/.hsaco/SARIF)
 .venv/bin/tilecert check kernel.ptx --sarif report.sarif
 .venv/bin/tilecert check --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" --arch sm90 --width b128
+.venv/bin/tilecert check --tma SW128_32B --base 1024 --arch sm100
+.venv/bin/tilecert check --2d fi128 --rows 64 --cols 12
 .venv/bin/tilecert optimize --layout "Layout<(8,128),(128,1)>" --arch sm90 --width b128 --out-hpp opt.hpp --out-lean OptCert.lean
-.venv/bin/tilecert export --name Sm90Sw128 --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" -o layout.hpp
 ```
 
 ## Validation
