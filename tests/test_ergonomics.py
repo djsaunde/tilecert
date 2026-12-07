@@ -361,3 +361,25 @@ def test_github_action_all_three_setups_end_to_end(tmp_path: Path) -> None:
     assert p3.returncode == 0 and out3["passed"] == "true", (p3.stdout, p3.stderr, out3)
     cert_file = cert_dir / "clean_cert.lean"
     assert cert_file.is_file() and "theorem " in cert_file.read_text()
+
+
+def test_compiler_discovery_respects_sdk_env_vars(tmp_path: Path, monkeypatch) -> None:
+    from tilecert import cli as tc_cli
+
+    fake_cuda = tmp_path / "cuda"
+    fake_rocm = tmp_path / "rocm"
+    (fake_cuda / "bin").mkdir(parents=True)
+    (fake_rocm / "bin").mkdir(parents=True)
+    nvcc_bin = fake_cuda / "bin" / "nvcc"
+    hipcc_bin = fake_rocm / "bin" / "hipcc"
+    nvcc_bin.write_text("#!/bin/sh\n")
+    hipcc_bin.write_text("#!/bin/sh\n")
+
+    monkeypatch.setenv("CUDA_HOME", str(fake_cuda))
+    monkeypatch.setenv("ROCM_PATH", str(fake_rocm))
+    monkeypatch.delenv("TILECERT_REAL_NVCC", raising=False)
+    monkeypatch.delenv("TILECERT_REAL_HIPCC", raising=False)
+    monkeypatch.setattr(tc_cli.shutil, "which", lambda _name: None)
+
+    assert tc_cli._find_tool("TILECERT_REAL_NVCC", tc_cli._nvcc_candidates()) == str(nvcc_bin)
+    assert tc_cli._find_tool("TILECERT_REAL_HIPCC", tc_cli._hipcc_candidates()) == str(hipcc_bin)

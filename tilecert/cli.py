@@ -147,6 +147,32 @@ def _find_tool(env_var: str, candidates: Tuple[str, ...]) -> Optional[str]:
     return None
 
 
+def _nvcc_candidates() -> Tuple[str, ...]:
+    cands: List[str] = ["nvcc"]
+    for env_key in ("CUDA_HOME", "CUDA_PATH"):
+        base = os.environ.get(env_key)
+        if base:
+            cands.append(os.path.join(base, "bin", "nvcc"))
+    cands.extend([
+        os.path.expanduser("~/.local/cuda/bin/nvcc"),
+        "/usr/local/cuda/bin/nvcc",
+    ])
+    return tuple(cands)
+
+
+def _hipcc_candidates() -> Tuple[str, ...]:
+    cands: List[str] = ["hipcc"]
+    for env_key in ("ROCM_PATH", "HIP_PATH"):
+        base = os.environ.get(env_key)
+        if base:
+            cands.append(os.path.join(base, "bin", "hipcc"))
+    cands.extend([
+        os.path.expanduser("~/.local/rocm/bin/hipcc"),
+        "/opt/rocm/bin/hipcc",
+    ])
+    return tuple(cands)
+
+
 def _detect_ptx_arch(ptx_text: str, default: str = "sm_100a") -> str:
     m = re.search(r"^\s*\.target\s+(sm_[0-9a-zA-Z_]+)", ptx_text, flags=re.M)
     return m.group(1) if m else default
@@ -238,7 +264,7 @@ def compile_cu_to_ptx(
     def_flags = [f"-D{d}" for d in (defines or [])]
     eff_arch = "sm_90a" if arch == "auto" else arch
 
-    nvcc_bin = _find_tool("TILECERT_REAL_NVCC", ("nvcc", "/usr/local/cuda/bin/nvcc"))
+    nvcc_bin = _find_tool("TILECERT_REAL_NVCC", _nvcc_candidates())
     clang_bin = _find_tool("TILECERT_CLANG", ("clang++", "clang++-18", "clang++-19", "clang++-17", "/opt/rocm/llvm/bin/clang++"))
 
     if compiler == "nvcc" or (compiler == "auto" and nvcc_bin):
@@ -295,7 +321,7 @@ def compile_hip_to_asm(
     elif eff_arch.lower() in ("cdna4", "mi350", "mi350x", "mi355"):
         eff_arch = "gfx950"
 
-    hipcc_bin = _find_tool("TILECERT_REAL_HIPCC", ("hipcc", "/opt/rocm/bin/hipcc"))
+    hipcc_bin = _find_tool("TILECERT_REAL_HIPCC", _hipcc_candidates())
     clang_bin = _find_tool("TILECERT_CLANG", ("clang++", "clang++-18", "clang++-19", "clang++-17", "/opt/rocm/llvm/bin/clang++"))
 
     if compiler == "hipcc" or (compiler == "auto" and hipcc_bin):
@@ -732,7 +758,7 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
         comp_args.append(a)
         i += 1
 
-    cands = ("hipcc", "/opt/rocm/bin/hipcc") if is_hip else ("nvcc", "/usr/local/cuda/bin/nvcc")
+    cands = _hipcc_candidates() if is_hip else _nvcc_candidates()
     tool = real_bin or _find_tool(env_key, cands)
     if not tool:
         print(f"ERROR: TileCert wrap-{kind} could not locate real `{kind}`", file=sys.stderr)
