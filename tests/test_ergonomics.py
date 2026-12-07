@@ -176,6 +176,34 @@ def test_one_command_audit_cu_and_hip_with_dwarf_sarif(tmp_path: Path) -> None:
     assert any("suggested fix:" in r["message"]["text"] for r in results), results
 
 
+def test_clang_cuda_shim_supports_headers_vectors_and_fp16_bf16(tmp_path: Path) -> None:
+    clang = shutil.which("clang++") or shutil.which("clang++-18")
+    if not clang:
+        pytest.skip("clang++ not available")
+
+    cu = tmp_path / "vec_bf16.cu"
+    cu.write_text(
+        "#include <cuda_runtime.h>\n"
+        "#include <cuda_fp16.h>\n"
+        "#include <cuda_bf16.h>\n"
+        "extern \"C\" __global__ void vec_conflict(const float4* __restrict__ in, float4* __restrict__ out, const __nv_bfloat16* scale) {\n"
+        "  __shared__ float4 sm[32 * 8];\n"
+        "  int tid = threadIdx.x;\n"
+        "  float4 v = __ldg(in + tid);\n"
+        "  v.x += (float)(__half(1.0f)) + (float)scale[0];\n"
+        "  sm[tid * 2] = v;\n"
+        "  __syncthreads();\n"
+        "  out[tid] = sm[tid];\n"
+        "}\n"
+    )
+    res = subprocess.run(
+        [PY, "-m", "tilecert.cli", "audit", str(cu), "--arch", "sm_90a", "--compiler", "clang", "--suggest-fix"],
+        cwd=str(tmp_path), text=True, capture_output=True,
+    )
+    assert "compile_errors=0" in res.stdout, res.stdout + res.stderr
+    assert "conflicts=" in res.stdout and "conflicts=0" not in res.stdout, res.stdout + res.stderr
+
+
 def test_audit_triton_dir_and_command(tmp_path: Path) -> None:
     dump_dir = tmp_path / "ttgir_dump"
     dump_dir.mkdir()

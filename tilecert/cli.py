@@ -31,7 +31,37 @@ AUDIT_EXTS = (".cu", ".hip", ".ptx", ".s", ".ttgir")
 NVIDIA_BIN_EXTS = (".cubin", ".fatbin", ".o", ".so", ".a")
 AMD_BIN_EXTS = (".hsaco", ".co")
 
-_MINIMAL_CUDA_SHIM = r"""
+_COMMON_VEC_SHIM = r"""
+struct alignas(4) char4 { signed char x, y, z, w; };
+struct alignas(4) uchar4 { unsigned char x, y, z, w; };
+struct alignas(4) short2 { short x, y; };
+struct alignas(8) short4 { short x, y, z, w; };
+struct alignas(4) ushort2 { unsigned short x, y; };
+struct alignas(8) ushort4 { unsigned short x, y, z, w; };
+struct alignas(8) int2 { int x, y; };
+struct alignas(16) int4 { int x, y, z, w; };
+struct alignas(8) uint2 { unsigned int x, y; };
+struct alignas(16) uint4 { unsigned int x, y, z, w; };
+struct alignas(8) float2 { float x, y; };
+struct alignas(16) float4 { float x, y, z, w; };
+struct alignas(16) double2 { double x, y; };
+struct alignas(2) __half { unsigned short __x; __device__ __host__ __half() = default; __device__ __host__ __half(float f) : __x(static_cast<unsigned short>(f)) {} __device__ __host__ operator float() const { return static_cast<float>(__x); } };
+typedef __half half;
+struct alignas(4) __half2 { __half x, y; };
+typedef __half2 half2;
+struct alignas(2) __nv_bfloat16 { unsigned short __x; __device__ __host__ __nv_bfloat16() = default; __device__ __host__ __nv_bfloat16(float f) : __x(static_cast<unsigned short>(f)) {} __device__ __host__ operator float() const { return static_cast<float>(__x); } };
+struct alignas(4) __nv_bfloat162 { __nv_bfloat16 x, y; };
+__device__ __forceinline__ float2 make_float2(float x, float y) { return {x, y}; }
+__device__ __forceinline__ float4 make_float4(float x, float y, float z, float w) { return {x, y, z, w}; }
+__device__ __forceinline__ int2 make_int2(int x, int y) { return {x, y}; }
+__device__ __forceinline__ int4 make_int4(int x, int y, int z, int w) { return {x, y, z, w}; }
+__device__ __forceinline__ uint2 make_uint2(unsigned int x, unsigned int y) { return {x, y}; }
+__device__ __forceinline__ uint4 make_uint4(unsigned int x, unsigned int y, unsigned int z, unsigned int w) { return {x, y, z, w}; }
+template <typename T> __device__ __forceinline__ T __ldg(const T* p) { return *p; }
+"""
+
+_MINIMAL_CUDA_SHIM = (
+    r"""
 #pragma once
 #define __global__ __attribute__((global))
 #define __device__ __attribute__((device))
@@ -49,12 +79,21 @@ __device__ __forceinline__ unsigned int __tc_bidz() { unsigned int r; asm("mov.u
 __device__ __forceinline__ unsigned int __tc_bdx() { unsigned int r; asm("mov.u32 %0, %%ntid.x;" : "=r"(r)); return r; }
 __device__ __forceinline__ unsigned int __tc_bdy() { unsigned int r; asm("mov.u32 %0, %%ntid.y;" : "=r"(r)); return r; }
 __device__ __forceinline__ unsigned int __tc_bdz() { unsigned int r; asm("mov.u32 %0, %%ntid.z;" : "=r"(r)); return r; }
+__device__ __forceinline__ unsigned int __tc_gdx() { unsigned int r; asm("mov.u32 %0, %%nctaid.x;" : "=r"(r)); return r; }
+__device__ __forceinline__ unsigned int __tc_gdy() { unsigned int r; asm("mov.u32 %0, %%nctaid.y;" : "=r"(r)); return r; }
+__device__ __forceinline__ unsigned int __tc_gdz() { unsigned int r; asm("mov.u32 %0, %%nctaid.z;" : "=r"(r)); return r; }
 #define threadIdx (__tc_dim3{__tc_tidx(), __tc_tidy(), __tc_tidz()})
 #define blockIdx (__tc_dim3{__tc_bidx(), __tc_bidy(), __tc_bidz()})
 #define blockDim (__tc_dim3{__tc_bdx(), __tc_bdy(), __tc_bdz()})
+#define gridDim (__tc_dim3{__tc_gdx(), __tc_gdy(), __tc_gdz()})
+static constexpr int warpSize = 32;
+__device__ __forceinline__ void __syncwarp(unsigned int mask = 0xffffffffu) { asm volatile("bar.warp.sync %0;" :: "r"(mask) : "memory"); }
 """
+    + _COMMON_VEC_SHIM
+)
 
-_MINIMAL_HIP_SHIM = r"""
+_MINIMAL_HIP_SHIM = (
+    r"""
 #pragma once
 #define __global__ __attribute__((global))
 #define __device__ __attribute__((device))
@@ -67,6 +106,17 @@ struct __tc_dim3 { unsigned int x, y, z; };
 #define blockIdx (__tc_dim3{__builtin_amdgcn_workgroup_id_x(), __builtin_amdgcn_workgroup_id_y(), __builtin_amdgcn_workgroup_id_z()})
 __device__ __forceinline__ void __syncthreads() { __builtin_amdgcn_s_barrier(); }
 """
+    + _COMMON_VEC_SHIM
+)
+
+_CUDA_STUB_HEADERS = (
+    "cuda.h",
+    "cuda_runtime.h",
+    "cuda_runtime_api.h",
+    "cuda_fp16.h",
+    "cuda_bf16.h",
+    "device_launch_parameters.h",
+)
 
 
 def _find_lean_cli() -> Optional[str]:
@@ -205,8 +255,11 @@ def compile_cu_to_ptx(
         return False, eff_arch, "neither nvcc nor clang++ found to compile .cu to PTX"
 
     clang_arch = eff_arch if eff_arch.startswith("sm_") else "sm_90"
-    shim_path = out_ptx + ".cuda_shim.h"
+    shim_dir = tempfile.mkdtemp(prefix="tilecert_cuda_shim_")
+    shim_path = os.path.join(shim_dir, "__tc_cuda_shim.h")
     Path(shim_path).write_text(_MINIMAL_CUDA_SHIM)
+    for hdr in _CUDA_STUB_HEADERS:
+        Path(os.path.join(shim_dir, hdr)).write_text("#pragma once\n")
     arch_cands = [clang_arch] + ([clang_arch[:-1]] if clang_arch.endswith("a") else [])
     last_err = ""
     try:
@@ -215,14 +268,13 @@ def compile_cu_to_ptx(
                 clang_bin, "-x", "cuda", "--cuda-device-only", "-S", "-O2",
                 "-gline-tables-only", f"-std={std}", f"--cuda-gpu-arch={ca}",
             ] + inc_flags + def_flags
-            for extra in ([], ["-nocudalib", "-nocudainc", "-include", shim_path], ["-nocudalib", "-nocudainc"]):
+            for extra in ([], ["-nocudalib", "-nocudainc", "-I", shim_dir, "-include", shim_path]):
                 res = subprocess.run(base_cmd + extra + [cu_path, "-o", out_ptx], text=True, capture_output=True)
                 if res.returncode == 0 and os.path.isfile(out_ptx):
                     return True, eff_arch, ""
                 last_err = (res.stderr or res.stdout).strip()
     finally:
-        if os.path.exists(shim_path):
-            os.unlink(shim_path)
+        shutil.rmtree(shim_dir, ignore_errors=True)
     return False, eff_arch, last_err
 
 
