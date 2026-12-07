@@ -1,5 +1,5 @@
 name: 'TileCert GPU Memory-Layout Verifier'
-description: 'Verify CUDA (.cu), HIP (.hip), NVPTX (.ptx), AMDGPU (.s), and Triton (.ttgir) kernels with prebuilt tilecert-lean, verified fix suggestions, diff-only baseline gating, and SARIF 2.1.0 Code Scanning output.'
+description: 'Verify CUDA, HIP, PTX, AMDGPU, and Triton GPU kernels for bank conflicts, bounds, TMA/TMEM, and layout bugs with Lean 4.'
 
 branding:
   icon: 'shield'
