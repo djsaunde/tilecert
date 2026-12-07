@@ -712,16 +712,25 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
     while i < len(argv):
         a = argv[i]
         if a == "--":
-            comp_args.extend(argv[i + 1 :]); break
+            comp_args.extend(argv[i + 1 :])
+            break
         if a in ("--real-nvcc", "--real-hipcc") and i + 1 < len(argv):
-            real_bin = argv[i + 1]; i += 2; continue
+            real_bin = argv[i + 1]
+            i += 2
+            continue
         if a == "--report-dir" and i + 1 < len(argv):
-            report_dir = argv[i + 1]; i += 2; continue
+            report_dir = argv[i + 1]
+            i += 2
+            continue
         if a == "--strict":
-            strict = True; i += 1; continue
+            strict = True
+            i += 1
+            continue
         if a in ("--lean", "--no-smem-sites"):
-            i += 1; continue
-        comp_args.append(a); i += 1
+            i += 1
+            continue
+        comp_args.append(a)
+        i += 1
 
     cands = ("hipcc", "/opt/rocm/bin/hipcc") if is_hip else ("nvcc", "/usr/local/cuda/bin/nvcc")
     tool = real_bin or _find_tool(env_key, cands)
@@ -744,9 +753,11 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
     skip_next = False
     for a in comp_args:
         if skip_next:
-            skip_next = False; continue
+            skip_next = False
+            continue
         if a in ("-o", "--output-file", "-MF", "-MT", "-MQ"):
-            skip_next = True; continue
+            skip_next = True
+            continue
         if a in ("-c", "-S", "-ptx", "--ptx", "-cubin", "--cubin", "-fatbin", "--genco", "-fgpu-rdc", "-dc", "-rdc=true"):
             continue
         if a.startswith("-o"):
@@ -800,9 +811,11 @@ def _first_positional(argv: List[str]) -> Optional[str]:
         if a == "--":
             return argv[i + 1] if i + 1 < len(argv) else None
         if a in val_flags:
-            i += 2; continue
+            i += 2
+            continue
         if a.startswith("-"):
-            i += 1; continue
+            i += 1
+            continue
         return a
     return None
 

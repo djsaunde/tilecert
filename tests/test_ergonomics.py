@@ -70,7 +70,7 @@ module attributes {"ttg.num-warps" = 4 : i32, "ttg.threads-per-warp" = 32 : i32,
 """
 
 
-def test_ptx_suggest_fix_json_and_lean_cert(tmp_path: Path) -> None:
+def test_ptx_suggest_fix_json_and_lean_cert(tmp_path: Path, verify_lean_cert) -> None:
     ptx = tmp_path / "conflict.ptx"
     cert = tmp_path / "FixCert.lean"
     ptx.write_text(CONFLICT_PTX)
@@ -84,18 +84,11 @@ def test_ptx_suggest_fix_json_and_lean_cert(tmp_path: Path) -> None:
     assert len(fixes) == 2, data
     assert "PAD_ROW_STRIDE(+4B" in fixes[0]["fix"]
     assert cert.is_file()
-    cert_txt = cert.read_text()
+    cert_txt = verify_lean_cert(cert)
     assert "k0_pc4_suggested_pad_bcf" in cert_txt
-    code_lines = [ln for ln in cert_txt.splitlines() if not ln.strip().startswith(("--", "/-", "Zero"))]
-    code_blob = "\n".join(code_lines)
-    assert "sorry" not in code_blob and "native_decide" not in code_blob
-
-    # Independently kernel-check emitted Lean 4 fix certificate
-    chk = subprocess.run(["lake", "env", "lean", str(cert)], cwd=str(REPO_ROOT), text=True, capture_output=True)
-    assert chk.returncode == 0, chk.stdout + chk.stderr
 
 
-def test_amd_suggest_fix_json_and_lean_cert(tmp_path: Path) -> None:
+def test_amd_suggest_fix_json_and_lean_cert(tmp_path: Path, verify_lean_cert) -> None:
     asm = tmp_path / "conflict.s"
     cert = tmp_path / "AmdFixCert.lean"
     asm.write_text(CONFLICT_AMD_S)
@@ -109,14 +102,8 @@ def test_amd_suggest_fix_json_and_lean_cert(tmp_path: Path) -> None:
     fixes = data.get("suggested_fixes") or []
     assert len(fixes) >= 1, data
     assert cert.is_file()
-    cert_txt = cert.read_text()
+    cert_txt = verify_lean_cert(cert)
     assert "suggested_fix_bcf" in cert_txt
-    code_lines = [ln for ln in cert_txt.splitlines() if not ln.strip().startswith(("--", "/-", "Zero"))]
-    code_blob = "\n".join(code_lines)
-    assert "sorry" not in code_blob and "native_decide" not in code_blob
-
-    chk = subprocess.run(["lake", "env", "lean", str(cert)], cwd=str(REPO_ROOT), text=True, capture_output=True)
-    assert chk.returncode == 0, chk.stdout + chk.stderr
 
 
 def test_one_command_audit_cu_and_hip_with_dwarf_sarif(tmp_path: Path) -> None:
@@ -249,7 +236,8 @@ def test_hipcc_wrapper_and_github_action_exist() -> None:
 
 def _run_action_audit_step(tmp_path: Path, env_overrides: dict) -> tuple[subprocess.CompletedProcess, dict]:
     """Extract and run the exact embedded Python audit script from action.yml."""
-    import re, textwrap
+    import re
+    import textwrap
     txt = (REPO_ROOT / "action.yml").read_text()
     m = re.search(r"python3 - <<'PYEOF'\n(.*?)\n\s*PYEOF", txt, flags=re.S)
     assert m, "Could not locate embedded Python block in action.yml"

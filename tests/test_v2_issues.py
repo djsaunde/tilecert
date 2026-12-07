@@ -10,13 +10,11 @@ End-to-end regression & verification suite for TileCert v0.2 / v2 issues (#11–
 """
 
 import json
-import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LEAN_CLI = REPO_ROOT / ".lake" / "build" / "bin" / "tilecert-lean"
@@ -32,34 +30,6 @@ def _run_lean(args, stdin_text=None):
         capture_output=True,
         cwd=str(REPO_ROOT),
     )
-
-
-def _check_lean_file(path: Path):
-    import re
-    txt = path.read_text()
-    stripped = re.sub(r"/-.*?-/", "", txt, flags=re.S)
-    stripped = "\n".join(ln.split("--")[0] for ln in stripped.splitlines())
-    for forbidden in ("sorry", "admit", "native_decide"):
-        assert not re.search(rf"\b{forbidden}\b", stripped), f"Forbidden token '{forbidden}' in emitted cert {path}"
-    ns_m = re.search(r"^namespace\s+([A-Za-z0-9_.]+)", stripped, flags=re.M)
-    ns_prefix = f"{ns_m.group(1)}." if ns_m else ""
-    thms = re.findall(r"^theorem\s+([A-Za-z0-9_']+)", stripped, flags=re.M)
-    assert thms, f"No theorems found in emitted cert {path}"
-    check_path = path.with_suffix(".axiom_check.lean")
-    axiom_cmds = "\n".join(f"#print axioms {ns_prefix}{t}" for t in thms)
-    check_path.write_text(txt + "\n" + axiom_cmds + "\n")
-    r = subprocess.run(
-        ["lake", "env", "lean", str(check_path)],
-        text=True,
-        capture_output=True,
-        cwd=str(REPO_ROOT),
-    )
-    assert r.returncode == 0, f"lake env lean failed on {path}:\nstdout:\n{r.stdout}\nstderr:\n{r.stderr}"
-    allowed = {"propext", "Classical.choice", "Quot.sound"}
-    for ln in r.stdout.splitlines():
-        if "depends on axioms:" in ln:
-            axs = {a.strip() for a in ln.split("[", 1)[1].split("]", 1)[0].split(",") if a.strip()}
-            assert axs <= allowed, f"Unexpected non-standard axioms in {path}: {axs - allowed}\n{ln}"
 
 
 # ---------------------------------------------------------------------------
@@ -192,7 +162,7 @@ lds_oob_kernel:
 # ---------------------------------------------------------------------------
 
 
-def test_issue12_ptx_and_amd_emit_cert_compiles_with_lean(tmp_path):
+def test_issue12_ptx_and_amd_emit_cert_compiles_with_lean(tmp_path, verify_lean_cert):
     ptx_src = """.version 8.5
 .target sm_90a
 .address_size 64
@@ -212,7 +182,7 @@ def test_issue12_ptx_and_amd_emit_cert_compiles_with_lean(tmp_path):
     ptx_cert_txt = ptx_cert.read_text()
     assert "import TileCert.Isa.Soundness" in ptx_cert_txt
     assert "ptx_ast_cert_theorem" in ptx_cert_txt
-    _check_lean_file(ptx_cert)
+    verify_lean_cert(ptx_cert)
 
     amd_src = """.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
 .text
@@ -231,7 +201,7 @@ cert_clean_amd:
     amd_cert_txt = amd_cert.read_text()
     assert "import TileCert.Isa.Soundness" in amd_cert_txt
     assert "amd_ast_cert_theorem" in amd_cert_txt
-    _check_lean_file(amd_cert)
+    verify_lean_cert(amd_cert)
 
     # Explicit `(base : Nat) (hBase : base % 128 = 0)` hypothesis when a dynamic 128B-aligned base pointer is used
     ptx_base_src = """.version 8.5
@@ -257,7 +227,7 @@ cert_clean_amd:
     assert r_base.returncode == 0, f"{r_base.stdout}\n{r_base.stderr}"
     base_txt = base_cert.read_text()
     assert "(base : Nat) (hBase : base % 128 = 0)" in base_txt, base_txt
-    _check_lean_file(base_cert)
+    verify_lean_cert(base_cert)
 
     # `--strict` fails closed when an SMEM site uses an unmodeled/unsliced dynamic address
     ptx_unsliced = """.version 8.5
@@ -397,7 +367,7 @@ cdna4_async_lds_and_tr:
 # ---------------------------------------------------------------------------
 
 
-def test_issue15_cdna4_optimize_emits_compilable_hip_and_lean(tmp_path):
+def test_issue15_cdna4_optimize_emits_compilable_hip_and_lean(tmp_path, verify_lean_cert):
     hpp_out = tmp_path / "cdna4_tile.hpp"
     lean_out = tmp_path / "Cdna4TileCert.lean"
     r = _run_lean([
@@ -429,7 +399,7 @@ def test_issue15_cdna4_optimize_emits_compilable_hip_and_lean(tmp_path):
         assert rc.returncode == 0, f"g++ failed on {hpp_out}:\n{rc.stderr}"
 
     # Check emitted Lean 4 proof certificate compiles cleanly under `lake env lean`
-    _check_lean_file(lean_out)
+    verify_lean_cert(lean_out)
 
     # Also test dual cdna3+cdna4 target on 256B rows
     r_dual = _run_lean([

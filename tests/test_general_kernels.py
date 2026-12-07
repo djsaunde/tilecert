@@ -12,11 +12,9 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 from pathlib import Path
 
-import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 LEAN_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-lean"
@@ -34,45 +32,11 @@ def run_cli(*args: str, stdin_text: str | None = None) -> subprocess.CompletedPr
     )
 
 
-def verify_lean_cert_and_axioms(cert_path: Path) -> str:
-    """Compile an emitted Lean certificate and assert ONLY standard Lean axioms are used."""
-    text = cert_path.read_text()
-    thms = re.findall(r"^theorem\s+([A-Za-z0-9_']+)", text, flags=re.MULTILINE)
-    assert thms, f"No theorems found in {cert_path}"
-    ns_m = re.search(r"^namespace\s+([A-Za-z0-9_.]+)", text, flags=re.MULTILINE)
-    ns = ns_m.group(1) if ns_m else ""
-    check_file = cert_path.with_name(cert_path.stem + "_axiom_check.lean")
-    axiom_lines = [
-        f"#print axioms {ns}.{t}" if ns else f"#print axioms {t}" for t in thms
-    ]
-    check_file.write_text(text + "\n" + "\n".join(axiom_lines) + "\n")
-    res = subprocess.run(
-        ["lake", "env", "lean", str(check_file)],
-        capture_output=True,
-        text=True,
-        cwd=ROOT,
-        timeout=120,
-    )
-    assert res.returncode == 0, f"Cert check failed:\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    assert "sorry" not in res.stdout.lower() and "sorry" not in res.stderr.lower()
-    for t in thms:
-        fq = f"{ns}.{t}" if ns else t
-        m = re.search(rf"'{re.escape(fq)}' depends on axioms: \[([^\]]*)\]", res.stdout)
-        if m:
-            used = {a.strip() for a in m.group(1).split(",") if a.strip()}
-            assert used <= STD_AXIOMS, f"Non-standard axioms for {fq}: {used}"
-        else:
-            assert f"'{fq}' does not depend on any axioms" in res.stdout, (
-                f"Missing #print axioms output for {fq}:\n{res.stdout}"
-            )
-    return text
-
-
 # ---------------------------------------------------------------------------
 # Slice 1: Shared-memory atomics, cp.async, cvta.shared generic SMEM, --strict
 # ---------------------------------------------------------------------------
 
-def test_ptx_smem_atomics_serialization_and_cert(tmp_path: Path) -> None:
+def test_ptx_smem_atomics_serialization_and_cert(tmp_path: Path, verify_lean_cert) -> None:
     ptx = """
 .version 8.5
 .target sm_90a
@@ -110,7 +74,7 @@ def test_ptx_smem_atomics_serialization_and_cert(tmp_path: Path) -> None:
     assert k["smem_site_reports"][0]["max_way"] == 32
     assert k["smem_site_reports"][1]["bank_conflict_free"] is True
     assert k["errors"] == []
-    cert_txt = verify_lean_cert_and_axioms(cert)
+    cert_txt = verify_lean_cert(cert)
     assert ".atomic" in cert_txt
 
 
@@ -166,7 +130,7 @@ def test_ptx_cp_async_and_cvta_shared_and_strict_generic() -> None:
     assert any("unresolved generic" in e for e in k2["errors"])
 
 
-def test_amd_lds_atomics_and_strict_flat(tmp_path: Path) -> None:
+def test_amd_lds_atomics_and_strict_flat(tmp_path: Path, verify_lean_cert) -> None:
     asm = """
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
 .globl amd_hist_atomic
@@ -198,7 +162,7 @@ amd_hist_atomic:
     assert k["lds_site_reports"][0]["bank_conflict_free"] is False
     assert k["lds_site_reports"][0]["max_way"] == 32
     assert k["lds_site_reports"][1]["bank_conflict_free"] is True
-    cert_txt = verify_lean_cert_and_axioms(cert)
+    cert_txt = verify_lean_cert(cert)
     assert ".atomic" in cert_txt
 
     asm_flat = """
@@ -300,7 +264,7 @@ amd_general_ops:
 # Slice 3: User --assume preconditions & explicit Lean cert hypotheses
 # ---------------------------------------------------------------------------
 
-def test_ptx_assume_const_and_aligned_with_cert(tmp_path: Path) -> None:
+def test_ptx_assume_const_and_aligned_with_cert(tmp_path: Path, verify_lean_cert) -> None:
     ptx = """
 .version 8.5
 .target sm_90a
@@ -339,12 +303,12 @@ def test_ptx_assume_const_and_aligned_with_cert(tmp_path: Path) -> None:
     assert k["smem_sites_verified_bcf"] == 1
     assert "stride=4" in k["assumptions"]
     assert "base_ptr%128=0" in k["assumptions"]
-    cert_txt = verify_lean_cert_and_axioms(cert)
+    cert_txt = verify_lean_cert(cert)
     assert "assume_stride = 4" in cert_txt
     assert "assume_base_ptr % 128 = 0" in cert_txt
 
 
-def test_amd_assume_const_and_aligned_with_cert(tmp_path: Path) -> None:
+def test_amd_assume_const_and_aligned_with_cert(tmp_path: Path, verify_lean_cert) -> None:
     asm = """
 .amdgcn_target "amdgcn-amd-amdhsa--gfx950"
 .globl amd_dynamic_stride
@@ -378,7 +342,7 @@ amd_dynamic_stride:
     assert k["lds_sites_verified_bcf"] == 1
     assert "s4=4" in k["assumptions"]
     assert "s6%256=0" in k["assumptions"]
-    cert_txt = verify_lean_cert_and_axioms(cert)
+    cert_txt = verify_lean_cert(cert)
     assert "assume_s4 = 4" in cert_txt
     assert "assume_s6 % 256 = 0" in cert_txt
 
@@ -387,7 +351,7 @@ amd_dynamic_stride:
 # Slice 4: Arbitrary-depth 3+ nested affine loops & AMDGPU diamond CFG join
 # ---------------------------------------------------------------------------
 
-def test_ptx_three_nested_affine_loops_and_nloop_cert(tmp_path: Path) -> None:
+def test_ptx_three_nested_affine_loops_and_nloop_cert(tmp_path: Path, verify_lean_cert) -> None:
     ptx = """
 .version 8.5
 .target sm_90a
@@ -435,7 +399,7 @@ L_inner:
     s = k["smem_site_reports"][0]
     assert len(s["iv_strides"]) == 3
     assert set(s["iv_strides"]) == {32, 64, 128}
-    cert_txt = verify_lean_cert_and_axioms(cert)
+    cert_txt = verify_lean_cert(cert)
     assert "maskedBankConflictFree_affineList_of_check" in cert_txt
 
 
@@ -493,7 +457,7 @@ amd_diamond_diverge:
     assert k_div["lds_sites_sliced"] == 0
 
 
-def test_amd_three_nested_affine_loops_and_nloop_cert(tmp_path: Path) -> None:
+def test_amd_three_nested_affine_loops_and_nloop_cert(tmp_path: Path, verify_lean_cert) -> None:
     asm = """
 .amdgcn_target "amdgcn-amd-amdhsa--gfx942"
 .globl amd_triple_loop
@@ -531,7 +495,7 @@ amd_triple_loop:
     s = k["lds_site_reports"][0]
     assert len(s["iv_strides"]) == 3
     assert set(s["iv_strides"]) == {64, 128, 256}
-    cert_txt = verify_lean_cert_and_axioms(cert)
+    cert_txt = verify_lean_cert(cert)
     assert "maskedAmdLdsConflictFree_affineList_of_check" in cert_txt
 
 

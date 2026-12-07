@@ -11,7 +11,6 @@ against `.lake/build/bin/tilecert-oracle` (`sf_offset`).
 
 from __future__ import annotations
 
-import os
 import random
 import subprocess
 import sys

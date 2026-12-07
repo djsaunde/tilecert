@@ -10,11 +10,9 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 from pathlib import Path
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 TILECERT_BIN = REPO_ROOT / ".lake" / "build" / "bin" / "tilecert-lean"
@@ -309,41 +307,14 @@ module attributes {"ttg.target" = "cuda:100"} {
     assert any("exceeds" in e or "limit 512" in e for e in data["errors"])
 
 
-def test_ttgir_emit_cert_typechecks_in_lean(tmp_path: Path):
+def test_ttgir_emit_cert_typechecks_in_lean(tmp_path: Path, verify_lean_cert):
     cert_path = tmp_path / "TtgirCert.lean"
     res = _run_cli(
         ["audit-ttgir", "-", "--emit-cert", str(cert_path), "--json"],
         stdin_text=BLACKWELL_TTGIR,
     )
     assert res.returncode == 0, res.stderr or res.stdout
-    cert_txt = cert_path.read_text(encoding="utf-8")
-    assert "sorry" not in cert_txt
+    cert_txt = verify_lean_cert(cert_path)
     assert "theorem ttgir_shared_valid_1" in cert_txt
     assert "theorem ttgir_shared_bcf_1" in cert_txt
     assert "theorem ttgir_tmem_valid_1" in cert_txt
-
-    # Independently check the emitted certificate with the Lean 4 kernel + standard axioms only
-    import re
-    thms = re.findall(r"^theorem\s+([A-Za-z0-9_']+)", cert_txt, flags=re.M)
-    assert thms
-    ns_m = re.search(r"^namespace\s+([A-Za-z0-9_.]+)", cert_txt, flags=re.M)
-    ns_prefix = f"{ns_m.group(1)}." if ns_m else ""
-    ax_path = tmp_path / "TtgirCertAxioms.lean"
-    ax_path.write_text(cert_txt + "\n" + "\n".join(f"#print axioms {ns_prefix}{t}" for t in thms) + "\n", encoding="utf-8")
-    env = os.environ.copy()
-    elan_bin = str(Path.home() / ".elan" / "bin")
-    env["PATH"] = elan_bin + ":" + env.get("PATH", "")
-    chk = subprocess.run(
-        ["lake", "env", "lean", str(ax_path)],
-        cwd=str(REPO_ROOT),
-        env=env,
-        text=True,
-        capture_output=True,
-        timeout=120,
-    )
-    assert chk.returncode == 0, f"Lean failed to check emitted TTGIR cert:\n{chk.stdout}\n{chk.stderr}"
-    allowed = {"propext", "Classical.choice", "Quot.sound"}
-    for ln in chk.stdout.splitlines():
-        if "depends on axioms:" in ln:
-            axs = {a.strip() for a in ln.split("[", 1)[1].split("]", 1)[0].split(",") if a.strip()}
-            assert axs <= allowed, f"Non-standard axioms in TtgirCert: {axs - allowed}\n{ln}"

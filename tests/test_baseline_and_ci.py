@@ -16,7 +16,6 @@ import pytest
 
 from tilecert.baseline import (
     BASELINE_SCHEMA_VERSION,
-    FindingKey,
     diff_against_baseline,
     extract_findings,
     findings_to_sarif,

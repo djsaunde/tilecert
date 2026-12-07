@@ -8,9 +8,7 @@ End-to-end integration tests for the TileCert Real-Kernel Bridge:
   - Host-only C++20 compilation (`g++ -std=c++20 -O2 -Wall -Werror`) & runtime parity check
 """
 
-import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest

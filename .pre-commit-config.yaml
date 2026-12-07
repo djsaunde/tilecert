@@ -1,0 +1,33 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        exclude: ^third_party/
+      - id: end-of-file-fixer
+        exclude: ^third_party/
+      - id: check-yaml
+        exclude: ^third_party/
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=500"]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.11.4
+    hooks:
+      - id: ruff
+        args: ["--fix"]
+        files: ^(tilecert|tests|scripts)/.*\.py$
+
+  - repo: local
+    hooks:
+      - id: lean-hygiene
+        name: Lean 4 hygiene (no sorry / admit / native_decide / custom axiom)
+        entry: python3 scripts/check_lean_hygiene.py
+        language: system
+        files: ^(TileCert/.*|TileCertCLI|Main)\.lean$
+      - id: shell-syntax
+        name: Shell wrapper syntax check (bash -n)
+        entry: bash -n
+        language: system
+        files: ^scripts/tilecert-(nvcc|hipcc)$

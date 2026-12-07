@@ -3,7 +3,19 @@ name: TileCert CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'LICENSE'
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'README.md'
+      - 'LICENSE'
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   verify:
@@ -11,52 +23,50 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Install clang & Python test tools
+      - name: Install clang, shellcheck & Python tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq clang llvm
-          python3 -m pip install --break-system-packages pytest
+          sudo apt-get install -y -qq clang llvm shellcheck
+          python3 -m pip install --break-system-packages pytest ruff
+
+      - name: Lint Python, Lean hygiene & shell wrappers
+        run: |
+          make lint PYTHON=python3
+          shellcheck scripts/tilecert-nvcc scripts/tilecert-hipcc
+
+      - name: Cache elan toolchain
+        id: cache-elan
+        uses: actions/cache@v4
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
 
       - name: Install elan & Lean toolchain
         run: |
-          curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> $GITHUB_PATH
+          if [ ! -x "$HOME/.elan/bin/lake" ]; then
+            curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          fi
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Build Lean 4 library & native CLIs
-        run: LEAN_NUM_THREADS=2 lake build
+      - name: Cache .lake/build
+        uses: actions/cache@v4
+        with:
+          path: .lake/build
+          key: lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'TileCert/**/*.lean', 'TileCertCLI.lean', 'Main.lean') }}
+          restore-keys: |
+            lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean') }}
+
+      - name: Build Lean 4 library & native CLIs (zero warnings)
+        run: |
+          set -euo pipefail
+          LEAN_NUM_THREADS=2 lake build 2>&1 | tee /tmp/lake_build.log
+          if grep -E '(^| )warning:' /tmp/lake_build.log; then
+            echo "FAIL: lake build emitted warnings"
+            exit 1
+          fi
 
       - name: Audit zero sorry / admit / axiom / native_decide & standard axioms
-        run: |
-          python3 - << 'EOF'
-          import glob, re, subprocess
-          bad = []
-          decls = []
-          for p in sorted(glob.glob("TileCert/**/*.lean", recursive=True) + ["TileCertCLI.lean", "Main.lean"]):
-              txt = open(p).read()
-              stripped = re.sub(r"/-.*?-/", "", txt, flags=re.S)
-              stripped = "\n".join(ln.split("--")[0] for ln in stripped.splitlines())
-              for idx, ln in enumerate(stripped.splitlines(), 1):
-                  if re.search(r"\b(sorry|admit|native_decide)\b", ln) or re.match(r"^\s*axiom\b", ln):
-                      bad.append(f"{p}:{idx}: {ln.strip()}")
-              if p.startswith("TileCert/"):
-                  ns = []
-                  for ln in txt.splitlines():
-                      m_ns = re.match(r"^\s*namespace\s+([A-Za-z0-9_.]+)", ln)
-                      if m_ns:
-                          ns.append(m_ns.group(1))
-                      m_end = re.match(r"^\s*end\s+([A-Za-z0-9_.]+)", ln)
-                      if m_end and ns:
-                          ns.pop()
-                      m_th = re.match(r"^\s*(?:@\[[^\]]+\]\s*)?(?:theorem|lemma)\s+([A-Za-z0-9_']+)", ln)
-                      if m_th:
-                          decls.append(".".join(ns + [m_th.group(1)]) if ns else m_th.group(1))
-          assert not bad, "\n".join(bad)
-          lean_src = "import TileCert\n" + "\n".join(f"#print axioms {d}" for d in decls) + "\n"
-          res = subprocess.run(["lake", "env", "lean", "--stdin"], input=lean_src, text=True, capture_output=True, check=True)
-          for tok in ("sorryAx", "Lean.ofReduceBool", "Lean.trustCompiler"):
-              assert tok not in res.stdout, f"Forbidden axiom {tok} found!"
-          print(f"PASS: 0 forbidden constructs, {len(decls)} theorems use standard Lean axioms only")
-          EOF
+        run: python3 scripts/check_lean_hygiene.py --axioms
 
       - name: Install Python package & run pytest suite
         run: |

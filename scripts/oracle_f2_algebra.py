@@ -19,7 +19,6 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "third_party" / "cute-ref"))
 
-import pycute  # noqa: E402
 from pycute import F2, Layout, coalesce, composition, right_inverse, size  # noqa: E402
 
 ORACLE_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-oracle"

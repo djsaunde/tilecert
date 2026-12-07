@@ -167,7 +167,7 @@ def test_unified_tilecert_check_cli(tmp_path: Path):
         assert r.returncode == exp_rc, f"args={args} rc={r.returncode} stdout={r.stdout} stderr={r.stderr}"
 
 
-def test_tilecert_optimize_end_to_end(tmp_path: Path):
+def test_tilecert_optimize_end_to_end(tmp_path: Path, verify_lean_cert):
     hpp_out = tmp_path / "opt_sw128.hpp"
     lean_out = tmp_path / "opt_sw128.lean"
     r1 = subprocess.run(
@@ -184,8 +184,7 @@ def test_tilecert_optimize_end_to_end(tmp_path: Path):
     assert "STATUS=OPTIMIZED" in r1.stdout and "ORIG_MAX_WAY=8" in r1.stdout and "NEW_MAX_WAY=1" in r1.stdout
     assert "SWIZZLE=Swizzle<3,4,3>" in r1.stdout and hpp_out.exists() and lean_out.exists()
 
-    r_lean = subprocess.run(["lake", "env", "lean", str(lean_out)], cwd=REPO_ROOT, text=True, capture_output=True)
-    assert r_lean.returncode == 0, f"Emitted Lean cert failed:\n{r_lean.stdout}\n{r_lean.stderr}"
+    verify_lean_cert(lean_out)
 
     r2 = subprocess.run(
         [sys.executable, "-m", "tilecert.cli", "optimize", "--rows", "32", "--cols", "32", "--elem-bytes", "4", "--arch", "sm80", "--width", "b32"],
@@ -213,7 +212,7 @@ def test_tilecert_optimize_end_to_end(tmp_path: Path):
     assert r3.returncode == 0 and "verified_fixes=1" in r3.stdout and "Swizzle<3,4,3>" in r3.stdout
 
 
-def test_native_lean_audit_ptx_zero_python_tcb(tmp_path: Path):
+def test_native_lean_audit_ptx_zero_python_tcb(tmp_path: Path, verify_lean_cert):
     ptx_file = tmp_path / "native_ptx_audit.ptx"
     ptx_file.write_text(""".version 8.7
 .target sm_100a
@@ -264,10 +263,8 @@ $L_LOOP:
     cert_path = tmp_path / "PtxAuditCert.lean"
     r_cert = _run_lean(["audit-ptx", str(ptx_file), "--arch", "sm_100a", "--emit-cert", str(cert_path)])
     assert r_cert.returncode == 1 and cert_path.exists()
-    cert_txt = cert_path.read_text()
-    assert "MaskedBankConflictFree" in cert_txt and "sorry" not in cert_txt.replace("Zero `sorry`", "")
-    r_lean = subprocess.run(["lake", "env", "lean", str(cert_path)], cwd=REPO_ROOT, capture_output=True, text=True)
-    assert r_lean.returncode == 0, f"Emitted PTX cert failed:\n{r_lean.stdout}\n{r_lean.stderr}"
+    cert_txt = verify_lean_cert(cert_path)
+    assert "MaskedBankConflictFree" in cert_txt
 
 
 def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path: Path):

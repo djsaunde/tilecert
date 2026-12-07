@@ -37,3 +37,13 @@ include = ["tilecert*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+exclude = ["third_party", ".lake", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+# E501: long inline PTX/ASM/TTGIR fixtures; E741: math/layout names (l, I, O)
+ignore = ["E501", "E741"]

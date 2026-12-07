@@ -9,7 +9,6 @@ validation rules in Python and cross-checks 2,000+ randomized & structured cases
 against the compiled Lean executable `.lake/build/bin/tilecert-oracle`.
 """
 
-import os
 import random
 import subprocess
 import sys
