@@ -183,7 +183,6 @@ runs:
             return m.group(1) if m else "sm_100a"
 
         reports = []
-        all_fixes = []
         with tempfile.TemporaryDirectory(prefix="tilecert_action_") as tmpdir:
             for idx, fp in enumerate(matched_files):
                 low = fp.lower()
@@ -256,8 +255,6 @@ runs:
                 for k in rep.get("kernels", []):
                     if isinstance(k, dict) and not k.get("source"):
                         k["source"] = fp
-                for fx in rep.get("suggested_fixes") or []:
-                    all_fixes.append((fp, fx))
                 reports.append(rep)
 
         if baseline_path:
@@ -268,7 +265,7 @@ runs:
         else:
             baseline_data = {"findings": []}
 
-        diff = diff_against_baseline(reports, baseline_data)
+        diff = diff_against_baseline(reports, baseline_data, hot_only=hot_only)
         new_findings = diff["new_findings"]
         resolved_findings = diff["resolved_findings"]
         unchanged_count = diff["unchanged_count"]

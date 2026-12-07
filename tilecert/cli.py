@@ -614,7 +614,7 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
 
     if args.baseline:
         from tilecert.baseline import diff_against_baseline, findings_to_sarif, load_baseline
-        diff = diff_against_baseline(all_json, load_baseline(args.baseline))
+        diff = diff_against_baseline(all_json, load_baseline(args.baseline), hot_only=args.hot_only)
         if args.sarif:
             Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
             Path(args.sarif).write_text(json.dumps(findings_to_sarif(diff["new_findings"]), indent=2))

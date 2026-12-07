@@ -22,6 +22,7 @@ _RULES: Dict[str, Tuple[str, str, str]] = {
     "alignment_trap":   ("tilecert/alignment-trap",   "error",   "Misaligned shared-memory / LDS vector access"),
     "write_race":       ("tilecert/write-race",       "error",   "Intra-warp / wavefront write-write data race"),
     "tmem_error":       ("tilecert/tmem-error",       "error",   "Blackwell tcgen05 TMEM packing or column-bounds error"),
+    "invalid_swizzle":  ("tilecert/invalid-swizzle",  "error",   "Invalid shared-memory swizzle or layout encoding"),
     "smem_limit":       ("tilecert/smem-limit",       "error",   "Static shared-memory / LDS exceeds hardware capacity"),
     "arch_error":       ("tilecert/arch-error",       "error",   "Instruction unsupported on target GPU architecture"),
     "kernel_error":     ("tilecert/kernel-error",     "error",   "TileCert kernel memory-layout error"),
@@ -116,11 +117,18 @@ def _finding(
     return out
 
 
-def _extract_kernel(k: Dict[str, Any], default_src: Optional[str]) -> List[Dict[str, Any]]:
+def _extract_kernel(
+    k: Dict[str, Any],
+    default_src: Optional[str],
+    *,
+    hot_only: bool = False,
+    fixes_by_site: Optional[Dict[Tuple[str, Optional[int], str], str]] = None,
+) -> List[Dict[str, Any]]:
     kname = str(k.get("name") or k.get("kernel_name") or "<unknown>")
     src = _norm_path(k.get("source") or default_src)
     out: List[Dict[str, Any]] = []
     emitted_pcs: set[Tuple[str, int]] = set()
+    fixes_map = fixes_by_site or {}
 
     sites = k.get("smem_site_reports") or k.get("lds_site_reports") or k.get("sites") or []
     for s in sites:
@@ -141,9 +149,12 @@ def _extract_kernel(k: Dict[str, Any], default_src: Optional[str]) -> List[Dict[
             _to_int(s.get("excess_stall_cycles")),
         )
         if mw > 1 or stalls > 0 or s.get("bank_conflict_free") is False:
-            out.append(_finding(kname, "bank_conflict", op, sig,
-                f"[{kname}] {mw}-way bank conflict at `{op}` (stalls={stalls})",
-                source_file=sf, source_line=sl, impact_tier=tier, pc=pc))
+            if not (hot_only and s.get("in_loop") is False):
+                fix_txt = fixes_map.get((kname, pc, op)) or fixes_map.get((kname, None, op))
+                fix_sfx = f" | suggested fix: {fix_txt}" if fix_txt else ""
+                out.append(_finding(kname, "bank_conflict", op, sig,
+                    f"[{kname}] {mw}-way bank conflict at `{op}` (stalls={stalls}){fix_sfx}",
+                    source_file=sf, source_line=sl, impact_tier=tier, pc=pc))
             if pc is not None:
                 emitted_pcs.add(("bank_conflict", pc))
 
@@ -198,16 +209,87 @@ def _extract_kernel(k: Dict[str, Any], default_src: Optional[str]) -> List[Dict[
     return out
 
 
-def extract_findings(report: Union[Dict[str, Any], List[Any], None]) -> List[Dict[str, Any]]:
+def _extract_ttgir(report: Dict[str, Any], default_src: Optional[str]) -> List[Dict[str, Any]]:
+    src = _norm_path(report.get("source") or default_src)
+    out: List[Dict[str, Any]] = []
+    for a in report.get("shared_allocs") or []:
+        if not isinstance(a, dict):
+            continue
+        kname = str(a.get("kernel") or "<ttgir>")
+        enc = str(a.get("encoding_name") or a.get("encoding_kind") or "shared_alloc")
+        shape = a.get("shape_per_cta") or a.get("shape") or []
+        sig = f"{enc}:shape={shape}"
+        ln = a.get("line") if isinstance(a.get("line"), int) else None
+        if a.get("valid") is False:
+            out.append(_finding(kname, "invalid_swizzle", enc, sig,
+                f"[{kname}] invalid TTGIR shared encoding `{enc}` (shape={shape})",
+                source_file=src, source_line=ln))
+        elif a.get("bank_conflict_free") is False:
+            stalls = _to_int(a.get("stall_metric"))
+            out.append(_finding(kname, "bank_conflict", enc, sig,
+                f"[{kname}] TTGIR bank conflict on `{enc}` (shape={shape}, stalls={stalls})",
+                source_file=src, source_line=ln))
+    for t in report.get("tmem_allocs") or []:
+        if not isinstance(t, dict):
+            continue
+        if t.get("valid") is False:
+            kname = str(t.get("kernel") or "<ttgir>")
+            enc = str(t.get("encoding_name") or "tmem_alloc")
+            shape = t.get("shape") or []
+            ln = t.get("line") if isinstance(t.get("line"), int) else None
+            out.append(_finding(kname, "tmem_error", enc, f"{enc}:shape={shape}",
+                f"[{kname}] invalid TTGIR TMEM allocation `{enc}` (shape={shape})",
+                source_file=src, source_line=ln))
+    for err in report.get("errors") or []:
+        msg = str(err)
+        cat = _classify_err(msg)
+        sig = re.sub(r"\bline \d+\b", "line *", msg).strip()
+        out.append(_finding("<ttgir>", cat, "ttgir", sig, msg, source_file=src))
+    return out
+
+
+def _index_suggested_fixes(report: Dict[str, Any]) -> Dict[Tuple[str, Optional[int], str], str]:
+    fixes: Dict[Tuple[str, Optional[int], str], str] = {}
+    for fx in report.get("suggested_fixes") or []:
+        if not isinstance(fx, dict):
+            continue
+        kn = str(fx.get("kernel") or "")
+        op = str(fx.get("opcode") or "")
+        fix_str = str(fx.get("fix") or "")
+        pc = fx.get("pc") if isinstance(fx.get("pc"), int) else None
+        if kn and fix_str:
+            fixes[(kn, pc, op)] = fix_str
+            fixes.setdefault((kn, None, op), fix_str)
+    return fixes
+
+
+def extract_findings(
+    report: Union[Dict[str, Any], List[Any], None],
+    *,
+    hot_only: bool = False,
+) -> List[Dict[str, Any]]:
     if report is None:
         return []
     if isinstance(report, list):
         out: List[Dict[str, Any]] = []
         for item in report:
-            out.extend(extract_findings(item))
+            out.extend(extract_findings(item, hot_only=hot_only))
         return out
     if not isinstance(report, dict):
         return []
+    if isinstance(report.get("files"), list):
+        out = []
+        for entry in report["files"]:
+            if not isinstance(entry, dict):
+                continue
+            if isinstance(entry.get("report"), dict):
+                sub = dict(entry["report"])
+                if entry.get("source") and not sub.get("source"):
+                    sub["source"] = entry["source"]
+                out.extend(extract_findings(sub, hot_only=hot_only))
+            else:
+                out.extend(extract_findings(entry, hot_only=hot_only))
+        return out
     if isinstance(report.get("findings"), list):
         return [
             _finding(
@@ -223,24 +305,32 @@ def extract_findings(report: Union[Dict[str, Any], List[Any], None]) -> List[Dic
             )
             for f in report["findings"] if isinstance(f, dict)
         ]
+    if report.get("isa") == "ttgir" or "shared_allocs" in report or "tmem_allocs" in report:
+        return _extract_ttgir(report, report.get("source") or report.get("source_file"))
     if isinstance(report.get("kernels"), list):
-        src = report.get("source")
+        src = report.get("source") or report.get("source_file")
+        fixes_map = _index_suggested_fixes(report)
         out = []
         for k in report["kernels"]:
             if isinstance(k, dict):
-                out.extend(_extract_kernel(k, src))
+                out.extend(_extract_kernel(k, src, hot_only=hot_only, fixes_by_site=fixes_map))
         return out
     if "name" in report or "smem_site_reports" in report or "lds_site_reports" in report:
-        return _extract_kernel(report, report.get("source"))
+        return _extract_kernel(report, report.get("source") or report.get("source_file"), hot_only=hot_only, fixes_by_site=_index_suggested_fixes(report))
     return []
 
 
-def diff_against_baseline(current_report: Any, baseline_report: Any) -> Dict[str, Any]:
+def diff_against_baseline(
+    current_report: Any,
+    baseline_report: Any,
+    *,
+    hot_only: bool = False,
+) -> Dict[str, Any]:
     cur_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     base_groups: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
-    for f in extract_findings(current_report):
+    for f in extract_findings(current_report, hot_only=hot_only):
         cur_groups[f["key"]].append(f)
-    for f in extract_findings(baseline_report):
+    for f in extract_findings(baseline_report, hot_only=hot_only):
         base_groups[f["key"]].append(f)
 
     new_findings: List[Dict[str, Any]] = []
