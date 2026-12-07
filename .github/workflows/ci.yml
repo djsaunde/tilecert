@@ -36,7 +36,7 @@ jobs:
 
       - name: Cache elan toolchain
         id: cache-elan
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.elan
           key: elan-${{ runner.os }}-${{ hashFiles('lean-toolchain') }}
@@ -49,7 +49,7 @@ jobs:
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Cache .lake/build
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: .lake/build
           key: lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'TileCert/**/*.lean', 'TileCertCLI.lean', 'Main.lean') }}
