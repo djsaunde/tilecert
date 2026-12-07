@@ -1,20 +1,21 @@
 # Scope & Related Tools
 
-TileCert verifies **GPU memory layouts, warp/wavefront safety, hardware descriptors (TMA/TMEM), and silicon-calibrated bank conflicts/coalescing** across NVIDIA (`sm_80`–`sm_121a`), AMD CDNA3/CDNA4 (`gfx942`/`gfx950`), and Triton `.ttgir`—and synthesizes conflict-free layout rewrites with kernel-checked Lean 4 proofs (zero `sorry` or `native_decide`).
+TileCert is a zero-spec static verifier for **GPU memory layouts, hardware descriptors (TMA/TMEM), and silicon-calibrated bank conflicts and coalescing** across NVIDIA PTX (`sm_80`–`sm_121a`), AMD CDNA3/CDNA4 machine assembly (`gfx942`/`gfx950`), and Triton `.ttgir`. It also synthesizes conflict-free swizzles and padding with kernel-checked Lean 4 proofs (no `sorry` or `native_decide`).
 
-It intentionally does **not** try to replace full functional-equivalence provers or concurrent GPU memory-model checkers.
+It does not try to be a full functional-correctness prover or a CTA weak-memory concurrency checker.
 
-## Out of Scope (and What Covers It)
+## Related Tools & Overlap
 
-| Area | Why it's out of scope | Use instead |
+| Project | Where it overlaps | How it differs |
 |---|---|---|
-| **Functional correctness & FP accuracy** | TileCert proves memory-access properties, not that a GEMM/attention kernel computes the right floats. | [TensorLean](https://arxiv.org/abs/2612.05654), [Koska et al.](https://arxiv.org/html/2611.04447v1), [Tacit Research](https://tacitresearch.com/blog/proved-faster-machine-code/) |
-| **Inter-warp / CTA data races & weak memory models** | TileCert checks intra-warp/wavefront write collisions only, not arbitrary CTA/cluster thread interleavings. | [Koska et al.](https://arxiv.org/html/2611.04447v1), [TensorLean](https://arxiv.org/abs/2612.05654), [Meta `lean_kernel_verify`](https://github.com/facebookresearch/lean_kernel_verify) |
-| **NVIDIA PTX `mbarrier`, proxy fences, `wgmma` sync & deadlocks** | Already directly modeled by dedicated Lean 4 PTX verifiers (TileCert only checks `tcgen05` TMEM lifecycle/wait hazards and straight-line uninit reads). | [Koska et al.](https://arxiv.org/html/2611.04447v1), [TensorLean](https://arxiv.org/abs/2612.05654), [Meta `lean_kernel_verify`](https://github.com/facebookresearch/lean_kernel_verify) |
-| **Symbolic cost formulas for arbitrary data-dependent indexing** | TileCert handles arbitrary-depth affine loops (via GCD periodicity), symbolic aligned bases, and `--assume` preconditions, failing closed otherwise. | [Pico (POPL 2026)](https://doi.org/10.1145/3776693) |
-| **NVIDIA `ptxas` PTX → SASS lowering & local spills** | Trusted on NVIDIA in `v0.1.0` (phased `nvdisasm` spill/width check tracked in [#18](https://github.com/djsaunde/tilecert/issues/18)); AMD is already audited at machine ISA. | `nvdisasm`, `cuobjdump`, `ncu` |
-| **Wall-clock speed, occupancy & register pressure** | Removing bank conflicts can still slow a kernel down if a rewrite adds ALU or loop overhead—always benchmark on hardware. | `ncu`, `rocprofv3` |
+| [Pico (POPL 2026)](https://doi.org/10.1145/3776693) | Formally verified (Rocq) warp-level bank-conflict and coalescing analysis. | Derives symbolic cost formulas for parametric loops and divergent control flow; TileCert targets production NVIDIA PTX, AMD CDNA3/CDNA4 `.s`, Triton `.ttgir`, TMA/TMEM descriptors, and conflict-free rewrite synthesis. |
+| [Meta `lean_kernel_verify`](https://github.com/facebookresearch/lean_kernel_verify) | CPU-only Lean 4 PTX slicing for bounds/wrapping and Blackwell `tcgen05` TMEM/TMA hazards. | Checks inter-warp hangs, `mbarrier` protocols, exact-once writes, and cross-role barrier ordering on concrete per-input traces; does not check bank conflicts, coalescing, AMD, or synthesize layouts. |
+| [TensorLean](https://arxiv.org/abs/2612.05654) & [Koska et al.](https://arxiv.org/html/2611.04447v1) | Lean 4 PTX formalization catching OOB accesses, uninitialized reads, and TMEM wait hazards. | Prove full functional correctness, FP accuracy, and CTA weak-memory concurrency from per-kernel specs; do not do zero-spec linting, bank conflicts, AMD ISA, or layout synthesis. |
+| [Cecka / `NVlabs/CuTe`](https://arxiv.org/abs/2603.02298) | CuTe layout representation and algebra (`coalesce`, `compose`, inverses, `F2` swizzles). | Mathematical specification and Python reference (`pycute`); TileCert mechanizes the algebra in Lean 4 and cross-checks against `pycute`. |
+| [Tacit Research](https://tacitresearch.com/blog/proved-faster-machine-code/) | Verified low-level performance rewrites backed by Lean 4 proofs. | Targets Arm64 CPU machine code equivalence rather than GPUs. |
 
-## How They Fit Together
+## Out of Scope
 
-Run **TileCert** in CPU-only CI to catch layout bugs, TMA/TMEM errors, and bank conflicts across NVIDIA and AMD before touching a GPU; use **TensorLean / Koska et al. / `lean_kernel_verify`** when you need full functional or CTA concurrency proofs on NVIDIA PTX; and confirm end-to-end speedups with **`ncu` / `rocprofv3`**.
+- **Functional correctness & FP accuracy:** TileCert verifies memory-access properties, not that a GEMM or attention kernel computes the right values.
+- **CTA concurrency & synchronization protocols:** TileCert checks intra-warp/wavefront write collisions and basic TMEM wait hazards, not arbitrary multi-warp `mbarrier`, proxy-fence, or deadlock freedom.
+- **NVIDIA `ptxas` lowering & wall-clock speed:** PTX-to-SASS lowering is trusted on NVIDIA in `v0.1.0` ([#18](https://github.com/djsaunde/tilecert/issues/18)), and removing bank conflicts can still hurt runtime if a rewrite adds ALU or register pressure—always confirm speedups with `ncu` or `rocprofv3`.
