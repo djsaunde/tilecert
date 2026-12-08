@@ -33,6 +33,7 @@ Issues = "https://github.com/djsaunde/tilecert/issues"
 tilecert = "tilecert.cli:main"
 
 [tool.setuptools.packages.find]
+where = ["python"]
 include = ["tilecert*"]
 
 [tool.pytest.ini_options]

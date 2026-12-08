@@ -907,6 +907,100 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
     errors := errors, warnings := warnings
   }
 
+/-- Format a `List Nat` in Python/Gluon list syntax `[1, 0]`. -/
+private def fmtPyNatList (xs : List Nat) : String :=
+  "[" ++ String.intercalate ", " (xs.map toString) ++ "]"
+
+/-- Search for a verified 0-conflict Triton/Gluon `PaddedSharedLayout` candidate for `(numRows, numCols)`. -/
+private def findVerifiedPaddedFix (target : TtgirTarget) (r c eb : Nat)
+    (order ctaSplit : List Nat) : Option String := Id.run do
+  let rawIntervals : List Nat := [c, 128 / eb, 64 / eb, 32 / eb, 16 / eb]
+  let rawPads : List Nat := [16 / eb, 8 / eb, 4 / eb, 32 / eb, 1, 2, 4, 8]
+  for iv in rawIntervals do
+    if iv == 0 then continue
+    for pad in rawPads do
+      if pad == 0 then continue
+      let cand := TtgirSharedEnc.paddedShared iv pad order ctaSplit
+      if checkTtgirSharedEncValid cand r c eb then
+        let (ok, _) := evalTtgirColReadConflict target cand r c eb
+        if ok then
+          return some s!"PaddedSharedLayout(interval_padding_pairs=[[{iv}, {pad}]], order={fmtPyNatList order})"
+  return none
+
+/-- Search for a verified 0-conflict Triton/Gluon `SwizzledSharedLayout` / `AMDRotatingSharedLayout`
+    candidate for `(numRows, numCols)` (backed by `checkTtgirSharedEncValid` and
+    `evalTtgirColReadConflict`). -/
+private def findVerifiedSwizzledFix (target : TtgirTarget) (r c eb : Nat)
+    (order ctaSplit : List Nat) : Option String := Id.run do
+  let vecs : List Nat := [max 1 (16 / eb), max 1 (8 / eb), max 1 (4 / eb)]
+  let phases : List (Nat × Nat) := [(1, 8), (1, 4), (2, 4), (1, 16), (2, 8), (4, 4), (4, 2), (1, 2)]
+  if target.isAmd then
+    for vec in vecs do
+      for (p, mp) in phases do
+        let cand := TtgirSharedEnc.amdRotatingShared vec p mp order ctaSplit
+        if checkTtgirSharedEncValid cand r c eb then
+          let (ok, _) := evalTtgirColReadConflict target cand r c eb
+          if ok then
+            return some s!"AMDRotatingSharedLayout(vec={vec}, per_phase={p}, max_phase={mp}, order={fmtPyNatList order})"
+  for vec in vecs do
+    for (p, mp) in phases do
+      let cand := TtgirSharedEnc.swizzledShared vec p mp order ctaSplit
+      if checkTtgirSharedEncValid cand r c eb then
+        let (ok, _) := evalTtgirColReadConflict target cand r c eb
+        if ok then
+          return some s!"SwizzledSharedLayout(vec={vec}, per_phase={p}, max_phase={mp}, order={fmtPyNatList order})"
+  return none
+
+/-- Suggest a verified 0-conflict Triton/Gluon shared-memory layout fix for a conflicting
+    `TtgirSharedAllocSite`. Uses `s.numRows`/`s.numCols` (handling 2D and 3D+ pipelined
+    `memdesc`s alike) and emits Gluon-native `PaddedSharedLayout`, `SwizzledSharedLayout`,
+    `AMDRotatingSharedLayout`, or `NVMMASharedLayout` parameters verified by
+    `checkTtgirSharedEncValid` and `evalTtgirColReadConflict`. -/
+def suggestTtgirGluonFix (target : TtgirTarget) (s : TtgirSharedAllocSite) : Option String :=
+  if s.bcf then none
+  else
+    let r := s.numRows
+    let c := s.numCols
+    let eb := max 1 (s.elemBits / 8)
+    let order := match s.enc with
+      | .swizzledShared _ _ _ ord _ => ord
+      | .amdRotatingShared _ _ _ ord _ => ord
+      | .nvmmaShared _ trans _ _ _ => if trans then [0, 1] else [1, 0]
+      | .paddedShared _ _ ord _ => ord
+      | .sharedLinear _ _ _ => [1, 0]
+    let ctaSplit := match s.enc with
+      | .swizzledShared _ _ _ _ sp => sp
+      | .amdRotatingShared _ _ _ _ sp => sp
+      | .nvmmaShared _ _ _ _ sp => sp
+      | .paddedShared _ _ _ sp => sp
+      | .sharedLinear _ _ _ => []
+    match s.enc with
+    | .paddedShared _ _ _ _ =>
+        match findVerifiedPaddedFix target r c eb order ctaSplit with
+        | some pf => some pf
+        | none => findVerifiedSwizzledFix target r c eb order ctaSplit
+    | .nvmmaShared _ trans elemBits fp4 _ =>
+        if !target.isAmd then
+          let nvmmaHit := ([128, 64, 32] : List Nat).findSome? fun sw =>
+            let cand := TtgirSharedEnc.nvmmaShared sw trans elemBits fp4 ctaSplit
+            if checkTtgirSharedEncValid cand r c eb && (evalTtgirColReadConflict target cand r c eb).1 then
+              some s!"NVMMASharedLayout(swizzling_byte_width={sw}, transposed={if trans then "True" else "False"}, element_bitwidth={elemBits})"
+            else none
+          match nvmmaHit with
+          | some f => some f
+          | none =>
+              match findVerifiedSwizzledFix target r c eb order ctaSplit with
+              | some sf => some sf
+              | none => findVerifiedPaddedFix target r c eb order ctaSplit
+        else
+          match findVerifiedSwizzledFix target r c eb order ctaSplit with
+          | some sf => some sf
+          | none => findVerifiedPaddedFix target r c eb order ctaSplit
+    | _ =>
+        match findVerifiedSwizzledFix target r c eb order ctaSplit with
+        | some sf => some sf
+        | none => findVerifiedPaddedFix target r c eb order ctaSplit
+
 /-! ### 4. JSON Serializer & Standalone Lean 4 Certificate Emitter -/
 
 private abbrev ttgJsonStr := TileCert.Isa.jsonStr

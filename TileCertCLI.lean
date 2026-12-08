@@ -1398,27 +1398,61 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     else
       IO.println baseJson
   else
+    let fmtLoc (f? : Option String) (l? : Option Nat) : String :=
+      match f?, l? with
+      | some f, some l => s!"{f}:{l} "
+      | some f, none => s!"{f} "
+      | none, some l => s!"line {l} "
+      | none, none => ""
+    let printGroupedFixes (entries : Array (Option String × Option Nat × Nat × String × String)) : IO Unit := do
+      let mut order : Array (Option String × Option Nat × String) := #[]
+      let mut counts : Std.HashMap (Option String × Option Nat × String) (Nat × Nat × String) := {}
+      for (f?, l?, pc, op, fix) in entries do
+        let key := (f?, l?, fix)
+        match counts[key]? with
+        | some (n, firstPc, firstOp) =>
+            counts := counts.insert key (n + 1, firstPc, firstOp)
+        | none =>
+            order := order.push key
+            counts := counts.insert key (1, pc, op)
+      for key in order do
+        let (f?, l?, fix) := key
+        let (n, firstPc, firstOp) := counts.getD key (1, 0, "")
+        let loc := fmtLoc f? l?
+        if n == 1 then
+          IO.println s!"  FIX {loc}pc={firstPc} ({firstOp}): {fix}"
+        else
+          IO.println s!"  FIX {loc}(x{n} sites, e.g. pc={firstPc} {firstOp}): {fix}"
     let mut totSites := 0
+    let mut totTotal := 0
     let mut totConf := 0
     let mut totHot := 0
     let mut totErr := 0
     for k in kernels do
       totSites := totSites + k.ldsSitesSliced
+      totTotal := totTotal + k.ldsSitesTotal
       totConf := totConf + k.ldsSitesConf
       totHot := totHot + k.ldsSitesHotConf
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
-      let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
-      IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
+      let tag :=
+        if !k.errors.isEmpty then "FAIL"
+        else if shownConf > 0 then "WARN"
+        else if (k.ldsSitesTotal > 0 || k.unmodeledLdsOps > 0) && k.ldsSitesSliced == 0 then "UNVERIFIED"
+        else if k.ldsSitesSliced < k.ldsSitesTotal then "PARTIAL"
+        else "PASS"
+      IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced}/{k.ldsSitesTotal} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
       if o.suggestFix then
+        let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
         for s in k.sites do
           if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
             match suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes with
-            | some f => IO.println s!"  FIX pc={s.pc} ({s.opcode}): {f}"
+            | some f => fixEntries := fixEntries.push (s.sourceFile, s.sourceLine, s.pc, s.opcode, f)
             | none => pure ()
+        printGroupedFixes fixEntries
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
-    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
+    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites}/{totTotal} conf={totConf} hot_conf={totHot} errors={totErr}"
     if let some cp := o.certOut then
       IO.println s!"EMITTED_CERT={cp}"
   finishAuditExit o (amdCurrentFindingKeys kernels) (kernels.any (fun k => !k.errors.isEmpty))
@@ -1486,27 +1520,61 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     else
       IO.println baseJson
   else
+    let fmtLoc (f? : Option String) (l? : Option Nat) : String :=
+      match f?, l? with
+      | some f, some l => s!"{f}:{l} "
+      | some f, none => s!"{f} "
+      | none, some l => s!"line {l} "
+      | none, none => ""
+    let printGroupedFixes (entries : Array (Option String × Option Nat × Nat × String × String)) : IO Unit := do
+      let mut order : Array (Option String × Option Nat × String) := #[]
+      let mut counts : Std.HashMap (Option String × Option Nat × String) (Nat × Nat × String) := {}
+      for (f?, l?, pc, op, fix) in entries do
+        let key := (f?, l?, fix)
+        match counts[key]? with
+        | some (n, firstPc, firstOp) =>
+            counts := counts.insert key (n + 1, firstPc, firstOp)
+        | none =>
+            order := order.push key
+            counts := counts.insert key (1, pc, op)
+      for key in order do
+        let (f?, l?, fix) := key
+        let (n, firstPc, firstOp) := counts.getD key (1, 0, "")
+        let loc := fmtLoc f? l?
+        if n == 1 then
+          IO.println s!"  FIX {loc}pc={firstPc} ({firstOp}): {fix}"
+        else
+          IO.println s!"  FIX {loc}(x{n} sites, e.g. pc={firstPc} {firstOp}): {fix}"
     let mut totSites := 0
+    let mut totTotal := 0
     let mut totConf := 0
     let mut totHot := 0
     let mut totErr := 0
     for k in kernels do
       totSites := totSites + k.smemSitesSliced
+      totTotal := totTotal + k.smemSitesTotal
       totConf := totConf + k.smemSitesConf
       totHot := totHot + k.smemSitesHotConf
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
-      let tag := if !k.errors.isEmpty then "FAIL" else if shownConf > 0 then "WARN" else "PASS"
+      let tag :=
+        if !k.errors.isEmpty then "FAIL"
+        else if shownConf > 0 then "WARN"
+        else if k.smemSitesTotal > 0 && k.smemSitesSliced == 0 then "UNVERIFIED"
+        else if k.smemSitesSliced < k.smemSitesTotal then "PARTIAL"
+        else "PASS"
       IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
       if o.suggestFix then
+        let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
         for s in k.sites do
           if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
             match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
-            | some f => IO.println s!"  FIX pc={s.pc} ({s.opcode}): {f}"
+            | some f => fixEntries := fixEntries.push (s.sourceFile, s.sourceLine, s.pc, s.opcode, f)
             | none => pure ()
+        printGroupedFixes fixEntries
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
-    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites} conf={totConf} hot_conf={totHot} errors={totErr}"
+    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites}/{totTotal} conf={totConf} hot_conf={totHot} errors={totErr}"
     if let some cp := o.certOut then
       IO.println s!"EMITTED_CERT={cp}"
   finishAuditExit o (ptxCurrentFindingKeys kernels) (kernels.any (fun k => !k.errors.isEmpty))
@@ -1543,31 +1611,7 @@ private def cmdAuditTtgir (args : List String) : IO UInt32 := do
     IO.FS.writeFile cp (emitTtgirCertLean res srcName)
   let ttgirSuggest (s : TtgirSharedAllocSite) : Option String :=
     if !suggestFix || s.bcf then none
-    else
-      match s.shapePerCTA with
-      | [r, c] =>
-          let eb := max 1 (s.elemBits / 8)
-          if res.arch.startsWith "gfx9" then
-            let tgt : AmdOptTarget := if res.arch == "gfx950" then .cdna4 else .cdna3
-            match optimizeAmdTile2D tgt r c eb .b128 with
-            | some o =>
-                match o.rewrite with
-                | .swizzle sw => some s!"Swizzle<{sw.B},{sw.M},{sw.S}>"
-                | .gf2Xor g => some s!"GF2_XOR {formatGf2XorExpr g}"
-                | .rotating p v => some s!"ROTATING(period={p}, vecBytes={v})"
-                | .pad p => some s!"PAD_BYTES(+{p}B)"
-                | .identity => none
-            | none => none
-          else
-            let gArch : GpuArch := if res.arch.startsWith "sm_10" || res.arch.startsWith "sm_12" then .sm100 else .sm90
-            let rep := optimizeTile2DColumn gArch .ldmatrix_x4 r c eb
-            if rep.verifiedBcf then
-              match rep.strategy with
-              | .swizzle sw _ => some s!"Swizzle<{sw.B},{sw.M},{sw.S}> (maxWay {rep.origMaxWay}->{rep.newMaxWay})"
-              | .padStride p _ => some s!"PAD_STRIDE(+{p} elems)"
-              | _ => none
-            else none
-      | _ => none
+    else suggestTtgirGluonFix res.target s
   if sarifMode then
     let mut findings : List SarifFinding := []
     for s in res.sharedAllocs do
@@ -1584,7 +1628,15 @@ private def cmdAuditTtgir (args : List String) : IO UInt32 := do
       findings := findings ++ [{ ruleId := rid, level := "error", message := e, uri := srcName, line := 1 }]
     IO.println (emitSarifJson findings)
   else if jsonMode then
-    IO.println (ttgirModuleResultToJson res srcName)
+    let baseJson := ttgirModuleResultToJson res srcName
+    if suggestFix then
+      let mut fixes : List (String × Nat × String × String) := []
+      for s in res.sharedAllocs do
+        if let some f := ttgirSuggest s then
+          fixes := fixes ++ [(s.kernelName, s.lineNo, s.encName, f)]
+      IO.println (injectJsonFixes baseJson fixes)
+    else
+      IO.println baseJson
   else
     let tag := if !res.errors.isEmpty then "FAIL" else if !res.warnings.isEmpty then "WARN" else "PASS"
     IO.println s!"[{tag}] {srcName} ({res.arch}): kernels={res.kernels.size} shared_allocs={res.sharedAllocs.size} tmem_allocs={res.tmemAllocs.size} smem={res.totalSmemBytes}B tmem_cols={res.totalTmemCols} errors={res.errors.size} warnings={res.warnings.size}"

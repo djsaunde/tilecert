@@ -12,8 +12,10 @@ Python handles only outer-loop developer ergonomics:
 from __future__ import annotations
 
 import argparse
+import ast
 import glob
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -24,10 +26,19 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+
+def _resolve_repo_root() -> str:
+    here = Path(__file__).resolve().parent
+    for cand in (here.parent, here.parent.parent, here.parent.parent.parent):
+        if (cand / "lakefile.toml").is_file() or (cand / ".lake").is_dir():
+            return str(cand)
+    return str(here.parent.parent)
+
+
+REPO_ROOT = _resolve_repo_root()
 LEAN_CLI = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
 
-AUDIT_EXTS = (".cu", ".hip", ".ptx", ".s", ".ttgir")
+AUDIT_EXTS = (".cu", ".hip", ".ptx", ".s", ".amdgcn", ".ttgir")
 NVIDIA_BIN_EXTS = (".cubin", ".fatbin", ".o", ".so", ".a")
 AMD_BIN_EXTS = (".hsaco", ".co")
 
@@ -407,7 +418,9 @@ def _run_lean_audit(
     return r_json.returncode, j_obj, s_obj, r_json.stderr.strip()
 
 
-def _print_lean_summary(source: str, subcmd: str, json_obj: Dict[str, Any], stream=sys.stdout) -> Tuple[int, int, int]:
+def _print_lean_summary(source: str, subcmd: str, json_obj: Dict[str, Any], stream=None) -> Tuple[int, int, int]:
+    if stream is None:
+        stream = sys.stdout
     n_err = 0
     n_conf = 0
     fixes = json_obj.get("suggested_fixes") or []
@@ -416,47 +429,106 @@ def _print_lean_summary(source: str, subcmd: str, json_obj: Dict[str, Any], stre
         for f in fixes
     }
     if subcmd == "audit-ttgir":
-        sites = json_obj.get("sites") or []
+        sites = json_obj.get("shared_allocs") or json_obj.get("sites") or []
         errs = json_obj.get("errors") or []
         n_err += len(errs)
         for s in sites:
             if not s.get("bank_conflict_free", s.get("bcf", True)):
                 n_conf += 1
         tag = "FAIL" if n_err > 0 else ("WARN" if n_conf > 0 else "PASS")
-        print(f"[{tag}] {source} (ttgir): sites={len(sites)} conflicts={n_conf} errors={n_err}", file=stream)
+        arch = json_obj.get("arch", "ttgir")
+        print(f"[{tag}] {source} (ttgir/{arch}): shared_allocs={len(sites)} conflicts={n_conf} errors={n_err}", file=stream)
+        grouped_ttg: Dict[Tuple[str, str, Optional[str]], Dict[str, Any]] = {}
+        n_fix = 0
         for s in sites:
             if not s.get("bank_conflict_free", s.get("bcf", True)):
-                fx = s.get("suggested_fix")
-                print(f"  CONFLICT {s.get('name', 'site')}: maxWay={s.get('max_way', '?')}" + (f" -> FIX: {fx}" if fx else ""), file=stream)
+                kn = str(s.get("kernel", ""))
+                ln = int(s.get("line", -1))
+                enc = str(s.get("encoding_name", s.get("name", "site")))
+                fx = s.get("suggested_fix") or fix_by_kpc.get((kn, ln))
+                if fx:
+                    n_fix += 1
+                gkey = (kn, enc, fx)
+                entry = grouped_ttg.get(gkey)
+                stall = s.get("stall_metric", s.get("max_way", "?"))
+                if entry is None:
+                    grouped_ttg[gkey] = {"count": 1, "line": ln, "stall": stall, "shape": s.get("shape_per_cta")}
+                else:
+                    entry["count"] += 1
+        for (kn, enc, fx), info in grouped_ttg.items():
+            cnt = info["count"]
+            cnt_s = f" (x{cnt} allocs)" if cnt > 1 else ""
+            loc_s = f" line {info['line']}" if info["line"] >= 0 else ""
+            print(
+                f"  CONFLICT {kn}{loc_s} {enc}{cnt_s} stall={info['stall']}"
+                + (f" -> FIX: {fx}" if fx else ""),
+                file=stream,
+            )
         for e in errs:
             print(f"  ERROR: {e}", file=stream)
-        return n_err, n_conf, sum(1 for s in sites if s.get("suggested_fix"))
+        return n_err, n_conf, n_fix
 
     for k in json_obj.get("kernels") or []:
         kname = k.get("name", "<kernel>")
         arch = k.get("arch", "")
         k_errs = k.get("errors") or []
+        unmodeled = 0
         if subcmd == "audit-ptx":
             sites = k.get("smem_site_reports") or []
             kc = int(k.get("smem_sites_bank_conflicts", 0))
             tot_s = int(k.get("smem_sites_sliced", len(sites)))
+            tot_all = int(k.get("smem_sites_total", tot_s))
         else:
             sites = k.get("lds_site_reports") or []
             kc = int(k.get("lds_sites_bank_conflicts", 0))
             tot_s = int(k.get("lds_sites_sliced", len(sites)))
+            tot_all = int(k.get("lds_sites_total", tot_s))
+            unmodeled = int(k.get("unmodeled_lds_ops", 0))
         n_err += len(k_errs)
         n_conf += kc
-        tag = "FAIL" if k_errs else ("WARN" if kc > 0 else "PASS")
-        print(f"[{tag}] {source} :: {kname} ({arch}) sites={tot_s} conflicts={kc} errors={len(k_errs)}", file=stream)
+        if k_errs:
+            tag = "FAIL"
+        elif kc > 0:
+            tag = "WARN"
+        elif (tot_all > 0 or unmodeled > 0) and tot_s == 0:
+            tag = "UNVERIFIED"
+        elif tot_s < tot_all:
+            tag = "PARTIAL"
+        else:
+            tag = "PASS"
+        print(f"[{tag}] {source} :: {kname} ({arch}) sites={tot_s}/{tot_all} conflicts={kc} errors={len(k_errs)}", file=stream)
+        # Group repeated conflict/fix lines by (source_file, source_line, fix) (or opcode when no fix)
+        grouped: Dict[Tuple[Optional[str], Optional[int], Optional[str], Optional[str]], Dict[str, Any]] = {}
         for s in sites:
             if not s.get("bank_conflict_free", True):
                 pc = int(s.get("pc", -1))
-                op = s.get("opcode", "mem")
+                op = str(s.get("opcode", "mem"))
                 mw = s.get("max_way", "?")
                 sf, sl = s.get("source_file"), s.get("source_line")
-                loc = f" ({os.path.basename(sf)}:{sl})" if sf and sl else ""
                 fx = fix_by_kpc.get((kname, pc))
-                print(f"  CONFLICT pc={pc} {op}{loc} maxWay={mw}" + (f" -> FIX: {fx}" if fx else ""), file=stream)
+                gkey = (sf, sl, fx, None if fx else op)
+                entry = grouped.get(gkey)
+                if entry is None:
+                    grouped[gkey] = {"count": 1, "first_pc": pc, "first_op": op, "max_way": mw}
+                else:
+                    entry["count"] += 1
+                    if isinstance(mw, int) and isinstance(entry["max_way"], int):
+                        entry["max_way"] = max(entry["max_way"], mw)
+        for (sf, sl, fx, _), info in grouped.items():
+            loc = f" ({os.path.basename(sf)}:{sl})" if sf and sl else (f" (line {sl})" if sl else "")
+            cnt = info["count"]
+            if cnt == 1:
+                print(
+                    f"  CONFLICT pc={info['first_pc']} {info['first_op']}{loc} maxWay={info['max_way']}"
+                    + (f" -> FIX: {fx}" if fx else ""),
+                    file=stream,
+                )
+            else:
+                print(
+                    f"  CONFLICT{loc} (x{cnt} sites, e.g. pc={info['first_pc']} {info['first_op']}, maxWay={info['max_way']})"
+                    + (f" -> FIX: {fx}" if fx else ""),
+                    file=stream,
+                )
         for e in k_errs:
             print(f"  ERROR: {e}", file=stream)
     return n_err, n_conf, len(fixes)
@@ -581,7 +653,7 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
             elif low.endswith(".ptx"):
                 ea = _detect_ptx_arch(Path(fpath).read_text(errors="replace")) if args.arch == "auto" else args.arch
                 jobs = [("audit-ptx", fpath, ea)]
-            elif low.endswith(".s"):
+            elif low.endswith((".s", ".amdgcn")):
                 jobs = [("audit-amdgpu", fpath, args.arch)]
             elif low.endswith(".ttgir"):
                 jobs = [("audit-ttgir", fpath, args.arch)]
@@ -665,6 +737,194 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
     return 0
 
 
+def _collect_triton_artifacts(scan_dir: str, include_lowered: bool = True) -> List[str]:
+    """Collect `.ttgir` and (by default) lowered `.amdgcn`/`.s`/`.ptx` files from a Triton
+    cache/dump directory, deduplicating identical artifacts emitted in both `cache/` and `dump/`."""
+    exts = (".ttgir", ".amdgcn", ".s", ".ptx") if include_lowered else (".ttgir",)
+    found: List[str] = []
+    seen_hashes: set[Tuple[str, str]] = set()
+    for root, _, fnames in sorted(os.walk(scan_dir)):
+        for fn in sorted(fnames):
+            low = fn.lower()
+            if not low.endswith(exts):
+                continue
+            fp = os.path.join(root, fn)
+            try:
+                digest = hashlib.sha256(Path(fp).read_bytes()).hexdigest()
+            except OSError:
+                continue
+            ext = Path(low).suffix
+            key = (ext, digest)
+            if key in seen_hashes:
+                continue
+            seen_hashes.add(key)
+            found.append(fp)
+    # Order `.ttgir` before lowered assembly for predictable reports
+    order = {".ttgir": 0, ".ptx": 1, ".amdgcn": 2, ".s": 3}
+    found.sort(key=lambda p: (order.get(Path(p.lower()).suffix, 9), p))
+    return found
+
+
+def _parse_triton_kv(items: List[str], *, parse_literals: bool = False) -> Dict[str, Any]:
+    """Parse repeatable `k=v` or comma-separated `k1=v1,k2=v2` CLI options."""
+    out: Dict[str, Any] = {}
+    for raw in items:
+        for part in raw.split(","):
+            tok = part.strip()
+            if not tok:
+                continue
+            if "=" not in tok:
+                raise ValueError(f"expected key=value pair, got '{tok}'")
+            k, v = tok.split("=", 1)
+            k, v = k.strip(), v.strip()
+            if parse_literals:
+                try:
+                    out[k] = ast.literal_eval(v)
+                except (ValueError, SyntaxError):
+                    out[k] = v
+            else:
+                out[k] = v
+    return out
+
+
+def _resolve_triton_target_spec(arch: str, warp_size: Optional[int] = None) -> Tuple[str, Any, int]:
+    """Map a TileCert `--arch` string to Triton `GPUTarget(backend, arch, warp_size)` arguments."""
+    a = (arch or "sm_90a").strip().lower()
+    if a in ("auto", "sm_90a", "sm_90", "sm90", "hopper", "h100"):
+        return ("cuda", 90, warp_size or 32)
+    if a in ("sm_100a", "sm_100", "sm100", "blackwell", "b200"):
+        return ("cuda", 100, warp_size or 32)
+    if a in ("sm_120", "sm120", "sm_120a"):
+        return ("cuda", 120, warp_size or 32)
+    if a in ("sm_80", "sm80", "ampere", "a100"):
+        return ("cuda", 80, warp_size or 32)
+    if a in ("sm_89", "sm89", "ada"):
+        return ("cuda", 89, warp_size or 32)
+    if a in ("gfx942", "cdna3", "mi300x"):
+        return ("hip", "gfx942", warp_size or 64)
+    if a in ("gfx950", "cdna4", "mi350x", "mi355x"):
+        return ("hip", "gfx950", warp_size or 64)
+    if a.startswith("gfx"):
+        return ("hip", a, warp_size or 64)
+    m = re.match(r"^sm_?(\d+)", a)
+    if m:
+        return ("cuda", int(m.group(1)), warp_size or 32)
+    raise ValueError(f"unsupported Triton offline target arch '{arch}'")
+
+
+def _default_divisible_indices(
+    arg_names: List[str],
+    signature: Dict[str, str],
+    explicit: Optional[List[str]] = None,
+) -> Tuple[int, ...]:
+    """Compute parameter indices that should receive `tt.divisibility=16` during offline
+    Triton compilation (matching Triton JIT hints so AMD buffer ops avoid
+    `unrealized_conversion_cast` failures)."""
+    if explicit is not None:
+        wanted = {x.strip() for x in explicit if x.strip()}
+        return tuple(i for i, nm in enumerate(arg_names) if nm in wanted)
+    idxs: List[int] = []
+    for i, nm in enumerate(arg_names):
+        ty = signature.get(nm, "")
+        if not ty:
+            continue
+        low = nm.lower()
+        if ty.startswith("*") or "stride" in low or low.startswith("ld"):
+            idxs.append(i)
+    return tuple(idxs)
+
+
+def _compile_triton_offline(
+    *,
+    py_file: str,
+    kernel_name: str,
+    signature: Dict[str, str],
+    constexprs: Dict[str, Any],
+    arch: str,
+    out_dir: str,
+    num_warps: int = 4,
+    num_stages: int = 2,
+    warp_size: Optional[int] = None,
+    divisibility_hints: bool = True,
+    divisible_args: Optional[List[str]] = None,
+) -> List[str]:
+    """Compile a `@triton.jit` / `@gluon.jit` kernel offline (no GPU required) via
+    `triton.compile(ASTSource(...), target=GPUTarget(...))` and dump `.ttgir` + lowered
+    `.ptx`/`.amdgcn` into `out_dir`."""
+    try:
+        import triton
+        from triton.backends.compiler import GPUTarget
+        from triton.compiler import ASTSource
+    except ImportError as exc:
+        raise RuntimeError(
+            f"offline Triton compilation requires `triton` to be installed in this Python environment ({exc})"
+        ) from exc
+
+    mod_path = Path(py_file).resolve()
+    if not mod_path.is_file():
+        raise FileNotFoundError(f"Triton kernel source file not found: {py_file}")
+    parent_dir = str(mod_path.parent)
+    added_path = parent_dir not in sys.path
+    if added_path:
+        sys.path.insert(0, parent_dir)
+    try:
+        spec = importlib.util.spec_from_file_location(f"_tilecert_triton_{mod_path.stem}", str(mod_path))
+        if spec is None or spec.loader is None:
+            raise RuntimeError(f"could not load Python module from {py_file}")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    finally:
+        if added_path and parent_dir in sys.path:
+            sys.path.remove(parent_dir)
+
+    fn = getattr(mod, kernel_name, None)
+    if fn is None:
+        raise AttributeError(f"kernel '{kernel_name}' not found in {py_file}")
+
+    arg_names: List[str] = list(getattr(fn, "arg_names", list(signature.keys())))
+    backend, arch_val, ws = _resolve_triton_target_spec(arch, warp_size=warp_size)
+    target = GPUTarget(backend, arch_val, ws)
+
+    attrs: Any = None
+    if divisibility_hints:
+        div16 = _default_divisible_indices(arg_names, signature, explicit=divisible_args)
+        if div16:
+            try:
+                from triton.backends.compiler import AttrsDescriptor
+
+                attrs = AttrsDescriptor(divisible_by_16=div16)
+            except Exception:
+                attrs = {(i,): [["tt.divisibility", 16]] for i in div16}
+
+    src_kwargs: Dict[str, Any] = {"fn": fn, "signature": signature, "constexprs": constexprs}
+    if attrs is not None:
+        src_kwargs["attrs"] = attrs
+    try:
+        src = ASTSource(**src_kwargs)
+    except TypeError:
+        # Older Triton versions use `constants` instead of `constexprs`
+        src_kwargs.pop("constexprs", None)
+        src_kwargs["constants"] = constexprs
+        src = ASTSource(**src_kwargs)
+
+    options = {"num_warps": num_warps, "num_stages": num_stages}
+    compiled = triton.compile(src, target=target, options=options)
+
+    emitted: List[str] = []
+    asm_map = getattr(compiled, "asm", {}) or {}
+    safe_name = re.sub(r"[^A-Za-z0-9_]+", "_", kernel_name)
+    for key, ext in (("ttgir", ".ttgir"), ("ptx", ".ptx"), ("amdgcn", ".amdgcn")):
+        content = asm_map.get(key)
+        if content:
+            out_path = os.path.join(out_dir, f"{safe_name}{ext}")
+            if isinstance(content, bytes):
+                Path(out_path).write_bytes(content)
+            else:
+                Path(out_path).write_text(str(content), encoding="utf-8")
+            emitted.append(out_path)
+    return emitted
+
+
 def cmd_audit_triton(argv: List[str]) -> int:
     cmd_args: List[str] = []
     if "--" in argv:
@@ -674,47 +934,95 @@ def cmd_audit_triton(argv: List[str]) -> int:
         opt_argv = argv
 
     p = argparse.ArgumentParser(prog="tilecert audit-triton")
-    p.add_argument("--dir", default=None)
+    p.add_argument("--dir", default=None, help="Directory of pre-dumped Triton .ttgir/.amdgcn/.ptx artifacts")
+    p.add_argument("--offline", action="store_true", help="Compile a Triton/Gluon kernel offline without a GPU")
+    p.add_argument("--file", default=None, help="Python file containing the @triton.jit/@gluon.jit kernel (--offline)")
+    p.add_argument("--kernel", default=None, help="Kernel function name (or file.py:kernel_name) (--offline)")
+    p.add_argument("--sig", action="append", default=[], help="Signature pairs k=ty (e.g. x_ptr=*bf16,stride=i32)")
+    p.add_argument("--constexpr", action="append", default=[], help="Constexpr pairs k=val (e.g. BLOCK_M=64)")
+    p.add_argument("--num-warps", type=int, default=4, help="Triton num_warps for --offline (default: 4)")
+    p.add_argument("--num-stages", type=int, default=2, help="Triton num_stages for --offline (default: 2)")
+    p.add_argument("--warp-size", type=int, default=None, help="Override Triton GPUTarget warp_size")
+    p.add_argument("--divisible-by-16", default=None, help="Comma-separated arg names for tt.divisibility=16 hints")
+    p.add_argument("--no-divisibility-hints", action="store_true", help="Disable automatic tt.divisibility=16 hints")
+    p.add_argument("--dump-dir", default=None, help="Optional directory to keep compiled offline artifacts")
+    p.add_argument("--ttgir-only", action="store_true", help="Audit only .ttgir (skip lowered .amdgcn/.ptx)")
     p.add_argument("--arch", default="auto")
     p.add_argument("--suggest-fix", dest="suggest_fix", action="store_true", default=True)
     p.add_argument("--no-suggest-fix", dest="suggest_fix", action="store_false")
+    p.add_argument("--strict", action="store_true")
+    p.add_argument("--hot-only", action="store_true")
     p.add_argument("--emit-cert", default=None)
     p.add_argument("--json", default=None)
     p.add_argument("--sarif", default=None)
     p.add_argument("--fail-on-conflict", action="store_true")
     args = p.parse_args(opt_argv)
 
-    if not args.dir and not cmd_args:
-        print("ERROR: provide `--dir <ttgir_dir>` or `-- <command...>`", file=sys.stderr)
+    if not args.offline and not args.dir and not cmd_args:
+        print("ERROR: provide `--dir <triton_dir>`, `--offline --file F --kernel K --sig ...`, or `-- <command...>`", file=sys.stderr)
         return 2
 
     with tempfile.TemporaryDirectory(prefix="tilecert_triton_") as tmpdir:
-        scan_dir = args.dir
-        if not scan_dir:
-            cache_dir, dump_dir = os.path.join(tmpdir, "cache"), os.path.join(tmpdir, "dump")
-            os.makedirs(cache_dir, exist_ok=True)
-            os.makedirs(dump_dir, exist_ok=True)
-            env = dict(os.environ, TRITON_CACHE_DIR=cache_dir, TRITON_ALWAYS_COMPILE="1", TRITON_KERNEL_DUMP="1", TRITON_DUMP_DIR=dump_dir)
-            print(f"[TileCert audit-triton] running: {' '.join(cmd_args)}", file=sys.stderr)
-            res = subprocess.run(cmd_args, env=env)
-            if res.returncode != 0:
-                return res.returncode
-            scan_dir = tmpdir
+        artifacts: List[str] = []
+        if args.offline:
+            py_file = args.file
+            kname = args.kernel
+            if not py_file and kname and ":" in kname:
+                py_file, kname = kname.rsplit(":", 1)
+            if not py_file or not kname:
+                print("ERROR: `--offline` requires `--file <kernel.py> --kernel <fn_name>` (or `--kernel file.py:fn`)", file=sys.stderr)
+                return 2
+            try:
+                sig = _parse_triton_kv(args.sig, parse_literals=False)
+                cexpr = _parse_triton_kv(args.constexpr, parse_literals=True)
+                div_list = [x.strip() for x in args.divisible_by_16.split(",") if x.strip()] if args.divisible_by_16 else None
+                out_dir = args.dump_dir or tmpdir
+                os.makedirs(out_dir, exist_ok=True)
+                eff_arch = "sm_90a" if args.arch == "auto" else args.arch
+                artifacts = _compile_triton_offline(
+                    py_file=py_file,
+                    kernel_name=kname,
+                    signature=sig,
+                    constexprs=cexpr,
+                    arch=eff_arch,
+                    out_dir=out_dir,
+                    num_warps=args.num_warps,
+                    num_stages=args.num_stages,
+                    warp_size=args.warp_size,
+                    divisibility_hints=not args.no_divisibility_hints,
+                    divisible_args=div_list,
+                )
+            except Exception as exc:
+                print(f"ERROR: offline Triton compilation failed: {exc}", file=sys.stderr)
+                return 2
+            if args.ttgir_only:
+                artifacts = [a for a in artifacts if a.lower().endswith(".ttgir")]
+        else:
+            scan_dir = args.dir
+            if not scan_dir:
+                cache_dir, dump_dir = os.path.join(tmpdir, "cache"), os.path.join(tmpdir, "dump")
+                os.makedirs(cache_dir, exist_ok=True)
+                os.makedirs(dump_dir, exist_ok=True)
+                env = dict(os.environ, TRITON_CACHE_DIR=cache_dir, TRITON_ALWAYS_COMPILE="1", TRITON_KERNEL_DUMP="1", TRITON_DUMP_DIR=dump_dir)
+                print(f"[TileCert audit-triton] running: {' '.join(cmd_args)}", file=sys.stderr)
+                res = subprocess.run(cmd_args, env=env)
+                if res.returncode != 0:
+                    return res.returncode
+                scan_dir = tmpdir
+            artifacts = _collect_triton_artifacts(scan_dir, include_lowered=not args.ttgir_only)
 
-        ttgirs = [
-            os.path.join(root, fn)
-            for root, _, fnames in os.walk(scan_dir)
-            for fn in sorted(fnames)
-            if fn.endswith(".ttgir")
-        ]
-        if not ttgirs:
-            print(f"[TileCert audit-triton] WARNING: no .ttgir files found under {scan_dir}", file=sys.stderr)
+        if not artifacts:
+            print("[TileCert audit-triton] WARNING: no .ttgir/.amdgcn/.ptx artifacts found", file=sys.stderr)
             return 0
-        fwd = list(ttgirs)
+        fwd = list(artifacts)
         if args.arch != "auto":
             fwd += ["--arch", args.arch]
         if not args.suggest_fix:
             fwd.append("--no-suggest-fix")
+        if args.strict:
+            fwd.append("--strict")
+        if args.hot_only:
+            fwd.append("--hot-only")
         if args.emit_cert:
             fwd += ["--emit-cert", args.emit_cert]
         if args.json:
@@ -900,8 +1208,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
         print("\nCommands:")
-        print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .ttgir, binaries) + SARIF & fixes")
-        print("  tilecert audit-triton  [--dir D | -- <cmd...>]  Capture & audit Triton .ttgir kernels from Python/PyTorch")
+        print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .amdgcn, .ttgir, binaries) + SARIF & fixes")
+        print("  tilecert audit-triton  [--dir D | --offline --file F --kernel K --sig ... | -- <cmd...>]  Audit Triton .ttgir + lowered .ptx/.amdgcn")
         print("  tilecert check         <target|flags>   Verify layouts, TMA, SF, 2D swizzles, headers, PTX/AMDGPU/binaries")
         print("  tilecert optimize      <target|flags>   Synthesize & prove bank-conflict-free swizzle/padding rewrites")
         print("  tilecert export        --name N --layout \"...\" [-o out.hpp]  Export verified C++20 CuTe header")

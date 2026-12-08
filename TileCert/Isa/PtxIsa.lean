@@ -34,10 +34,12 @@ open TileCert.Hardware
 inductive PtxBinOp where
   | add | sub | mul | div | rem | shl | shr | band | bor | bxor
   | minU | minS | maxU | maxS | mulHiU | mulHiS
+  | ashr | ashr16 | shr16 | shl16 | mulWideS16 | mulWideU16
   deriving Repr, BEq, DecidableEq
 
 inductive PtxUnOp where
   | brev | clz | popc | bnot | neg | absS
+  | sext8 | sext16 | zext8 | zext16
   deriving Repr, BEq, DecidableEq
 
 inductive PtxShflMode where
@@ -113,6 +115,10 @@ def PtxWarpState.init : PtxWarpState := {
 @[inline] def toSigned32 (x : UInt32) : Int :=
   if x.toNat ≥ 0x80000000 then Int.ofNat x.toNat - 0x100000000 else Int.ofNat x.toNat
 
+@[inline] def toSigned16 (x : UInt32) : Int :=
+  let lo := x.toNat &&& 0xFFFF
+  if lo ≥ 0x8000 then Int.ofNat lo - 0x10000 else Int.ofNat lo
+
 @[inline] def evalPtxBinOp (op : PtxBinOp) (a b : UInt32) : UInt32 :=
   match op with
   | .add    => a + b
@@ -136,6 +142,43 @@ def PtxWarpState.init : PtxWarpState := {
         if prod < 0 then (prod + (0x10000000000000000 : Int)).toNat
         else prod.toNat
       UInt32.ofNat (p64 >>> 32)
+  | .ashr =>
+      let sh := b.toNat
+      if sh ≥ 32 then
+        if a.toNat ≥ 0x80000000 then UInt32.ofNat 0xFFFFFFFF else 0
+      else if a.toNat ≥ 0x80000000 then
+        let mask := if sh == 0 then 0 else (0xFFFFFFFF <<< (32 - sh)) &&& 0xFFFFFFFF
+        UInt32.ofNat ((a.toNat >>> sh) ||| mask)
+      else
+        UInt32.ofNat (a.toNat >>> sh)
+  | .ashr16 =>
+      let lo := a.toNat &&& 0xFFFF
+      let sh := b.toNat
+      let res16 :=
+        if sh ≥ 16 then
+          if lo ≥ 0x8000 then 0xFFFF else 0
+        else if lo ≥ 0x8000 then
+          let mask := if sh == 0 then 0 else (0xFFFF <<< (16 - sh)) &&& 0xFFFF
+          ((lo >>> sh) ||| mask) &&& 0xFFFF
+        else
+          (lo >>> sh) &&& 0xFFFF
+      UInt32.ofNat res16
+  | .shr16 =>
+      let lo := a.toNat &&& 0xFFFF
+      let sh := b.toNat
+      UInt32.ofNat (if sh ≥ 16 then 0 else lo >>> sh)
+  | .shl16 =>
+      let lo := a.toNat &&& 0xFFFF
+      let sh := b.toNat
+      UInt32.ofNat (if sh ≥ 16 then 0 else (lo <<< sh) &&& 0xFFFF)
+  | .mulWideS16 =>
+      let prod : Int := toSigned16 a * toSigned16 b
+      let u32 : Nat :=
+        if prod < 0 then (prod + (0x100000000 : Int)).toNat
+        else prod.toNat
+      UInt32.ofNat (u32 &&& 0xFFFFFFFF)
+  | .mulWideU16 =>
+      UInt32.ofNat ((a.toNat &&& 0xFFFF) * (b.toNat &&& 0xFFFF))
 
 @[inline] def evalPtxUnOp (op : PtxUnOp) (x : UInt32) : UInt32 :=
   match op with
@@ -156,9 +199,17 @@ def PtxWarpState.init : PtxWarpState := {
       let res := (List.range 32).foldl (fun acc bit =>
         if xn.testBit bit then acc + 1 else acc) 0
       UInt32.ofNat res
-  | .bnot => x ^^^ 0xFFFFFFFF
-  | .neg  => 0 - x
-  | .absS => if x.toNat ≥ 0x80000000 then 0 - x else x
+  | .bnot   => x ^^^ 0xFFFFFFFF
+  | .neg    => 0 - x
+  | .absS   => if x.toNat ≥ 0x80000000 then 0 - x else x
+  | .sext8  =>
+      let b := x.toNat &&& 0xFF
+      UInt32.ofNat (if b ≥ 0x80 then b ||| 0xFFFFFF00 else b)
+  | .sext16 =>
+      let h := x.toNat &&& 0xFFFF
+      UInt32.ofNat (if h ≥ 0x8000 then h ||| 0xFFFF0000 else h)
+  | .zext8  => UInt32.ofNat (x.toNat &&& 0xFF)
+  | .zext16 => UInt32.ofNat (x.toNat &&& 0xFFFF)
 
 @[inline] def evalPtxPrmt (a b sel : UInt32) : UInt32 :=
   let an := a.toNat
@@ -696,18 +747,31 @@ private def parsePtxFileDirective? (ln : String) : Option (Nat × String) :=
             else some (fid, dir ++ "/" ++ fname)
         | [] => none
 
-private def parsePtxLocDirective? (ln : String) : Option (Nat × Nat) :=
+/-- Parse a PTX `.loc` directive, returning `(primaryFid, primaryLine, inlinedAtFrames)`.
+    Handles `.loc <fid> <line> <col>, function_name ..., inlined_at <ufid> <uline> <ucol>`. -/
+private def parsePtxLocDirective? (ln : String) : Option (Nat × Nat × List (Nat × Nat)) :=
   let s := trimS ln
   let (kw, rest) := splitFirstWsPtx s
   if kw != ".loc" then none
   else
-    let (fTok, r1) := splitFirstWsPtx rest
-    let (lTok, _) := splitFirstWsPtx r1
     let cleanTok (t : String) : String :=
       let t1 := if t.endsWith "," || t.endsWith ";" then (t.dropEnd 1).toString else t
       trimS t1
+    let (fTok, r1) := splitFirstWsPtx rest
+    let (lTok, r2) := splitFirstWsPtx r1
     match parseNatHexDec? (cleanTok fTok), parseNatHexDec? (cleanTok lTok) with
-    | some fid, some lineNo => some (fid, lineNo)
+    | some fid, some lineNo =>
+        let inlined : List (Nat × Nat) :=
+          match r2.splitOn "inlined_at" with
+          | [] | [_] => []
+          | _ :: tailParts =>
+              tailParts.filterMap fun part =>
+                let (ufTok, ur1) := splitFirstWsPtx (trimS part)
+                let (ulTok, _) := splitFirstWsPtx ur1
+                match parseNatHexDec? (cleanTok ufTok), parseNatHexDec? (cleanTok ulTok) with
+                | some ufid, some uline => some (ufid, uline)
+                | _, _ => none
+        some (fid, lineNo, inlined)
     | _, _ => none
 
 private def isBarrierOpcode (op : String) : Bool :=
@@ -812,9 +876,27 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
           fileTable := fileTable.insert fid fpath
         continue
       if stmt.startsWith ".loc" then
-        if let some (fid, lno) := parsePtxLocDirective? stmt then
-          curFile? := fileTable[fid]?
-          curLine? := some lno
+        if let some (fid, lno, inlined) := parsePtxLocDirective? stmt then
+          let pf? := fileTable[fid]?
+          let primaryIsLib := match pf? with
+            | some pf => TileCert.Isa.isLibraryOrHeaderPath pf
+            | none => false
+          let userLoc? :=
+            if primaryIsLib || pf?.isNone then
+              inlined.findSome? fun (ufid, uline) =>
+                match fileTable[ufid]? with
+                | some uf =>
+                    if !TileCert.Isa.isLibraryOrHeaderPath uf then some (uf, uline)
+                    else none
+                | none => none
+            else none
+          match userLoc? with
+          | some (uf, ul) =>
+              curFile? := some uf
+              curLine? := some ul
+          | none =>
+              curFile? := pf?
+              curLine? := some lno
         continue
       if isSmemDeclLine stmt then
         if let some d := parseSmemDecl? stmt then
@@ -1702,9 +1784,15 @@ theorem simplifyBin_sound (op : PtxBinOp) (a b : SymPtxExpr) (lane kVal : Nat)
     all_goals simp [SymPtxExpr.eval, evalPtxBinOp, ha, hb]
 
 private def ptxBinOpOf? (dop : String) : Option PtxBinOp :=
-  if dop.startsWith "mul.hi.s" then some .mulHiS
+  if dop.startsWith "mul.wide.s16" then some .mulWideS16
+  else if dop.startsWith "mul.wide.u16" then some .mulWideU16
+  else if dop.startsWith "mul.hi.s" then some .mulHiS
   else if dop.startsWith "mul.hi." then some .mulHiU
   else if dop.startsWith "mul." || dop == "mul" then some .mul
+  else if dop.startsWith "shr.s16" then some .ashr16
+  else if dop.startsWith "shr.u16" || dop.startsWith "shr.b16" then some .shr16
+  else if dop.startsWith "shr.s32" || dop.startsWith "shr.s64" then some .ashr
+  else if dop.startsWith "shl.b16" then some .shl16
   else if dop.startsWith "min.s" then some .minS
   else if dop.startsWith "min." || dop == "min" then some .minU
   else if dop.startsWith "max.s" then some .maxS
@@ -1717,6 +1805,39 @@ private def ptxBinOpOf? (dop : String) : Option PtxBinOp :=
     | "shr" => some .shr | "and" => some .band | "or" => some .bor
     | "xor" => some .bxor
     | _ => none
+
+/-- Exact sign/zero-extension operator for integer PTX `cvt.<dtype>.<stype>` instructions
+    (e.g. `cvt.s16.s8`, `cvt.s32.s16`, `cvt.u32.u16`, `cvt.u16.u32`). Returns `none` for
+    same-width or 32↔64 integer conversions (identity in 32-bit lane arithmetic). -/
+private def ptxCvtUnOp? (dop : String) : Option PtxUnOp :=
+  let parts := dop.splitOn "."
+  match parts.reverse with
+  | stype :: dtype :: _ =>
+      if stype == "s8" then some .sext8
+      else if stype == "s16" then some .sext16
+      else if stype == "u8" || stype == "b8" then some .zext8
+      else if stype == "u16" || stype == "b16" then some .zext16
+      else if dtype == "s8" || dtype == "u8" || dtype == "b8" then some .zext8
+      else if dtype == "s16" || dtype == "u16" || dtype == "b16" then some .zext16
+      else none
+  | _ => none
+
+private def findStrIdx (xs : Array String) (x : String) : Option Nat := Id.run do
+  for i in [0:xs.size] do
+    if xs[i]! == x then return some i
+  return none
+
+private def isFloatCvt (dop : String) : Bool :=
+  hasSub dop ".f16" || hasSub dop ".f32" || hasSub dop ".f64" ||
+  hasSub dop ".bf16" || hasSub dop ".tf32" || hasSub dop ".e4m3" || hasSub dop ".e5m2"
+
+private def parsePtxRegTuple? (tok : String) : Option (Array String) :=
+  let s := trimS tok
+  if s.startsWith "{" && s.endsWith "}" then
+    let inner := ((s.drop 1).dropEnd 1).toString
+    let elems := (inner.splitOn ",").toArray.map trimS |>.filter (fun e => !e.isEmpty)
+    if elems.isEmpty then none else some elems
+  else none
 
 private def ptxUnOpOf? (dop : String) : Option PtxUnOp :=
   let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
@@ -1835,7 +1956,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     (constArgs : List (String × Nat))
     (siteLoopOrder : Array Nat)
     (tok0 : String) (atPc depth maxPaths : Nat) (active : List String) : Array SymPtxExpr :=
-  if depth > 48 then #[.var "opaque_depth"]
+  if depth > 64 then #[.var "opaque_depth"]
   else
     let tok := trimS tok0
     match lookupConstArg? constArgs tok with
@@ -1916,10 +2037,88 @@ where
         match alignedArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
         | some (_, al) => #[.argAligned pname al]
         | none => #[.var ("param_" ++ pname)]
-    else if bop == "mov" || bop == "cvt" || bop == "cvta" then
+    else if bop == "mov" then
+      if d.srcs.size > 0 then
+        let applyUn (uOp : PtxUnOp) (es : Array SymPtxExpr) : Array SymPtxExpr :=
+          es.map fun ae =>
+            match ae with
+            | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
+            | _ => .unOp uOp ae
+        -- Handle vector unpack `mov.b32 {%rs1, %rs2}, %r0` / `mov.b64 {%r1, %r2}, %rd0`
+        match d.dst.bind parsePtxRegTuple?, active.head? with
+        | some dstElems, some targetReg =>
+            let srcPaths := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+            match findStrIdx dstElems targetReg with
+            | some 0 =>
+                if dop.endsWith "32" && dstElems.size == 2 then applyUn .zext16 srcPaths
+                else srcPaths
+            | some 1 =>
+                if dop.endsWith "32" && dstElems.size == 2 then
+                  combinePaths .shr srcPaths #[.const 16] maxPaths
+                else #[.var "opaque_mov_hi"]
+            | _ => #[.var "opaque_mov_vec"]
+        | _, _ =>
+            -- Handle vector pack `mov.b32 %r0, {%rs1, %rs2}` / `mov.b64 %rd0, {%r1, %r2}`
+            match parsePtxRegTuple? d.srcs[0]! with
+            | some srcElems =>
+                if srcElems.size == 2 && dop.endsWith "32" then
+                  let lo := applyUn .zext16 (slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[0]! dPc (depth + 1) maxPaths active)
+                  let hi := applyUn .zext16 (slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[1]! dPc (depth + 1) maxPaths active)
+                  combinePaths .bor lo (combinePaths .shl hi #[.const 16] maxPaths) maxPaths
+                else if srcElems.size == 2 && dop.endsWith "64" then
+                  slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[0]! dPc (depth + 1) maxPaths active
+                else #[.var "opaque_mov_pack"]
+            | none =>
+                slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+      else #[.var "opaque_mov"]
+    else if bop == "cvt" then
+      if isFloatCvt dop then #[.var "opaque_cvt_fp"]
+      else if d.srcs.size > 0 then
+        let srcPaths := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        match ptxCvtUnOp? dop with
+        | some uOp =>
+            srcPaths.map fun ae =>
+              match ae with
+              | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
+              | _ => .unOp uOp ae
+        | none => srcPaths
+      else #[.var "opaque_cvt"]
+    else if bop == "cvta" then
       if d.srcs.size > 0 then
         slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
       else #[.var "opaque_mov"]
+    else if bop == "shf" && d.srcs.size ≥ 3 then
+      let shVal? : Option Nat :=
+        match parseIntConst? d.srcs[2]! with
+        | some iv => some (iv.toNat)
+        | none =>
+            let sp : Array SymPtxExpr := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+            match sp[0]? with
+            | some (SymPtxExpr.const v) => some v
+            | _ => none
+      match shVal? with
+      | some sv =>
+          let s := if hasSub dop ".wrap" then sv % 32 else min sv 32
+          if hasSub dop ".r." then
+            if s == 0 then
+              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+            else if s ≥ 32 then
+              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+            else
+              let a := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+              let b := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+              combinePaths .bor (combinePaths .shr a #[.const s] maxPaths) (combinePaths .shl b #[.const (32 - s)] maxPaths) maxPaths
+          else if hasSub dop ".l." then
+            if s == 0 then
+              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+            else if s ≥ 32 then
+              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+            else
+              let a := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+              let b := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+              combinePaths .bor (combinePaths .shl b #[.const s] maxPaths) (combinePaths .shr a #[.const (32 - s)] maxPaths) maxPaths
+          else #[.var "opaque_shf"]
+      | none => #[.var "opaque_shf"]
     else if bop == "selp" && d.srcs.size ≥ 3 then
       let tp := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
       let fp := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
@@ -1936,7 +2135,9 @@ where
       let b := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
       let c := slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) maxPaths active
       let mulOp : PtxBinOp :=
-        if dop.startsWith "mad.hi.s" then .mulHiS
+        if dop.startsWith "mad.wide.s16" then .mulWideS16
+        else if dop.startsWith "mad.wide.u16" then .mulWideU16
+        else if dop.startsWith "mad.hi.s" then .mulHiS
         else if dop.startsWith "mad.hi." then .mulHiU
         else .mul
       combinePaths .add (combinePaths mulOp a b maxPaths) c maxPaths
@@ -2071,11 +2272,12 @@ private def findSmemSymAndMultiWarp (k : ParsedPtxKernel) (cfg : PtxCfg)
       let dop := d.opcode
       let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
       if bop == "mov" || bop == "cvt" || bop == "cvta" || bop == "selp" ||
-         bop == "mad" || bop == "bfe" || bop == "bfi" || bop == "lop3" ||
+         bop == "mad" || bop == "bfe" || bop == "bfi" || bop == "lop3" || bop == "shf" ||
          isDefaultPrmt dop ||
          (ptxBinOpOf? dop).isSome || (ptxUnOpOf? dop).isSome || (ptxShflModeOf? dop).isSome then
         let lim := if bop == "selp" then min 2 d.srcs.size
                    else if bop == "lop3" then min 3 d.srcs.size
+                   else if bop == "shf" then min 2 d.srcs.size
                    else if (ptxShflModeOf? dop).isSome then min 2 d.srcs.size
                    else if isDefaultPrmt dop then min 3 d.srcs.size
                    else d.srcs.size
@@ -2207,11 +2409,12 @@ def classifyGenericAddrSpace (k : ParsedPtxKernel) (cfg : PtxCfg)
         continue
       let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
       if bop == "mov" || bop == "cvt" || bop == "cvta" || bop == "selp" ||
-         bop == "mad" || bop == "bfe" || bop == "bfi" || bop == "lop3" ||
+         bop == "mad" || bop == "bfe" || bop == "bfi" || bop == "lop3" || bop == "shf" ||
          isDefaultPrmt dop ||
          (ptxBinOpOf? dop).isSome || (ptxUnOpOf? dop).isSome || (ptxShflModeOf? dop).isSome then
         let lim := if bop == "selp" then min 2 d.srcs.size
                    else if bop == "lop3" then min 3 d.srcs.size
+                   else if bop == "shf" then min 2 d.srcs.size
                    else if (ptxShflModeOf? dop).isSome then min 1 d.srcs.size
                    else if isDefaultPrmt dop then min 2 d.srcs.size
                    else d.srcs.size
@@ -2244,7 +2447,7 @@ private def popcount32 (m : Nat) : Nat := Id.run do
 private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
     (allDefs : Std.HashMap String (Array Nat)) (defPc : Nat) (tok0 : String)
     (constArgs : List (String × Nat) := []) (depth : Nat := 0) : Option (Array UInt32) := Id.run do
-  if depth > 16 then return none
+  if depth > 24 then return none
   let t := trimS tok0
   if let some cv := lookupConstArg? constArgs t then
     return some (Array.replicate 32 (UInt32.ofNat (cv % 0x100000000)))
@@ -2290,8 +2493,38 @@ private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
     match constArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
     | some (_, cv) => return some (Array.replicate 32 (UInt32.ofNat (cv % 0x100000000)))
     | none => return none
-  else if (bop == "mov" || bop == "cvt") && si.srcs.size > 0 then
-    return ev si.srcs[0]!
+  else if bop == "mov" && si.srcs.size > 0 then
+    match si.dst.bind parsePtxRegTuple? with
+    | some dstElems =>
+        match findStrIdx dstElems t, ev si.srcs[0]! with
+        | some 0, some va =>
+            if dop.endsWith "32" && dstElems.size == 2 then
+              return some (va.map (evalPtxUnOp .zext16))
+            else return some va
+        | some 1, some va =>
+            if dop.endsWith "32" && dstElems.size == 2 then
+              return some (va.map (fun x => evalPtxBinOp .shr x 16))
+            else return none
+        | _, _ => return none
+    | none =>
+        match parsePtxRegTuple? si.srcs[0]! with
+        | some srcElems =>
+            if srcElems.size == 2 && dop.endsWith "32" then
+              match ev srcElems[0]!, ev srcElems[1]! with
+              | some vlo, some vhi =>
+                  return some ((Array.range 32).map fun i =>
+                    evalPtxUnOp .zext16 vlo[i]! ||| (evalPtxUnOp .zext16 vhi[i]! <<< 16))
+              | _, _ => return none
+            else return none
+        | none => return ev si.srcs[0]!
+  else if bop == "cvt" && si.srcs.size > 0 then
+    if isFloatCvt dop then return none
+    match ev si.srcs[0]! with
+    | some va =>
+        match ptxCvtUnOp? dop with
+        | some uOp => return some (va.map (evalPtxUnOp uOp))
+        | none => return some va
+    | none => return none
   else if let some bOp := ptxBinOpOf? dop then
     if si.srcs.size ≥ 2 then
       match ev si.srcs[0]!, ev si.srcs[1]! with
@@ -2306,7 +2539,9 @@ private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
     match ev si.srcs[0]!, ev si.srcs[1]!, ev si.srcs[2]! with
     | some va, some vb, some vc =>
         let mulOp : PtxBinOp :=
-          if dop.startsWith "mad.hi.s" then .mulHiS
+          if dop.startsWith "mad.wide.s16" then .mulWideS16
+          else if dop.startsWith "mad.wide.u16" then .mulWideU16
+          else if dop.startsWith "mad.hi.s" then .mulHiS
           else if dop.startsWith "mad.hi." then .mulHiU
           else .mul
         return some ((Array.range 32).map (fun i => evalPtxBinOp mulOp va[i]! vb[i]! + vc[i]!))
@@ -2938,6 +3173,11 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
             if !p.isEmpty && p != "_" then
               let cur := allDefs.getD p #[]
               allDefs := allDefs.insert p (cur.push pc)
+        else if let some elems := parsePtxRegTuple? d then
+          for p in elems do
+            if !p.isEmpty && p != "_" then
+              let cur := allDefs.getD p #[]
+              allDefs := allDefs.insert p (cur.push pc)
         else if !d.isEmpty then
           let cur := allDefs.getD d #[]
           allDefs := allDefs.insert d (cur.push pc)
@@ -3434,6 +3674,8 @@ private def ptxBinOpLeanCtor : PtxBinOp → String
   | .shl => ".shl" | .shr => ".shr" | .band => ".band" | .bor => ".bor" | .bxor => ".bxor"
   | .minU => ".minU" | .minS => ".minS" | .maxU => ".maxU" | .maxS => ".maxS"
   | .mulHiU => ".mulHiU" | .mulHiS => ".mulHiS"
+  | .ashr => ".ashr" | .ashr16 => ".ashr16" | .shr16 => ".shr16" | .shl16 => ".shl16"
+  | .mulWideS16 => ".mulWideS16" | .mulWideU16 => ".mulWideU16"
 
 /-- Compile a straight-line lane-indexed `SymPtxExpr` into string-free `PtxCertInstr` source terms. -/
 private def compileSymExprToCert : SymPtxExpr → Nat → Option (List String × String × Nat)

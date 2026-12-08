@@ -10,6 +10,7 @@ __pycache__/
 .hypothesis/
 *.egg-info/
 tilecert.egg-info/
+python/tilecert.egg-info/
 
 # Third-party reference clones
 third_party/

@@ -14,7 +14,7 @@ test-fast:
 	$(PYTEST) -q --no-lean-certs tests
 
 lint:
-	ruff check tilecert tests scripts
+	ruff check python/tilecert tests scripts
 	$(PYTHON) scripts/check_lean_hygiene.py
 	bash -n scripts/tilecert-nvcc scripts/tilecert-hipcc
 

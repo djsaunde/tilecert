@@ -1419,14 +1419,56 @@ def isUnmodeledLdsOrFlatLine (raw : String) (ins : AmdInstr) : Bool :=
       else if op.startsWith "flat_load_" || op.startsWith "flat_store_" || op.startsWith "flat_atomic_" then true
       else false
 
-private def parseDwarfLoc? (raw : String) : Option (Nat × Nat) :=
+/-- Parse a `path:line[:col]` frame extracted from a DWARF `.loc` inline comment
+    (e.g. `kimi_sparse_mla_gluon.py:446:22` or `/abs/path/kernel.py:120`). -/
+private def parseInlineLocFrame? (raw : String) : Option (String × Nat) :=
+  let beforeClose :=
+    match raw.splitOn "]" with
+    | h :: _ => h
+    | [] => raw
+  let s := trimStr beforeClose
+  if s.isEmpty then none
+  else
+    let parts := s.splitOn ":"
+    let rev := parts.reverse
+    match rev with
+    | colTok :: lineTok :: f0 :: restRev =>
+        match colTok.toNat?, lineTok.toNat? with
+        | some _, some lnum =>
+            let fpath := trimStr (String.intercalate ":" (f0 :: restRev).reverse)
+            if fpath.isEmpty then none else some (fpath, lnum)
+        | some lnum, none =>
+            let fpath := trimStr (String.intercalate ":" (lineTok :: f0 :: restRev).reverse)
+            if fpath.isEmpty then none else some (fpath, lnum)
+        | none, some lnum =>
+            let fpath := trimStr (String.intercalate ":" (f0 :: restRev).reverse)
+            if fpath.isEmpty then none else some (fpath, lnum)
+        | none, none => none
+    | [lineTok, fpathRaw] =>
+        match lineTok.toNat? with
+        | some lnum =>
+            let fpath := trimStr fpathRaw
+            if fpath.isEmpty then none else some (fpath, lnum)
+        | none => none
+    | _ => none
+
+/-- Extract inline callsite frames from a `.loc` line's trailing comment, e.g.
+    `.loc 1 293 12 ; triton/language/standard.py:293:12 @[ kimi_sparse_mla_gluon.py:446:22 ]`.
+    Returns `(primaryFileId, primaryLine, inlineFramesInnermostFirst)`. -/
+private def parseDwarfLoc? (raw : String) : Option (Nat × Nat × List (String × Nat)) :=
   let ln := trimStr (stripCommentsAndObjdump raw)
   if ln.startsWith ".loc" then
     let (_, rest) := splitFirstWs ln
     let (fTok, rest2) := splitFirstWs rest
     let (lTok, _) := splitFirstWs rest2
     match fTok.toNat?, lTok.toNat? with
-    | some fid, some lnum => some (fid, lnum)
+    | some fid, some lnum =>
+        let inlineFrames : List (String × Nat) :=
+          match raw.splitOn "@[" with
+          | [] | [_] => []
+          | _ :: tailParts =>
+              tailParts.filterMap parseInlineLocFrame?
+        some (fid, lnum, inlineFrames)
     | _, _ => none
   else none
 
@@ -2134,9 +2176,32 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
     let lpDepth := if h : pc < loopInfo.depths.size then loopInfo.depths[pc] else 0
     let inLp := lpDepth > 0
 
-    if let some (fid, lnum) := parseDwarfLoc? rawLine then
-      curSourceFile := fileTable[fid]?
-      curSourceLine := some lnum
+    if let some (fid, lnum, inlineFrames) := parseDwarfLoc? rawLine then
+      let resolveFramePath (fp : String) : String :=
+        if fp.contains '/' then fp
+        else
+          let suffix := "/" ++ fp
+          match fileTable.toList.find? (fun (_, full) => full == fp || full.endsWith suffix) with
+          | some (_, full) => full
+          | none => fp
+      let primaryFile? := fileTable[fid]?
+      let primaryIsLib := match primaryFile? with
+        | some pf => TileCert.Isa.isLibraryOrHeaderPath pf
+        | none => false
+      let userFrame? :=
+        if primaryIsLib || primaryFile?.isNone then
+          inlineFrames.findSome? fun (fp, fl) =>
+            let resolved := resolveFramePath fp
+            if !TileCert.Isa.isLibraryOrHeaderPath resolved then some (resolved, fl)
+            else none
+        else none
+      match userFrame? with
+      | some (uf, ul) =>
+          curSourceFile := some uf
+          curSourceLine := some ul
+      | none =>
+          curSourceFile := primaryFile?
+          curSourceLine := some lnum
 
     if deadFallthrough then
       match ins with

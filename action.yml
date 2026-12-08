@@ -128,7 +128,7 @@ runs:
         INPUT_EMIT_CERT_DIR: ${{ inputs.emit-cert-dir }}
       run: |
         set -euo pipefail
-        PYTHONPATH="${TILECERT_ACTION_PATH}${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF'
+        PYTHONPATH="${TILECERT_ACTION_PATH}/python${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PYEOF'
         import glob
         import json
         import os
@@ -210,7 +210,7 @@ runs:
                 elif low.endswith(".ptx"):
                     eff_arch = detect_ptx_arch(fp) if (not arch_opt or arch_opt.lower() == "auto") else arch_opt
                     is_ptx = True
-                elif low.endswith(".s"):
+                elif low.endswith((".s", ".amdgcn")):
                     eff_arch = arch_opt
                     is_amd = True
                 elif low.endswith(".ttgir"):
@@ -276,9 +276,28 @@ runs:
         sarif_path.parent.mkdir(parents=True, exist_ok=True)
         sarif_path.write_text(json.dumps(sarif_doc, indent=2) + "\n", encoding="utf-8")
 
-        status = "PASS" if passed else "FAIL"
+        sliced_sites = 0
+        total_sites = 0
+        for rep in reports:
+            for k in rep.get("kernels", []):
+                if isinstance(k, dict):
+                    if "smem_sites_total" in k:
+                        sliced_sites += int(k.get("smem_sites_sliced", 0))
+                        total_sites += int(k.get("smem_sites_total", 0))
+                    elif "lds_sites_total" in k:
+                        sliced_sites += int(k.get("lds_sites_sliced", 0))
+                        total_sites += int(k.get("lds_sites_total", 0))
+
+        if not passed:
+            status = "FAIL"
+        elif total_sites > 0 and sliced_sites == 0:
+            status = "UNVERIFIED"
+        elif sliced_sites < total_sites:
+            status = "PARTIAL"
+        else:
+            status = "PASS"
         summary_line = (
-            f"TileCert Audit {status}: files={len(reports)} "
+            f"TileCert Audit {status}: files={len(reports)} sites={sliced_sites}/{total_sites} "
             f"new={len(new_findings)} resolved={len(resolved_findings)} unchanged={unchanged_count}"
         )
         print(summary_line)

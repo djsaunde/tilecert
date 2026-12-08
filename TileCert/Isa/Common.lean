@@ -68,4 +68,25 @@ def fmtUserAssumeBinders (constAssumes alignedAssumes : List (String × Nat)) : 
     out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} % {al} = 0)"
   return out
 
+/-- Heuristic identifying framework/compiler/system library source paths so DWARF inline
+    chains can surface the innermost user callsite rather than internal library helpers
+    (e.g., `triton/language/standard.py` or `/usr/local/cuda/include/...`). -/
+def isLibraryOrHeaderPath (path : String) : Bool :=
+  let has (sub : String) : Bool := (path.splitOn sub).length > 1
+  has "/triton/language/" ||
+  has "/triton/experimental/gluon/language/" ||
+  has "/triton/runtime/" ||
+  has "/cuda/include/" ||
+  has "/cutlass/include/" ||
+  has "/include/hip/" ||
+  has "/include/rocprim/" ||
+  has "/include/cub/" ||
+  has "/include/thrust/" ||
+  has "/include/c++/" ||
+  path.startsWith "/usr/include/" ||
+  path.startsWith "/usr/local/cuda/include/" ||
+  path.startsWith "/opt/rocm/include/" ||
+  path.startsWith "triton/language/" ||
+  path.startsWith "triton/experimental/gluon/language/"
+
 end TileCert.Isa
