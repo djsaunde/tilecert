@@ -227,6 +227,10 @@ def test_ptx_16bit_signed_ops_and_vector_mov_for_hopper_stmatrix(tmp_path: Path)
     shl.b32 %r11, %r10, 2;
     add.u32 %r12, %r6, %r11;
     st.shared.u32 [%r12], %r0;
+    shf.r.clamp.b32 %r13, %r9, 0, 16;
+    shl.b32 %r14, %r13, 2;
+    add.u32 %r15, %r6, %r14;
+    ld.shared.u32 %r0, [%r15];
     ret;
 }
 """,
@@ -236,8 +240,8 @@ def test_ptx_16bit_signed_ops_and_vector_mov_for_hopper_stmatrix(tmp_path: Path)
     assert res.returncode == 0, res.stderr
     data = json.loads(res.stdout)
     k = data["kernels"][0]
-    assert k["smem_sites_total"] == 2
-    assert k["smem_sites_sliced"] == 2, f"Expected 2/2 sliced sites, got {k}"
+    assert k["smem_sites_total"] == 3
+    assert k["smem_sites_sliced"] == 3, f"Expected 3/3 sliced sites, got {k}"
     s0 = k["smem_site_reports"][0]
     assert s0["opcode"].startswith("stmatrix")
     # Exact signed 16-bit arithmetic puts all 32 lanes in [0, 496] (+16B <= 512B);
@@ -247,6 +251,9 @@ def test_ptx_16bit_signed_ops_and_vector_mov_for_hopper_stmatrix(tmp_path: Path)
     s1 = k["smem_site_reports"][1]
     assert s1["bounds_ok"] is True
     assert s1["bank_conflict_free"] is True
+    s2 = k["smem_site_reports"][2]
+    assert s2["bounds_ok"] is True
+    assert s2["bank_conflict_free"] is True
 
 
 def test_ttgir_gluon_fix_vocabulary_and_padded_shared_3d(tmp_path: Path):

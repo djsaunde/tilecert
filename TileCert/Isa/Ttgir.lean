@@ -45,6 +45,20 @@ inductive TtgirSharedEnc where
   | sharedLinear (inBits outBits : Nat) (bases : List Nat)
   deriving Repr, BEq, DecidableEq
 
+def TtgirSharedEnc.order : TtgirSharedEnc → List Nat
+  | .swizzledShared _ _ _ ord _    => ord
+  | .amdRotatingShared _ _ _ ord _ => ord
+  | .nvmmaShared _ trans _ _ _     => if trans then [0, 1] else [1, 0]
+  | .paddedShared _ _ ord _        => ord
+  | .sharedLinear _ _ _            => [1, 0]
+
+def TtgirSharedEnc.ctaSplit : TtgirSharedEnc → List Nat
+  | .swizzledShared _ _ _ _ sp    => sp
+  | .amdRotatingShared _ _ _ _ sp => sp
+  | .nvmmaShared _ _ _ _ sp       => sp
+  | .paddedShared _ _ _ sp        => sp
+  | .sharedLinear _ _ _           => []
+
 /-- Parsed Blackwell Triton `ttng.tensor_memory_encoding` attribute. -/
 structure TtgirTmemEnc where
   blockM      : Nat
@@ -819,20 +833,8 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
           | none => parseTtgirAttr? encTok
         match resolved? with
         | some (.shared enc) =>
-            let ctaSplit := match enc with
-              | .swizzledShared _ _ _ _ sp => sp
-              | .amdRotatingShared _ _ _ _ sp => sp
-              | .nvmmaShared _ _ _ _ sp => sp
-              | .paddedShared _ _ _ sp => sp
-              | .sharedLinear _ _ _ => []
-            let order := match enc with
-              | .swizzledShared _ _ _ ord _ => ord
-              | .amdRotatingShared _ _ _ ord _ => ord
-              | .nvmmaShared _ trans _ _ _ => if trans then [0, 1] else [1, 0]
-              | .paddedShared _ _ ord _ => ord
-              | .sharedLinear _ _ _ => [1, 0]
-            let spCta := computeShapePerCTA shape ctaSplit
-            let (numRows, numCols) := extractRowColDims spCta order
+            let spCta := computeShapePerCTA shape enc.ctaSplit
+            let (numRows, numCols) := extractRowColDims spCta enc.order
             let elemBytes := max 1 (elemBits / 8)
             let elems := spCta.foldl (· * ·) 1
             let bytes := elems * elemBytes
@@ -962,18 +964,8 @@ def suggestTtgirGluonFix (target : TtgirTarget) (s : TtgirSharedAllocSite) : Opt
     let r := s.numRows
     let c := s.numCols
     let eb := max 1 (s.elemBits / 8)
-    let order := match s.enc with
-      | .swizzledShared _ _ _ ord _ => ord
-      | .amdRotatingShared _ _ _ ord _ => ord
-      | .nvmmaShared _ trans _ _ _ => if trans then [0, 1] else [1, 0]
-      | .paddedShared _ _ ord _ => ord
-      | .sharedLinear _ _ _ => [1, 0]
-    let ctaSplit := match s.enc with
-      | .swizzledShared _ _ _ _ sp => sp
-      | .amdRotatingShared _ _ _ _ sp => sp
-      | .nvmmaShared _ _ _ _ sp => sp
-      | .paddedShared _ _ _ sp => sp
-      | .sharedLinear _ _ _ => []
+    let order := s.enc.order
+    let ctaSplit := s.enc.ctaSplit
     match s.enc with
     | .paddedShared _ _ _ _ =>
         match findVerifiedPaddedFix target r c eb order ctaSplit with

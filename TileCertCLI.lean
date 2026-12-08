@@ -1331,6 +1331,41 @@ private def finishAuditExit (o : AuditOpts) (curKeys : List String) (anyErr : Bo
     return (if newKeys.isEmpty then 0 else 1)
   return (if anyErr then 1 else 0)
 
+private def auditStatusTag (hasErrors : Bool) (shownConf sliced total unmodeled : Nat) : String :=
+  if hasErrors then "FAIL"
+  else if shownConf > 0 then "WARN"
+  else if (total > 0 || unmodeled > 0) && sliced == 0 then "UNVERIFIED"
+  else if sliced < total then "PARTIAL"
+  else "PASS"
+
+private def fmtFixLoc (f? : Option String) (l? : Option Nat) : String :=
+  match f?, l? with
+  | some f, some l => s!"{f}:{l} "
+  | some f, none => s!"{f} "
+  | none, some l => s!"line {l} "
+  | none, none => ""
+
+private def printGroupedFixes
+    (entries : Array (Option String × Option Nat × Nat × String × String)) : IO Unit := do
+  let mut order : Array (Option String × Option Nat × String) := #[]
+  let mut counts : Std.HashMap (Option String × Option Nat × String) (Nat × Nat × String) := {}
+  for (f?, l?, pc, op, fix) in entries do
+    let key := (f?, l?, fix)
+    match counts[key]? with
+    | some (n, firstPc, firstOp) =>
+        counts := counts.insert key (n + 1, firstPc, firstOp)
+    | none =>
+        order := order.push key
+        counts := counts.insert key (1, pc, op)
+  for key in order do
+    let (f?, l?, fix) := key
+    let (n, firstPc, firstOp) := counts.getD key (1, 0, "")
+    let loc := fmtFixLoc f? l?
+    if n == 1 then
+      IO.println s!"  FIX {loc}pc={firstPc} ({firstOp}): {fix}"
+    else
+      IO.println s!"  FIX {loc}(x{n} sites, e.g. pc={firstPc} {firstOp}): {fix}"
+
 private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let o ← match parseAuditOpts args false with
     | .ok o => pure o
@@ -1398,31 +1433,6 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     else
       IO.println baseJson
   else
-    let fmtLoc (f? : Option String) (l? : Option Nat) : String :=
-      match f?, l? with
-      | some f, some l => s!"{f}:{l} "
-      | some f, none => s!"{f} "
-      | none, some l => s!"line {l} "
-      | none, none => ""
-    let printGroupedFixes (entries : Array (Option String × Option Nat × Nat × String × String)) : IO Unit := do
-      let mut order : Array (Option String × Option Nat × String) := #[]
-      let mut counts : Std.HashMap (Option String × Option Nat × String) (Nat × Nat × String) := {}
-      for (f?, l?, pc, op, fix) in entries do
-        let key := (f?, l?, fix)
-        match counts[key]? with
-        | some (n, firstPc, firstOp) =>
-            counts := counts.insert key (n + 1, firstPc, firstOp)
-        | none =>
-            order := order.push key
-            counts := counts.insert key (1, pc, op)
-      for key in order do
-        let (f?, l?, fix) := key
-        let (n, firstPc, firstOp) := counts.getD key (1, 0, "")
-        let loc := fmtLoc f? l?
-        if n == 1 then
-          IO.println s!"  FIX {loc}pc={firstPc} ({firstOp}): {fix}"
-        else
-          IO.println s!"  FIX {loc}(x{n} sites, e.g. pc={firstPc} {firstOp}): {fix}"
     let mut totSites := 0
     let mut totTotal := 0
     let mut totConf := 0
@@ -1435,12 +1445,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       totHot := totHot + k.ldsSitesHotConf
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
-      let tag :=
-        if !k.errors.isEmpty then "FAIL"
-        else if shownConf > 0 then "WARN"
-        else if (k.ldsSitesTotal > 0 || k.unmodeledLdsOps > 0) && k.ldsSitesSliced == 0 then "UNVERIFIED"
-        else if k.ldsSitesSliced < k.ldsSitesTotal then "PARTIAL"
-        else "PASS"
+      let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.ldsSitesSliced k.ldsSitesTotal k.unmodeledLdsOps
       IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced}/{k.ldsSitesTotal} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
       if o.suggestFix then
         let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
@@ -1520,31 +1525,6 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     else
       IO.println baseJson
   else
-    let fmtLoc (f? : Option String) (l? : Option Nat) : String :=
-      match f?, l? with
-      | some f, some l => s!"{f}:{l} "
-      | some f, none => s!"{f} "
-      | none, some l => s!"line {l} "
-      | none, none => ""
-    let printGroupedFixes (entries : Array (Option String × Option Nat × Nat × String × String)) : IO Unit := do
-      let mut order : Array (Option String × Option Nat × String) := #[]
-      let mut counts : Std.HashMap (Option String × Option Nat × String) (Nat × Nat × String) := {}
-      for (f?, l?, pc, op, fix) in entries do
-        let key := (f?, l?, fix)
-        match counts[key]? with
-        | some (n, firstPc, firstOp) =>
-            counts := counts.insert key (n + 1, firstPc, firstOp)
-        | none =>
-            order := order.push key
-            counts := counts.insert key (1, pc, op)
-      for key in order do
-        let (f?, l?, fix) := key
-        let (n, firstPc, firstOp) := counts.getD key (1, 0, "")
-        let loc := fmtLoc f? l?
-        if n == 1 then
-          IO.println s!"  FIX {loc}pc={firstPc} ({firstOp}): {fix}"
-        else
-          IO.println s!"  FIX {loc}(x{n} sites, e.g. pc={firstPc} {firstOp}): {fix}"
     let mut totSites := 0
     let mut totTotal := 0
     let mut totConf := 0
@@ -1557,12 +1537,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       totHot := totHot + k.smemSitesHotConf
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
-      let tag :=
-        if !k.errors.isEmpty then "FAIL"
-        else if shownConf > 0 then "WARN"
-        else if k.smemSitesTotal > 0 && k.smemSitesSliced == 0 then "UNVERIFIED"
-        else if k.smemSitesSliced < k.smemSitesTotal then "PARTIAL"
-        else "PASS"
+      let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.smemSitesSliced k.smemSitesTotal 0
       IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
       if o.suggestFix then
         let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
