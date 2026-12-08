@@ -444,6 +444,42 @@ theorem ttgir_tmem_bounds_verified :
     checkTtgirTmemEncValid .nvidiaSm100 tmemOob 256 512 16 = false := by
   decide
 
+/-- Exact physical shared-memory allocation size in bytes matching Triton's
+    `allocateSharedMemory` pass (accounts for `#ttg.padded_shared` padding overhead:
+    `(elems + ((elems - 1) / interval) * pad) * elemBytes` across the flattened CTA buffer). -/
+def ttgirSharedAllocBytes (enc : TtgirSharedEnc) (shapePerCTA : List Nat) (elemBytes : Nat) : Nat :=
+  let elems := shapePerCTA.foldl (· * ·) 1
+  let physElems :=
+    match enc with
+    | .paddedShared interval pad _ _ =>
+        if interval == 0 || elems == 0 then elems
+        else elems + ((elems - 1) / interval) * pad
+    | _ => elems
+  physElems * elemBytes
+
+/-- Physical shared-memory allocation size is always at least the unpadded element footprint. -/
+theorem ttgirSharedAllocBytes_ge_unpadded (enc : TtgirSharedEnc) (shapePerCTA : List Nat)
+    (elemBytes : Nat) :
+    shapePerCTA.foldl (· * ·) 1 * elemBytes ≤ ttgirSharedAllocBytes enc shapePerCTA elemBytes := by
+  unfold ttgirSharedAllocBytes
+  cases enc with
+  | paddedShared iv pad _ _ =>
+      dsimp only
+      split
+      · exact Nat.le_refl _
+      · exact Nat.mul_le_mul_right elemBytes (Nat.le_add_right _ _)
+  | _ => exact Nat.le_refl _
+
+/-- **Regression Theorem (Cross-Checked vs Upstream Triton 3.9.0 `allocateSharedMemory`):**
+    `#ttg.padded_shared` adds `((elems - 1) / interval) * pad` elements across both 2D and 3D
+    pipelined `memdesc` buffers (`16×64 f16 [32:+4] = 2296B`, `3×16×64 f16 [64:+8] = 6896B`,
+    `3×64×64 bf16 [64:+4] = 26104B`). -/
+theorem ttgir_padded_shared_alloc_bytes_triton39 :
+    ttgirSharedAllocBytes (.paddedShared 32 4 [1, 0] []) [16, 64] 2 = 2296 ∧
+    ttgirSharedAllocBytes (.paddedShared 64 8 [1, 0] []) [3, 16, 64] 2 = 6896 ∧
+    ttgirSharedAllocBytes (.paddedShared 64 4 [1, 0] []) [3, 64, 64] 2 = 26104 := by
+  decide
+
 /-! ### 3. Native Lean 4 `.ttgir` MLIR Text Parser -/
 
 private def hasSubStr (s sub : String) : Bool :=
@@ -836,8 +872,7 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
             let spCta := computeShapePerCTA shape enc.ctaSplit
             let (numRows, numCols) := extractRowColDims spCta enc.order
             let elemBytes := max 1 (elemBits / 8)
-            let elems := spCta.foldl (· * ·) 1
-            let bytes := elems * elemBytes
+            let bytes := ttgirSharedAllocBytes enc spCta elemBytes
             curFuncSmemBytes := curFuncSmemBytes + bytes
             maxFuncSmemBytes := max maxFuncSmemBytes curFuncSmemBytes
             totalSmemBytes := maxFuncSmemBytes

@@ -34,6 +34,11 @@ oracles:
 	else \
 		echo "Skipping oracle_blockscaled.py (third_party/cutlass not present)"; \
 	fi
+	@if $(PYTHON) -c "import triton._C.libtriton" 2>/dev/null || [ -x "$${TILECERT_TRITON_PYTHON:-$$HOME/.local/share/tilecert-toolkits/pygpu-venv/bin/python}" ]; then \
+		$(PYTHON) scripts/oracle_triton_cpp.py; \
+	else \
+		echo "Skipping oracle_triton_cpp.py (Triton toolkit not installed)"; \
+	fi
 
 check: build test oracles
 

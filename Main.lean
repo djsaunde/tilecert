@@ -8,6 +8,7 @@ import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.BlockScaledModel
 import TileCert.Hardware.AmdLdsModel
 import TileCert.Hardware.LinearLayout
+import TileCert.Isa.Ttgir
 
 /-!
   CLI Oracle Bridge (`tilecert-oracle`)
@@ -455,6 +456,54 @@ private def evalCommand (parts : List String) : Except String String :=
           let bij := if L.isBijective then 1 else 0
           .ok s!"{y},{rk},{bij}"
       | _, _, _, _ => .error s!"parse error: gf2_ll {parts}"
+  | ["ttgir_swizzled", nrStr, ncStr, vecStr, ppStr, mpStr, ebStr, rowStr, colStr] =>
+      match nrStr.toNat?, ncStr.toNat?, vecStr.toNat?, ppStr.toNat?, mpStr.toNat?,
+            ebStr.toNat?, rowStr.toNat?, colStr.toNat? with
+      | some nr, some nc, some vec, some pp, some mp, some eb, some row, some col =>
+          let enc := TileCert.Isa.Ttgir.TtgirSharedEnc.swizzledShared vec pp mp [1, 0] []
+          let byteAddr := TileCert.Isa.Ttgir.evalSharedByteAddr enc nr nc eb row col
+          let ll := TileCert.Isa.Ttgir.swizzledSharedToGF2 nr nc vec pp mp
+          let gf2ByteAddr := ll.apply (row * nc + col) * eb
+          let bij := if ll.isBijective then 1 else 0
+          .ok s!"{byteAddr},{gf2ByteAddr},{bij}"
+      | _, _, _, _, _, _, _, _ => .error s!"parse error: ttgir_swizzled {parts}"
+  | ["ttgir_amd_rot", nrStr, ncStr, vecStr, ppStr, mpStr, ebStr, rowStr, colStr] =>
+      match nrStr.toNat?, ncStr.toNat?, vecStr.toNat?, ppStr.toNat?, mpStr.toNat?,
+            ebStr.toNat?, rowStr.toNat?, colStr.toNat? with
+      | some nr, some nc, some vec, some pp, some mp, some eb, some row, some col =>
+          let enc := TileCert.Isa.Ttgir.TtgirSharedEnc.amdRotatingShared vec pp mp [1, 0] []
+          let byteAddr := TileCert.Isa.Ttgir.evalSharedByteAddr enc nr nc eb row col
+          let ll := TileCert.Isa.Ttgir.amdRotatingSharedToGF2 nr nc vec pp mp
+          let gf2ByteAddr := ll.apply (row * nc + col) * eb
+          let bij := if ll.isBijective then 1 else 0
+          .ok s!"{byteAddr},{gf2ByteAddr},{bij}"
+      | _, _, _, _, _, _, _, _ => .error s!"parse error: ttgir_amd_rot {parts}"
+  | ["ttgir_nvmma", nrStr, ncStr, swStr, trStr, ebStr, rowStr, colStr] =>
+      match nrStr.toNat?, ncStr.toNat?, swStr.toNat?, trStr.toNat?,
+            ebStr.toNat?, rowStr.toNat?, colStr.toNat? with
+      | some nr, some nc, some sw, some tr, some eb, some row, some col =>
+          let enc := TileCert.Isa.Ttgir.TtgirSharedEnc.nvmmaShared sw (tr != 0) (eb * 8) false []
+          let byteAddr := TileCert.Isa.Ttgir.evalSharedByteAddr enc nr nc eb row col
+          .ok (toString byteAddr)
+      | _, _, _, _, _, _, _ => .error s!"parse error: ttgir_nvmma {parts}"
+  | ["ttgir_padded", nrStr, ncStr, ivStr, padStr, ebStr, rowStr, colStr] =>
+      match nrStr.toNat?, ncStr.toNat?, ivStr.toNat?, padStr.toNat?,
+            ebStr.toNat?, rowStr.toNat?, colStr.toNat? with
+      | some nr, some nc, some iv, some pad, some eb, some row, some col =>
+          let enc := TileCert.Isa.Ttgir.TtgirSharedEnc.paddedShared iv pad [1, 0] []
+          let byteAddr := TileCert.Isa.Ttgir.evalSharedByteAddr enc nr nc eb row col
+          let allocBytes := TileCert.Isa.Ttgir.ttgirSharedAllocBytes enc [nr, nc] eb
+          .ok s!"{byteAddr},{allocBytes}"
+      | _, _, _, _, _, _, _ => .error s!"parse error: ttgir_padded {parts}"
+  | ["ttgir_padded_bytes", shpStr, ivStr, padStr, ebStr] =>
+      let parseShape (s : String) : Option (List Nat) :=
+        if s.isEmpty then some []
+        else (s.splitOn ",").mapM (fun t => t.trimAscii.toString.toNat?)
+      match parseShape shpStr, ivStr.toNat?, padStr.toNat?, ebStr.toNat? with
+      | some shp, some iv, some pad, some eb =>
+          let enc := TileCert.Isa.Ttgir.TtgirSharedEnc.paddedShared iv pad [1, 0] []
+          .ok (toString (TileCert.Isa.Ttgir.ttgirSharedAllocBytes enc shp eb))
+      | _, _, _, _ => .error s!"parse error: ttgir_padded_bytes {parts}"
   | _ => .error s!"unknown command: {parts}"
 
 def main (args : List String) : IO UInt32 := do

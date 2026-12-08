@@ -18,6 +18,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import tilecert
 from tilecert.cli import (
     _collect_triton_artifacts,
@@ -491,3 +492,50 @@ amdhsa.kernels:
     assert k["lds_sites_sliced"] == 2
     assert k["lds_sites_bank_conflicts"] == 0
     assert k["lds_sites_verified_bcf"] == 2
+
+
+def test_ttgir_padded_shared_alloc_bytes_matches_triton39(tmp_path: Path):
+    """Regression test matching upstream Triton 3.9.0 `allocateSharedMemory` byte sizes for
+    2D and 3D pipelined `#ttg.padded_shared` buffers."""
+    ttgir_file = tmp_path / "padded_alloc.ttgir"
+    ttgir_file.write_text(
+        """\
+#pad2d = #ttg.padded_shared<[32:+4] {order = [1, 0], shape = [16, 64]}>
+#pad3d = #ttg.padded_shared<[64:+8] {order = [1, 0], shape = [16, 64]}>
+#smem = #ttg.shared_memory
+module attributes {"ttg.num-warps" = 4 : i32, "ttg.target" = "hip:gfx950"} {
+  tt.func public @padded_2d() {
+    %0 = ttg.local_alloc : () -> !ttg.memdesc<16x64xf16, #pad2d, #smem, mutable>
+    tt.return
+  }
+  tt.func public @padded_3d() {
+    %1 = ttg.local_alloc : () -> !ttg.memdesc<3x16x64xf16, #pad3d, #smem, mutable>
+    tt.return
+  }
+}
+""",
+        encoding="utf-8",
+    )
+    res = _run_lean("audit-ttgir", str(ttgir_file), "--json")
+    assert res.returncode == 0, res.stderr
+    data = json.loads(res.stdout)
+    allocs = data["shared_allocs"]
+    assert len(allocs) == 2
+    assert allocs[0]["total_bytes"] == 2296
+    assert allocs[1]["total_bytes"] == 6896
+    assert data["total_smem_bytes"] == 6896
+
+
+def test_oracle_triton_cpp_script():
+    """Run real upstream Triton C++ differential oracle when Triton toolkit is present."""
+    triton_py = Path.home() / ".local" / "share" / "tilecert-toolkits" / "pygpu-venv" / "bin" / "python"
+    if not triton_py.is_file():
+        pytest.skip("Triton toolkit venv not installed")
+    res = subprocess.run(
+        [str(triton_py), str(REPO_ROOT / "scripts" / "oracle_triton_cpp.py")],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"stdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+    assert "PASS:" in res.stdout
