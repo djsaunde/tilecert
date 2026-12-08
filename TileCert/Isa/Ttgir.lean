@@ -453,7 +453,7 @@ private def hasSubStr (s sub : String) : Bool :=
     `cuda:100`, `hip:gfx950`, `cdna3`, `cdna4`, etc.). -/
 def parseTtgirTarget? (s : String) : Option TtgirTarget :=
   let low := s.toLower
-  if hasSubStr low "950" || hasSubStr low "cdna4" || hasSubStr low "mi350" then some .amdCdna4
+  if hasSubStr low "950" || hasSubStr low "cdna4" || hasSubStr low "mi350" || hasSubStr low "mi355" then some .amdCdna4
   else if hasSubStr low "942" || hasSubStr low "cdna3" || hasSubStr low "mi300" || hasSubStr low "hip" then some .amdCdna3
   else if hasSubStr low "120" || hasSubStr low "121" || hasSubStr low "gb10" then some .nvidiaSm120
   else if hasSubStr low "100" || hasSubStr low "103" || hasSubStr low "blackwell" then some .nvidiaSm100

@@ -250,7 +250,7 @@ private structure CliOpts where
 private def parseAmdOptTarget? (s : String) : Option AmdOptTarget :=
   match s.toLower with
   | "cdna3" | "gfx942" | "gfx940" | "gfx941" | "mi300" | "mi300x" => some .cdna3
-  | "cdna4" | "gfx950" | "mi350" | "mi350x" | "mi355" => some .cdna4
+  | "cdna4" | "gfx950" | "mi350" | "mi350x" | "mi355" | "mi355x" => some .cdna4
   | "cdna34" | "cdna3and4" | "cdna3_and_4" | "cdna3+4" | "cdna" => some .cdna3And4
   | _ => none
 
@@ -1229,7 +1229,7 @@ private def amdCurrentFindingKeys (kernels : Array AmdKernelResult) : List Strin
 
 private def parseAmdArchFlag? (s : String) : Option AmdGpuArch :=
   let a := s.toLower
-  if a == "cdna4" || a == "gfx950" || a == "mi350" || a == "mi350x" || a == "mi355" then some .cdna4
+  if a == "cdna4" || a == "gfx950" || a == "mi350" || a == "mi350x" || a == "mi355" || a == "mi355x" then some .cdna4
   else if a == "cdna3" || a == "gfx942" || a == "gfx940" || a == "gfx941" || a == "gfx90a" || a == "mi300" || a == "mi300x" then some .cdna3
   else none
 

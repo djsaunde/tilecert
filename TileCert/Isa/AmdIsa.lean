@@ -93,6 +93,7 @@ inductive AmdInstr where
   | readfirstlane (dst : AmdReg) (src : AmdOperand)
   | laneShuffle (op : AmdShuffleOp) (dst : AmdReg) (src : AmdOperand)
                 (idx : AmdOperand) (idx2 : AmdOperand := .unknown)
+  | permlaneSwap (is32 : Bool) (dst src : AmdReg)
   | binOp (op : AmdBinOp) (dst : AmdReg) (a b : AmdOperand)
   | triOp (op : AmdTriOp) (dst : AmdReg) (a b c : AmdOperand)
   | cmp (isCmpx : Bool) (op : AmdCmpOp) (signed : Bool) (dstMask : String) (a b : AmdOperand)
@@ -436,7 +437,26 @@ def evalCmpMask64 (op : AmdCmpOp) (signed : Bool) (a b : LaneVec64) : Nat :=
   (List.finRange 64).foldl (fun acc l =>
     if evalCmpLane op signed (a l) (b l) then acc ||| (1 <<< l.val) else acc) 0
 
+/-- Exact CDNA4 (`gfx950` / MI350X / MI355X) `v_permlane16_swap_b32` / `v_permlane32_swap_b32`
+    bidirectional lane-swap semantics between `vdst` and `vsrc0`. -/
+def evalPermlaneSwap (is32 : Bool) (vd vs : LaneVec64) : LaneVec64 × LaneVec64 :=
+  if is32 then
+    (fun l => if h : l.val ≥ 32 then vs ⟨l.val - 32, by omega⟩ else vd l,
+     fun l => if h : l.val < 32 then vd ⟨l.val + 32, by omega⟩ else vs l)
+  else
+    (fun l => if h : (l.val / 16) % 2 = 1 then vs ⟨l.val - 16, by omega⟩ else vd l,
+     fun l => if h : (l.val / 16) % 2 = 0 then vd ⟨l.val + 16, by omega⟩ else vs l)
+
+private def evalPermlaneSwapArr (is32 : Bool) (vd vs : Array UInt32) : Array UInt32 × Array UInt32 :=
+  if is32 then
+    ((Array.range 64).map (fun i => if i ≥ 32 then vs[i - 32]! else vd[i]!),
+     (Array.range 64).map (fun i => if i < 32 then vd[i + 32]! else vs[i]!))
+  else
+    ((Array.range 64).map (fun i => if (i / 16) % 2 == 1 then vs[i - 16]! else vd[i]!),
+     (Array.range 64).map (fun i => if (i / 16) % 2 == 0 then vd[i + 16]! else vs[i]!))
+
 /-- Single-step 64-lane operational semantics for one AMDGPU instruction. -/
+
 def stepAmdInstr (st : AmdWaveState) (ins : AmdInstr) : AmdWaveState :=
   match ins with
   | .label _ | .branch _ | .mfma | .bufferLoadLds | .nop => st
@@ -460,6 +480,12 @@ def stepAmdInstr (st : AmdWaveState) (ins : AmdInstr) : AmdWaveState :=
       | some vs =>
           st.setReg dst (evalAmdShuffle op vs (st.evalOperand idx) (st.evalOperand idx2))
       | none => st.setReg dst none
+  | .permlaneSwap is32 dst src =>
+      match st.evalOperand (.reg dst), st.evalOperand (.reg src) with
+      | some vd, some vs =>
+          let (vd', vs') := evalPermlaneSwap is32 vd vs
+          (st.setReg dst (some vd')).setReg src (some vs')
+      | _, _ => (st.setReg dst none).setReg src none
   | .binOp op dst a b =>
       match st.evalOperand a, st.evalOperand b with
       | some va, some vb => st.setReg dst (some fun l => evalAmdBinOp op (va l) (vb l))
@@ -1122,6 +1148,14 @@ def parseAmdLine (raw : String) : AmdInstr :=
                 | some k => .laneShuffle (.readlane (some k.toNat)) dst (parseOperand srcTok) (.lit k)
                 | none   => .laneShuffle (.readlane none) dst (parseOperand srcTok) (parseOperand lt)
             | _, _ => .invalidate ⟨dst.kind, dst.idx, dst.idx⟩
+          else if op == "v_permlane16_swap_b32" || op == "v_permlane32_swap_b32" then
+            let is32 := op == "v_permlane32_swap_b32"
+            match ops[1]? with
+            | some srcTok =>
+                match parseRegBase? (splitFirstWs (trimStr srcTok)).1 with
+                | some srcReg => .permlaneSwap is32 dst srcReg
+                | none => .invalidate ⟨dst.kind, dst.idx, dst.idx⟩
+            | none => .invalidate ⟨dst.kind, dst.idx, dst.idx⟩
           else if op == "v_permlane16_b32" || op == "v_permlanex16_b32" then
             let x16 := op == "v_permlanex16_b32"
             match ops[1]?, ops[2]?, ops[3]? with
@@ -1393,7 +1427,7 @@ private def isBarrierLine (raw : String) : Bool :=
 
 private def isUnknownDsWriteLine (raw : String) (ins : AmdInstr) : Bool :=
   match ins with
-  | .dsMem _ _ _ _ _ _ | .laneShuffle _ _ _ _ _ => false
+  | .dsMem _ _ _ _ _ _ | .laneShuffle _ _ _ _ _ | .permlaneSwap _ _ _ => false
   | _ =>
     let clean := stripCommentsAndObjdump raw
     if clean.isEmpty || clean.endsWith ":" || clean.startsWith "." then false
@@ -1407,7 +1441,7 @@ private def isUnknownDsWriteLine (raw : String) (ins : AmdInstr) : Bool :=
 
 def isUnmodeledLdsOrFlatLine (raw : String) (ins : AmdInstr) : Bool :=
   match ins with
-  | .dsMem _ _ _ _ _ _ | .laneShuffle _ _ _ _ _ => false
+  | .dsMem _ _ _ _ _ _ | .laneShuffle _ _ _ _ _ | .permlaneSwap _ _ _ => false
   | _ =>
     let clean := stripCommentsAndObjdump raw
     if clean.isEmpty || clean.endsWith ":" || clean.startsWith "." then false
@@ -2497,6 +2531,27 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
               sStage := sStage.set! dst.idx stg
               sgprMasks := eraseSgprPairMasks sgprMasks dst.idx
               savedExec := eraseSgprPairMasks savedExec dst.idx
+    | .permlaneSwap is32 dst src =>
+        let (vd', vs') :=
+          match evalOp vregs sregs (.reg dst), evalOp vregs sregs (.reg src) with
+          | some vd, some vs =>
+              let (a, b) := evalPermlaneSwapArr is32 vd vs
+              (some a, some b)
+          | _, _ => (none, none)
+        let ivs := mergeIvList (getOpIvs pc vIvStrides sIvStrides (.reg dst)) (getOpIvs pc vIvStrides sIvStrides (.reg src))
+        certAstEligible := false
+        if dst.kind == .vgpr && dst.idx < vregs.size then
+          vregs := vregs.set! dst.idx vd'
+          vAligned := vAligned.set! dst.idx false
+          vIvStrides := vIvStrides.set! dst.idx ivs
+          vStage := vStage.set! dst.idx none
+          laneSpills := eraseVgprLaneSpills laneSpills dst.idx
+        if src.kind == .vgpr && src.idx < vregs.size then
+          vregs := vregs.set! src.idx vs'
+          vAligned := vAligned.set! src.idx false
+          vIvStrides := vIvStrides.set! src.idx ivs
+          vStage := vStage.set! src.idx none
+          laneSpills := eraseVgprLaneSpills laneSpills src.idx
     | .binOp op dst a b =>
         let v := match evalOp vregs sregs a, evalOp vregs sregs b with
           | some va, some vb =>

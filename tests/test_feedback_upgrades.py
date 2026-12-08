@@ -439,3 +439,55 @@ def test_audit_triton_offline_missing_triton_clean_error(tmp_path: Path, capsys)
     assert rc == 2
     err = capsys.readouterr().err
     assert "offline Triton compilation failed" in err or sys.modules.get("triton") is None
+
+
+def test_mi355x_arch_alias_and_cdna4_permlane_swap(tmp_path: Path):
+    # Exercises CDNA4 (gfx950 / MI355X) `v_permlane16_swap_b32` and `v_permlane32_swap_b32`:
+    #   v1 = v0 * 4          (lane * 4: 0, 4, ..., 252)
+    #   v2 = (v0 ^ 16) * 4   (swapped 16-lane halves)
+    #   v_permlane16_swap_b32 v1, v2:
+    #     lanes 0..15,32..47 keep v1 = lane*4; lanes 16..31,48..63 take v2[lane-16] = lane*4!
+    #     -> v1 is STILL bijective lane*4 (0-conflict b32)!
+    #   v3 = v0 * 4
+    #   v4 = (v0 ^ 32) * 4
+    #   v_permlane32_swap_b32 v3, v4:
+    #     lanes 0..31 keep v3 = lane*4; lanes 32..63 take v4[lane-32] = lane*4!
+    #     -> v3 is STILL bijective lane*4 (0-conflict b32)!
+    asm_file = tmp_path / "mi355x_permlane_swap.amdgcn"
+    asm_file.write_text(
+        """\
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl\tmi355x_swap_kernel
+\t.type\tmi355x_swap_kernel,@function
+mi355x_swap_kernel:
+\tv_lshlrev_b32_e32 v1, 2, v0
+\tv_xor_b32_e32 v2, 16, v0
+\tv_lshlrev_b32_e32 v2, 2, v2
+\tv_permlane16_swap_b32 v1, v2
+\tds_write_b32 v1, v0
+\tv_lshlrev_b32_e32 v3, 2, v0
+\tv_xor_b32_e32 v4, 32, v0
+\tv_lshlrev_b32_e32 v4, 2, v4
+\tv_permlane32_swap_b32 v3, v4
+\ts_barrier
+\tds_read_b32 v5, v3
+\ts_endpgm
+.amdgpu_metadata
+---
+amdhsa.kernels:
+  - .name: mi355x_swap_kernel
+    .group_segment_fixed_size: 4096
+...
+.end_amdgpu_metadata
+""",
+        encoding="utf-8",
+    )
+    res = _run_lean("audit-amdgpu", str(asm_file), "--arch", "mi355x", "--json")
+    assert res.returncode == 0, res.stderr
+    data = json.loads(res.stdout)
+    k = data["kernels"][0]
+    assert k["arch"] == "cdna4"
+    assert k["lds_sites_total"] == 2
+    assert k["lds_sites_sliced"] == 2
+    assert k["lds_sites_bank_conflicts"] == 0
+    assert k["lds_sites_verified_bcf"] == 2

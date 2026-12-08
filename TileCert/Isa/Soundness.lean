@@ -1676,6 +1676,12 @@ def stepAbsAmdInstr (st : AbsAmdState) (ins : AmdInstr) : AbsAmdState :=
             | none   => .top
         | _ => .top
       st.setReg dst res
+  | .permlaneSwap is32 dst src =>
+      match st.evalOperand (.reg dst), st.evalOperand (.reg src) with
+      | .exact vd, .exact vs =>
+          let (vd', vs') := evalPermlaneSwap is32 vd vs
+          (st.setReg dst (.exact vd')).setReg src (.exact vs')
+      | _, _ => (st.setReg dst .top).setReg src .top
   | .invalidate rng => st.invRange rng
 
 private theorem AbsAmdState.setReg_alignBits (st : AbsAmdState) (r : AmdReg) (v : AbsLaneVal 64) :
@@ -1696,6 +1702,7 @@ theorem stepAbsAmdInstr_alignBits (st : AbsAmdState) (ins : AmdInstr) :
     | rfl
     | exact AbsAmdState.setReg_alignBits _ _ _
     | exact AbsAmdState.invRange_alignBits _ _
+    | simp [AbsAmdState.setReg_alignBits]
 
 /-- **Single-Step Abstract Soundness Theorem (AMDGPU CDNA3 & CDNA4):**
     `stepAbsAmdInstr` soundly over-approximates exact 64-lane `stepAmdInstr` for every
@@ -1901,6 +1908,39 @@ theorem stepAbsAmdInstr_sound (abs : AbsAmdState) (dyn : AmdWaveState)
                   | shifted _ | top =>
                       cases op <;> simp [evalAmdShuffle, AbsLaneVal.Concretizes]
                       · rename_i li?; cases li? <;> simp
+  | permlaneSwap is32 dst src =>
+      have hd := abs.evalOperand_sound dyn base (.reg dst) hrel
+      have hs := abs.evalOperand_sound dyn base (.reg src) hrel
+      dsimp only [stepAbsAmdInstr, stepAmdInstr]
+      cases had : abs.evalOperand (.reg dst) with
+      | exact vd =>
+          cases has : abs.evalOperand (.reg src) with
+          | exact vs =>
+              rw [had] at hd; rw [has] at hs
+              cases hdd : dyn.evalOperand (.reg dst) with
+              | none => rw [hdd] at hd; simp [AbsLaneVal.Concretizes] at hd
+              | some dd =>
+                  cases hds : dyn.evalOperand (.reg src) with
+                  | none => rw [hds] at hs; simp [AbsLaneVal.Concretizes] at hs
+                  | some ds =>
+                      rw [hdd] at hd; rw [hds] at hs
+                      simp only [AbsLaneVal.Concretizes] at hd hs
+                      have hdeq : dd = vd := funext hd
+                      have hseq : ds = vs := funext hs
+                      subst hdeq; subst hseq
+                      refine AbsAmdState.concretizes_setReg
+                        (AbsAmdState.concretizes_setReg hrel dst _ _ (by simp [AbsLaneVal.Concretizes]))
+                        src _ _ (by simp [AbsLaneVal.Concretizes])
+          | shifted _ | top =>
+              cases dyn.evalOperand (.reg dst) <;> cases dyn.evalOperand (.reg src) <;>
+                exact AbsAmdState.concretizes_setReg
+                  (AbsAmdState.concretizes_setReg hrel dst _ _ (by simp [AbsLaneVal.Concretizes]))
+                  src _ _ (by simp [AbsLaneVal.Concretizes])
+      | shifted _ | top =>
+          cases dyn.evalOperand (.reg dst) <;> cases dyn.evalOperand (.reg src) <;>
+            exact AbsAmdState.concretizes_setReg
+              (AbsAmdState.concretizes_setReg hrel dst _ _ (by simp [AbsLaneVal.Concretizes]))
+              src _ _ (by simp [AbsLaneVal.Concretizes])
   | invalidate rng =>
       exact AbsAmdState.concretizes_invRange hrel rng
 

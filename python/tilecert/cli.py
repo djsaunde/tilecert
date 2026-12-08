@@ -329,7 +329,7 @@ def compile_hip_to_asm(
     eff_arch = "gfx942" if arch == "auto" else arch
     if eff_arch.lower() in ("cdna3", "mi300", "mi300x"):
         eff_arch = "gfx942"
-    elif eff_arch.lower() in ("cdna4", "mi350", "mi350x", "mi355"):
+    elif eff_arch.lower() in ("cdna4", "mi350", "mi350x", "mi355", "mi355x"):
         eff_arch = "gfx950"
 
     hipcc_bin = _find_tool("TILECERT_REAL_HIPCC", _hipcc_candidates())
