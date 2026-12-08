@@ -201,3 +201,48 @@ def test_mi300x_and_mi350x_silicon_concordance_exact():
                 assert pr["pred_excess_wf"] == int(round(hw["SQ_LDS_BANK_CONFLICT"]))
             else:
                 assert pr["pred_tcc_lines_128"] == int(round(hw["TCP_TCC_READ_REQ_sum"]))
+
+
+def test_amdgpu_vgpr_spilled_exec_mask_writelane_readlane(tmp_path: Path):
+    """LLVM spills 64-bit SGPR EXEC masks to VGPR lanes via v_writelane_b32/v_readlane_b32."""
+    asm = tmp_path / "spilled_exec.s"
+    asm.write_text(
+        """.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+.text
+.globl spilled_exec_lds_write
+.p2align 8
+.type spilled_exec_lds_write,@function
+spilled_exec_lds_write:
+    .amdhsa_group_segment_fixed_size 128
+    v_writelane_b32 v54, s3, 0
+    v_and_b32_e32 v6, 31, v0
+    v_cmp_eq_u32_e64 s[0:1], 0, v6
+    v_writelane_b32 v54, s0, 32
+    v_lshrrev_b32_e32 v7, 3, v0
+    v_writelane_b32 v54, s1, 33
+    v_add_u32_e32 v23, 0, v7
+    s_mov_b64 s[12:13], exec
+    v_readlane_b32 s6, v54, 32
+    v_readlane_b32 s7, v54, 33
+    s_and_b64 s[6:7], s[12:13], s[6:7]
+    s_mov_b64 exec, s[6:7]
+    ds_write_b32 v23, v2
+    s_or_b64 exec, exec, s[12:13]
+    s_endpgm
+.Lfunc_end0:
+    .size spilled_exec_lds_write, .Lfunc_end0-spilled_exec_lds_write
+"""
+    )
+    res = subprocess.run(
+        [LEAN_CLI, "audit-amdgpu", str(asm), "--arch", "cdna4", "--json"],
+        cwd=REPO_ROOT,
+        text=True,
+        capture_output=True,
+    )
+    assert res.returncode == 0, res.stdout + res.stderr
+    k = json.loads(res.stdout)["kernels"][0]
+    assert k["ok"] is True
+    assert k["lds_sites_misaligned"] == 0
+    assert k["errors"] == []
+    assert k["lds_site_reports"][0]["active_lanes"] == 2
+    assert k["lds_site_reports"][0]["aligned"] is True

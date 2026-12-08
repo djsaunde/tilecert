@@ -887,6 +887,13 @@ def parsePtxModuleEntries (ptx : String) : Array ParsedPtxKernel := Id.run do
   let lines := (clean.splitOn "\n").toArray
   let mut globalSmem : Std.HashMap String PtxSmemDecl := {}
   let mut fileTable : Std.HashMap Nat String := {}
+  -- Pre-scan `.file <id> "<path>"` directives across the whole module because `nvcc`
+  -- typically emits the DWARF `.file` table at the bottom of the PTX file, after `.entry` kernels.
+  for rawLn in lines do
+    let ln := trimS rawLn
+    if ln.startsWith ".file" then
+      if let some (fid, fpath) := parsePtxFileDirective? ln then
+        fileTable := fileTable.insert fid fpath
   let mut out : Array ParsedPtxKernel := #[]
   let mut i := 0
   while i < lines.size do
@@ -946,6 +953,7 @@ structure PtxCfg where
   loopHeaders : Std.HashMap Nat (Array Nat)
   loopPcs     : Array Bool
   bbLoopDepth : Array Nat := #[]
+  bbIdom      : Array Int := #[]
 
 private def buildPtxCfg (k : ParsedPtxKernel) : PtxCfg := Id.run do
   let n := k.insts.size
@@ -1040,9 +1048,70 @@ private def buildPtxCfg (k : ParsedPtxKernel) : PtxCfg := Id.run do
     if bb < bbLoopDepth.size && bbLoopDepth[bb]! > 0 then
       loopPcs := loopPcs.set! pc true
 
+  -- Compute immediate dominators (`bbIdom : Array Int`, `-1` unreachable, `0` entry)
+  -- via Cooper-Harvey-Kennedy over reverse-postorder from entry block 0.
+  let numBbs := blocks.size
+  let mut bbIdom : Array Int := Array.replicate numBbs (-1)
+  if numBbs > 0 then
+    let mut visitedRpo := Array.replicate numBbs false
+    let mut postorder : Array Nat := #[]
+    let mut dfsStack : Array (Nat × Nat) := #[(0, 0)]
+    visitedRpo := visitedRpo.set! 0 true
+    while !dfsStack.isEmpty do
+      let (u, sIdx) := dfsStack[dfsStack.size - 1]!
+      let uSuccs := blocks[u]!.succs
+      if sIdx < uSuccs.size then
+        dfsStack := dfsStack.set! (dfsStack.size - 1) (u, sIdx + 1)
+        let v := uSuccs[sIdx]!
+        if v < numBbs && !visitedRpo[v]! then
+          visitedRpo := visitedRpo.set! v true
+          dfsStack := dfsStack.push (v, 0)
+      else
+        dfsStack := dfsStack.pop
+        postorder := postorder.push u
+    let rpo := postorder.reverse
+    let mut rpoRank := Array.replicate numBbs numBbs
+    for idx in [0:rpo.size] do
+      rpoRank := rpoRank.set! rpo[idx]! idx
+    bbIdom := bbIdom.set! 0 0
+    let intersect (idom : Array Int) (b1 b2 : Nat) : Nat := Id.run do
+      let mut f1 := b1
+      let mut f2 := b2
+      let mut guard := 0
+      while f1 != f2 && guard < numBbs + 2 do
+        guard := guard + 1
+        while rpoRank[f1]! > rpoRank[f2]! && guard < numBbs + 2 do
+          guard := guard + 1
+          let d1 := idom[f1]!
+          if d1 < 0 then break
+          f1 := d1.toNat
+        while rpoRank[f2]! > rpoRank[f1]! && guard < numBbs + 2 do
+          guard := guard + 1
+          let d2 := idom[f2]!
+          if d2 < 0 then break
+          f2 := d2.toNat
+      return f1
+    let mut changed := true
+    let mut domIter := 0
+    while changed && domIter < 64 do
+      changed := false
+      domIter := domIter + 1
+      for idx in [1:rpo.size] do
+        let b := rpo[idx]!
+        let mut newIdom : Int := -1
+        for p in blocks[b]!.preds do
+          if p < numBbs && bbIdom[p]! ≥ 0 then
+            if newIdom < 0 then
+              newIdom := Int.ofNat p
+            else
+              newIdom := Int.ofNat (intersect bbIdom p newIdom.toNat)
+        if newIdom ≥ 0 && bbIdom[b]! != newIdom then
+          bbIdom := bbIdom.set! b newIdom
+          changed := true
+
   return {
     blocks := blocks, pcToBb := pcToBb, loopHeaders := loopHdrs,
-    loopPcs := loopPcs, bbLoopDepth := bbLoopDepth
+    loopPcs := loopPcs, bbLoopDepth := bbLoopDepth, bbIdom := bbIdom
   }
 
 private structure PtxLoopIvInfo where
@@ -1959,20 +2028,21 @@ private def extractPtxSymPaths (k : ParsedPtxKernel) (cfg : PtxCfg)
 /-- Trace the backward address slice of `instIdx` to identify a unique static `.shared` symbol
     (for per-symbol SMEM bounds checking) and detect multi-warp thread/CTA coordinate usage. -/
 private def findSmemSymAndMultiWarp (k : ParsedPtxKernel) (cfg : PtxCfg)
-    (allDefs : Std.HashMap String (Array Nat)) (instIdx : Nat) : (Option PtxSmemDecl × Bool) := Id.run do
+    (allDefs : Std.HashMap String (Array Nat)) (instIdx : Nat) : (Option PtxSmemDecl × Bool × Bool) := Id.run do
   let ins0 := k.insts[instIdx]!
-  if ins0.srcs.isEmpty then return (none, false)
+  if ins0.srcs.isEmpty then return (none, false, false)
   let (reg0, _) := parseAddrBracket ins0.srcs[0]!
-  let mut work : Array (String × Nat) := #[(reg0, instIdx)]
-  let mut visitedPcs : Std.HashSet Nat := {}
+  let mut work : Array (String × Nat × Bool) := #[(reg0, instIdx, false)]
+  let mut visitedStates : Std.HashSet (Nat × Bool) := {}
   let mut foundSym? : Option PtxSmemDecl := none
   let mut sawExtern := false
   let mut ambiguous := false
   let mut multiWarp := false
+  let mut tidXWarp := false
   let mut steps := 0
-  while !work.isEmpty && steps < 64 do
+  while !work.isEmpty && steps < 96 do
     steps := steps + 1
-    let (tokRaw, atPc) := work[work.size - 1]!
+    let (tokRaw, atPc, underShift) := work[work.size - 1]!
     work := work.pop
     let tok := trimS tokRaw
     if tok == "%warpid" || tok == "%tid.y" || tok == "%tid.z" ||
@@ -1988,12 +2058,15 @@ private def findSmemSymAndMultiWarp (k : ParsedPtxKernel) (cfg : PtxCfg)
       continue
     if tok.startsWith "[" && tok.endsWith "]" then
       let (r2, _) := parseAddrBracket tok
-      work := work.push (r2, atPc)
+      work := work.push (r2, atPc, underShift)
       continue
-    if (parseIntConst? tok).isSome || tok == "%tid.x" || tok == "%laneid" then continue
+    if tok == "%tid.x" then
+      if underShift then tidXWarp := true
+      continue
+    if (parseIntConst? tok).isSome || tok == "%laneid" then continue
     for dPc in reachingDefs allDefs cfg tok atPc do
-      if visitedPcs.contains dPc then continue
-      visitedPcs := visitedPcs.insert dPc
+      if visitedStates.contains (dPc, underShift) then continue
+      visitedStates := visitedStates.insert (dPc, underShift)
       let d := k.insts[dPc]!
       let dop := d.opcode
       let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
@@ -2006,9 +2079,37 @@ private def findSmemSymAndMultiWarp (k : ParsedPtxKernel) (cfg : PtxCfg)
                    else if (ptxShflModeOf? dop).isSome then min 2 d.srcs.size
                    else if isDefaultPrmt dop then min 3 d.srcs.size
                    else d.srcs.size
+        -- Detect warp-ID extraction from `%tid.x` (`shr.u32 %r, %tid.x, 3/4/5`, `div`, `bfe` of bits ≥ 5),
+        -- resetting `underShift` if `%tid.x` was masked down to lane bits (`and _, 31` or `rem _, 32`).
+        let childShift : Bool :=
+          if bop == "shr" && d.srcs.size ≥ 2 then
+            match parseIntConst? (trimS d.srcs[1]!) with
+            | some sh => if sh ≥ 1 then true else underShift
+            | none => true
+          else if bop == "div" && d.srcs.size ≥ 2 then
+            match parseIntConst? (trimS d.srcs[1]!) with
+            | some dv => if dv ≥ 2 then true else underShift
+            | none => true
+          else if bop == "bfe" && d.srcs.size ≥ 3 then
+            match parseIntConst? (trimS d.srcs[1]!), parseIntConst? (trimS d.srcs[2]!) with
+            | some pos, some len => if pos + len > 5 then true else underShift
+            | _, _ => true
+          else if bop == "and" && d.srcs.size ≥ 2 then
+            let m0 := parseIntConst? (trimS d.srcs[0]!)
+            let m1 := parseIntConst? (trimS d.srcs[1]!)
+            match m0, m1 with
+            | some m, _ => if m ≥ 0 && m ≤ 31 then false else underShift
+            | _, some m => if m ≥ 0 && m ≤ 31 then false else underShift
+            | _, _ => underShift
+          else if bop == "rem" && d.srcs.size ≥ 2 then
+            match parseIntConst? (trimS d.srcs[1]!) with
+            | some m => if m > 0 && m ≤ 32 then false else underShift
+            | none => underShift
+          else underShift
         for si in [0:lim] do
-          work := work.push (d.srcs[si]!, dPc)
-  return (if !sawExtern && !ambiguous then foundSym? else none, multiWarp)
+          let sShift := if (bop == "shr" || bop == "div" || bop == "bfe") && si > 0 then underShift else childShift
+          work := work.push (d.srcs[si]!, dPc, sShift)
+  return (if !sawExtern && !ambiguous then foundSym? else none, multiWarp, tidXWarp)
 
 /-- Resolved state space for a generic-space PTX memory instruction (`ld.*`/`st.*`/`atom.*`/`red.*`). -/
 inductive GenericSpace where
@@ -2140,8 +2241,10 @@ private def popcount32 (m : Nat) : Nat := Id.run do
     if m.testBit i then c := c + 1
   return c
 
-private def sliceLocalVal32 (k : ParsedPtxKernel) (defPc : Nat) (tok0 : String)
-    (constArgs : List (String × Nat) := []) : Option (Array UInt32) := Id.run do
+private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
+    (allDefs : Std.HashMap String (Array Nat)) (defPc : Nat) (tok0 : String)
+    (constArgs : List (String × Nat) := []) (depth : Nat := 0) : Option (Array UInt32) := Id.run do
+  if depth > 16 then return none
   let t := trimS tok0
   if let some cv := lookupConstArg? constArgs t then
     return some (Array.replicate 32 (UInt32.ofNat (cv % 0x100000000)))
@@ -2152,140 +2255,121 @@ private def sliceLocalVal32 (k : ParsedPtxKernel) (defPc : Nat) (tok0 : String)
     return some ((Array.range 32).map UInt32.ofNat)
   if t == "%warpid" || t == "%tid.y" || t == "%tid.z" then
     return some (Array.replicate 32 0)
-  let startPc := if defPc ≥ 48 then defPc - 48 else 0
-  let mut rvals : Std.HashMap String (Array UInt32) := {}
-  let ev (rv : Std.HashMap String (Array UInt32)) (x0 : String) : Option (Array UInt32) :=
-    let x := trimS x0
-    match rv[x]? with
-    | some a => some a
-    | none =>
-      if let some cv := lookupConstArg? constArgs x then
-        some (Array.replicate 32 (UInt32.ofNat (cv % 0x100000000)))
-      else if x == "%tid.x" || x == "%laneid" then some ((Array.range 32).map UInt32.ofNat)
-      else if x == "%warpid" || x == "%tid.y" || x == "%tid.z" then some (Array.replicate 32 0)
-      else (parseIntConst? x).map (fun iv => Array.replicate 32 (UInt32.ofNat ((iv % (0x100000000 : Int)).toNat)))
-  for pc in [startPc : defPc] do
-    let si := k.insts[pc]!
-    if si.isLabel then continue
-    let some sd0 := si.dst | continue
-    let dop := si.opcode
-    let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
+  -- Reject loop-carried registers (defined both before and at/after `defPc` inside a loop)
+  let candsAll := allDefs.getD t #[]
+  if defPc < cfg.loopPcs.size && cfg.loopPcs[defPc]! &&
+     candsAll.any (fun pc2 => pc2 ≥ defPc && pc2 < cfg.loopPcs.size && cfg.loopPcs[pc2]!) then
+    return none
+  let rdefs := reachingDefs allDefs cfg t defPc
+  if rdefs.size != 1 then return none
+  let dPc := rdefs[0]!
+  let si := k.insts[dPc]!
+  if si.isLabel then return none
+  let dop := si.opcode
+  let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
+  let ev (x : String) := sliceLocalVal32 k cfg allDefs dPc x constArgs (depth + 1)
+  if let some sd0 := si.dst then
     if sd0.contains '|' then
       let parts := sd0.splitOn "|"
       let primary := match parts with | h :: _ => trimS h | [] => ""
-      if let some mode := ptxShflModeOf? dop then
-        if !primary.isEmpty && primary != "_" && si.srcs.size ≥ 2 then
-          let clampOpt :=
-            if si.srcs.size ≥ 3 then ev rvals si.srcs[2]!
-            else some (Array.replicate 32 (UInt32.ofNat 0x1f))
-          match ev rvals si.srcs[0]!, ev rvals si.srcs[1]!, clampOpt with
-          | some vsrc, some voff, some vcl =>
-              rvals := rvals.insert primary ((Array.range 32).map (fun i =>
-                let srcL := evalPtxShflLane mode i voff[i]!.toNat vcl[i]!.toNat
-                vsrc[srcL % 32]!))
-          | _, _, _ => rvals := rvals.erase primary
-      else
-        for part in parts do
-          let p := trimS part
-          if !p.isEmpty then rvals := rvals.erase p
-      continue
-    let sd := trimS sd0
-    if dop.startsWith "ld.param" && si.srcs.size > 0 then
-      let pname := (parseAddrBracket si.srcs[0]!).1
-      match constArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
-      | some (_, cv) => rvals := rvals.insert sd (Array.replicate 32 (UInt32.ofNat (cv % 0x100000000)))
-      | none => rvals := rvals.erase sd
-    else if (bop == "mov" || bop == "cvt") && si.srcs.size > 0 then
-      match ev rvals si.srcs[0]! with
-      | some v => rvals := rvals.insert sd v
-      | none => rvals := rvals.erase sd
-    else if let some bOp := ptxBinOpOf? dop then
-      if si.srcs.size ≥ 2 then
-        match ev rvals si.srcs[0]!, ev rvals si.srcs[1]! with
-        | some va, some vb =>
-            let okDiv := (bOp != .div && bOp != .rem) || vb.all (fun x => x != 0)
-            if okDiv then
-              rvals := rvals.insert sd ((Array.range 32).map (fun i => evalPtxBinOp bOp va[i]! vb[i]!))
-            else rvals := rvals.erase sd
-        | _, _ => rvals := rvals.erase sd
-      else rvals := rvals.erase sd
-    else if bop == "mad" && si.srcs.size ≥ 3 then
-      match ev rvals si.srcs[0]!, ev rvals si.srcs[1]!, ev rvals si.srcs[2]! with
-      | some va, some vb, some vc =>
-          let mulOp : PtxBinOp :=
-            if dop.startsWith "mad.hi.s" then .mulHiS
-            else if dop.startsWith "mad.hi." then .mulHiU
-            else .mul
-          rvals := rvals.insert sd ((Array.range 32).map (fun i => evalPtxBinOp mulOp va[i]! vb[i]! + vc[i]!))
-      | _, _, _ => rvals := rvals.erase sd
-    else if let some uOp := ptxUnOpOf? dop then
-      if si.srcs.size ≥ 1 then
-        match ev rvals si.srcs[0]! with
-        | some va => rvals := rvals.insert sd ((Array.range 32).map (fun i => evalPtxUnOp uOp va[i]!))
-        | none => rvals := rvals.erase sd
-      else rvals := rvals.erase sd
-    else if isDefaultPrmt dop && si.srcs.size ≥ 3 then
-      match ev rvals si.srcs[0]!, ev rvals si.srcs[1]!, ev rvals si.srcs[2]! with
-      | some va, some vb, some vs =>
-          rvals := rvals.insert sd ((Array.range 32).map (fun i => evalPtxPrmt va[i]! vb[i]! vs[i]!))
-      | _, _, _ => rvals := rvals.erase sd
-    else if let some mode := ptxShflModeOf? dop then
-      if si.srcs.size ≥ 2 then
-        let clampOpt :=
-          if si.srcs.size ≥ 3 then ev rvals si.srcs[2]!
-          else some (Array.replicate 32 (UInt32.ofNat 0x1f))
-        match ev rvals si.srcs[0]!, ev rvals si.srcs[1]!, clampOpt with
-        | some vsrc, some voff, some vcl =>
-            rvals := rvals.insert sd ((Array.range 32).map (fun i =>
-              let srcL := evalPtxShflLane mode i voff[i]!.toNat vcl[i]!.toNat
-              vsrc[srcL % 32]!))
-        | _, _, _ => rvals := rvals.erase sd
-      else rvals := rvals.erase sd
-    else
-      rvals := rvals.erase sd
-  return rvals[t]?
+      if primary == t then
+        if let some mode := ptxShflModeOf? dop then
+          if si.srcs.size ≥ 2 then
+            let clampOpt :=
+              if si.srcs.size ≥ 3 then ev si.srcs[2]!
+              else some (Array.replicate 32 (UInt32.ofNat 0x1f))
+            match ev si.srcs[0]!, ev si.srcs[1]!, clampOpt with
+            | some vsrc, some voff, some vcl =>
+                return some ((Array.range 32).map (fun i =>
+                  let srcL := evalPtxShflLane mode i voff[i]!.toNat vcl[i]!.toNat
+                  vsrc[srcL % 32]!))
+            | _, _, _ => return none
+      return none
+  if dop.startsWith "ld.param" && si.srcs.size > 0 then
+    let pname := (parseAddrBracket si.srcs[0]!).1
+    match constArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
+    | some (_, cv) => return some (Array.replicate 32 (UInt32.ofNat (cv % 0x100000000)))
+    | none => return none
+  else if (bop == "mov" || bop == "cvt") && si.srcs.size > 0 then
+    return ev si.srcs[0]!
+  else if let some bOp := ptxBinOpOf? dop then
+    if si.srcs.size ≥ 2 then
+      match ev si.srcs[0]!, ev si.srcs[1]! with
+      | some va, some vb =>
+          let okDiv := (bOp != .div && bOp != .rem) || vb.all (fun x => x != 0)
+          if okDiv then
+            return some ((Array.range 32).map (fun i => evalPtxBinOp bOp va[i]! vb[i]!))
+          else return none
+      | _, _ => return none
+    else return none
+  else if bop == "mad" && si.srcs.size ≥ 3 then
+    match ev si.srcs[0]!, ev si.srcs[1]!, ev si.srcs[2]! with
+    | some va, some vb, some vc =>
+        let mulOp : PtxBinOp :=
+          if dop.startsWith "mad.hi.s" then .mulHiS
+          else if dop.startsWith "mad.hi." then .mulHiU
+          else .mul
+        return some ((Array.range 32).map (fun i => evalPtxBinOp mulOp va[i]! vb[i]! + vc[i]!))
+    | _, _, _ => return none
+  else if let some uOp := ptxUnOpOf? dop then
+    if si.srcs.size ≥ 1 then
+      match ev si.srcs[0]! with
+      | some va => return some ((Array.range 32).map (fun i => evalPtxUnOp uOp va[i]!))
+      | none => return none
+    else return none
+  else if isDefaultPrmt dop && si.srcs.size ≥ 3 then
+    match ev si.srcs[0]!, ev si.srcs[1]!, ev si.srcs[2]! with
+    | some va, some vb, some vs =>
+        return some ((Array.range 32).map (fun i => evalPtxPrmt va[i]! vb[i]! vs[i]!))
+    | _, _, _ => return none
+  else if let some mode := ptxShflModeOf? dop then
+    if si.srcs.size ≥ 2 then
+      let clampOpt :=
+        if si.srcs.size ≥ 3 then ev si.srcs[2]!
+        else some (Array.replicate 32 (UInt32.ofNat 0x1f))
+      match ev si.srcs[0]!, ev si.srcs[1]!, clampOpt with
+      | some vsrc, some voff, some vcl =>
+          return some ((Array.range 32).map (fun i =>
+            let srcL := evalPtxShflLane mode i voff[i]!.toNat vcl[i]!.toNat
+            vsrc[srcL % 32]!))
+      | _, _, _ => return none
+    else return none
+  return none
 
-private partial def evalPtxPredMask (k : ParsedPtxKernel) (predReg : String) (beforePc : Nat)
+private partial def evalPtxPredMask (k : ParsedPtxKernel) (cfg : PtxCfg)
+    (allDefs : Std.HashMap String (Array Nat)) (predReg : String) (beforePc : Nat)
     (depth : Nat := 0) (constArgs : List (String × Nat) := []) : Option Nat := Id.run do
   if depth > 12 then return none
   let preg := trimS predReg
-  let mut defPc? : Option Nat := none
+  let candsAll := allDefs.getD preg #[]
+  if beforePc < cfg.loopPcs.size && cfg.loopPcs[beforePc]! &&
+     candsAll.any (fun pc2 => pc2 ≥ beforePc && pc2 < cfg.loopPcs.size && cfg.loopPcs[pc2]!) then
+    return none
+  let rdefs := reachingDefs allDefs cfg preg beforePc
+  if rdefs.size != 1 then return none
+  let dPc := rdefs[0]!
+  let ins := k.insts[dPc]!
   let mut defNegDual := false
-  let mut pc := beforePc
-  while pc > 0 do
-    pc := pc - 1
-    let ins := k.insts[pc]!
-    if ins.isLabel then continue
-    let some dRaw := ins.dst | continue
+  if let some dRaw := ins.dst then
     let d := trimS dRaw
     if d.contains '|' then
       match d.splitOn "|" with
-      | d0 :: d1 :: _ =>
-          let a := trimS d0
-          let b := trimS d1
-          if ins.opcode.startsWith "elect." && b == preg then
-            defPc? := some pc; break
-          else if ins.opcode.startsWith "setp." then
-            if a == preg then defPc? := some pc; break
-            else if b == preg then defPc? := some pc; defNegDual := true; break
+      | _ :: d1 :: _ =>
+          if ins.opcode.startsWith "setp." && trimS d1 == preg then
+            defNegDual := true
       | _ => pure ()
-    else if d == preg then
-      defPc? := some pc; break
-
-  let some dPc := defPc? | return none
-  let ins := k.insts[dPc]!
   let op := ins.opcode
   if op.startsWith "elect." then return some 1
   if op.startsWith "mov.pred" && ins.srcs.size > 0 then
     let s0 := trimS ins.srcs[0]!
     if s0 == "1" || s0 == "true" then return some fullWarpMask32
     if s0 == "0" || s0 == "false" then return some 0
-    return evalPtxPredMask k s0 dPc (depth + 1) constArgs
+    return evalPtxPredMask k cfg allDefs s0 dPc (depth + 1) constArgs
   if op.startsWith "not.pred" && ins.srcs.size > 0 then
-    return (evalPtxPredMask k ins.srcs[0]! dPc (depth + 1) constArgs).map (fun m => fullWarpMask32 ^^^ (m &&& fullWarpMask32))
+    return (evalPtxPredMask k cfg allDefs ins.srcs[0]! dPc (depth + 1) constArgs).map (fun m => fullWarpMask32 ^^^ (m &&& fullWarpMask32))
   if (op.startsWith "and.pred" || op.startsWith "or.pred" || op.startsWith "xor.pred") && ins.srcs.size ≥ 2 then
-    let m0? := evalPtxPredMask k ins.srcs[0]! dPc (depth + 1) constArgs
-    let m1? := evalPtxPredMask k ins.srcs[1]! dPc (depth + 1) constArgs
+    let m0? := evalPtxPredMask k cfg allDefs ins.srcs[0]! dPc (depth + 1) constArgs
+    let m1? := evalPtxPredMask k cfg allDefs ins.srcs[1]! dPc (depth + 1) constArgs
     match m0?, m1? with
     | some m0, some m1 =>
         if op.startsWith "and." then return some (m0 &&& m1)
@@ -2307,8 +2391,8 @@ private partial def evalPtxPredMask (k : ParsedPtxKernel) (predReg : String) (be
       | "gt" | "hi" => some .gt | "ge" | "hs" => some .ge
       | _ => none
     let some cmpOp := cmpOpt? | return none
-    let some va := sliceLocalVal32 k dPc ins.srcs[0]! constArgs | return none
-    let some vb := sliceLocalVal32 k dPc ins.srcs[1]! constArgs | return none
+    let some va := sliceLocalVal32 k cfg allDefs dPc ins.srcs[0]! constArgs 0 | return none
+    let some vb := sliceLocalVal32 k cfg allDefs dPc ins.srcs[1]! constArgs 0 | return none
     let mut mask : Nat := 0
     for i in [0:32] do
       if evalPtxCmpLane cmpOp signed va[i]! vb[i]! then
@@ -2317,7 +2401,23 @@ private partial def evalPtxPredMask (k : ParsedPtxKernel) (predReg : String) (be
     return some mask
   return none
 
-private def computePtxActiveMask (k : ParsedPtxKernel) (pcI : Nat)
+private def bbDominates (bbIdom : Array Int) (a b : Nat) : Bool := Id.run do
+  if a == b then return true
+  if b ≥ bbIdom.size then return false
+  let mut cur := b
+  let mut steps := 0
+  while cur != 0 && steps < bbIdom.size do
+    steps := steps + 1
+    let id := bbIdom[cur]!
+    if id < 0 then return false
+    let next := id.toNat
+    if next == a then return true
+    if next == cur then return false
+    cur := next
+  return a == 0
+
+private def computePtxActiveMask (k : ParsedPtxKernel) (cfg : PtxCfg)
+    (allDefs : Std.HashMap String (Array Nat)) (pcI : Nat)
     (constArgs : List (String × Nat) := []) : Nat := Id.run do
   let mut mask := fullWarpMask32
   let ins := k.insts[pcI]!
@@ -2325,23 +2425,44 @@ private def computePtxActiveMask (k : ParsedPtxKernel) (pcI : Nat)
     let p := trimS p0
     let neg := p.startsWith "@!"
     let preg := if neg then (p.drop 2).toString else (p.drop 1).toString
-    if let some pm := evalPtxPredMask k preg pcI 0 constArgs then
+    if let some pm := evalPtxPredMask k cfg allDefs preg pcI 0 constArgs then
       mask := mask &&& (if neg then fullWarpMask32 ^^^ (pm &&& fullWarpMask32) else pm)
-  let lo := if pcI ≥ 40 then pcI - 40 else 0
-  let mut brPc := pcI
-  while brPc > lo do
-    brPc := brPc - 1
-    let bi := k.insts[brPc]!
-    if bi.isLabel then break
-    if bi.opcode.startsWith "bra" && bi.pred.isSome && bi.srcs.size > 0 then
-      if let some tgt := k.labels[trimS bi.srcs[0]!]? then
-        if tgt > pcI then
-          let p := trimS bi.pred.get!
-          let neg := p.startsWith "@!"
-          let preg := if neg then (p.drop 2).toString else (p.drop 1).toString
-          if let some pm := evalPtxPredMask k preg brPc 0 constArgs then
-            let fallthrough := if neg then pm else fullWarpMask32 ^^^ (pm &&& fullWarpMask32)
-            mask := mask &&& fallthrough
+  -- Walk up the CFG dominator tree: whenever a dominating block `c` can only be
+  -- entered from its immediate dominator `p` (all other preds of `c` are back-edges
+  -- dominated by `c`) and `p` ends with a conditional branch `@pred bra tgt`,
+  -- intersect `mask` with the fallthrough or taken branch predicate mask.
+  if pcI < cfg.pcToBb.size && cfg.bbIdom.size == cfg.blocks.size then
+    let mut c := cfg.pcToBb[pcI]!
+    let mut steps := 0
+    while c != 0 && c < cfg.blocks.size && steps < 64 do
+      steps := steps + 1
+      let id := cfg.bbIdom[c]!
+      if id < 0 then break
+      let p := id.toNat
+      if p == c || p ≥ cfg.blocks.size then break
+      let cBb := cfg.blocks[c]!
+      let uniqueExternalFromP :=
+        !cBb.preds.isEmpty &&
+        cBb.preds.all (fun q => q == p || bbDominates cfg.bbIdom c q)
+      if uniqueExternalFromP then
+        let pBb := cfg.blocks[p]!
+        if pBb.startPc < pBb.endPc then
+          let brPc := pBb.endPc - 1
+          let bi := k.insts[brPc]!
+          if bi.opcode.startsWith "bra" && bi.pred.isSome && bi.srcs.size > 0 then
+            if let some tgtPc := k.labels[trimS bi.srcs[0]!]? then
+              if tgtPc < cfg.pcToBb.size then
+                let tgtBb := cfg.pcToBb[tgtPc]!
+                let fallBb := p + 1
+                if tgtBb != fallBb && (c == fallBb || c == tgtBb) then
+                  let pr := trimS bi.pred.get!
+                  let neg := pr.startsWith "@!"
+                  let preg := if neg then (pr.drop 2).toString else (pr.drop 1).toString
+                  if let some pm := evalPtxPredMask k cfg allDefs preg brPc 0 constArgs then
+                    let taken := if neg then fullWarpMask32 ^^^ (pm &&& fullWarpMask32) else pm
+                    let edgeMask := if c == tgtBb then taken else fullWarpMask32 ^^^ (taken &&& fullWarpMask32)
+                    mask := mask &&& edgeMask
+      c := p
   return mask
 
 /-! ### 6. Blackwell SM100 `tcgen05` TMEM Auditor & Whole-Module PTX Auditor -/
@@ -2575,10 +2696,13 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
         if let some mask := resolveConst? ins.srcs[1]! regConstVal then
           let mRow := tmemAddrRow mask
           let mCol := tmemAddrCol mask
-          if regShl16.getD s0 false || mRow > 0 then
-            regConstRowMax := regConstRowMax.insert d mRow
-          else if let some r0 := regConstRowMax[s0]? then
+          -- Only narrow a known row bound, or bound a dynamic `shl 16` warp row when
+          -- the mask explicitly caps row < 128; ignore wide alignment masks like
+          -- `(%tid.x << 16) & 0x03E00000` (mRow=992) emitted by nvcc for `tid.x & ~31`.
+          if let some r0 := regConstRowMax[s0]? then
             regConstRowMax := regConstRowMax.insert d (min r0 mRow)
+          else if regShl16.getD s0 false && mRow < SM100_MAX_TMEM_ROWS then
+            regConstRowMax := regConstRowMax.insert d mRow
           else
             regConstRowMax := regConstRowMax.erase d
           if mCol == 0 then
@@ -2902,11 +3026,11 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
         unknownStoreSeen := true
       continue
     let paths := extractPtxSymPaths k cfg allDefs loopIvs alignedArgs constArgs pcI 4
-    let (symDecl?, usesMultiWarp) := findSmemSymAndMultiWarp k cfg allDefs pcI
+    let (symDecl?, usesMultiWarp, usesTidXWarp) := findSmemSymAndMultiWarp k cfg allDefs pcI
     let (ab, w) : (Nat × AccessWidth) :=
       if isCpAsync then cpAsyncAccessInfo op ins.srcs
       else (ptxAccessBytes op, ptxAccessWidth op)
-    let activeMask := computePtxActiveMask k pcI constArgs
+    let activeMask := computePtxActiveMask k cfg allDefs pcI constArgs
     let activeLanes := popcount32 activeMask
     let laneLimit := min 32 (w.numPhases * w.lanesPerPhase)
     let inLp := if pcI < cfg.loopPcs.size then cfg.loopPcs[pcI]! else false
@@ -3087,7 +3211,7 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
       if trackUninit then
         if writesSmem then
           seenStore := true
-          if !exprNorm.onlyLK || usesMultiWarp then
+          if !exprNorm.onlyLK || usesMultiWarp || usesTidXWarp then
             unknownStoreSeen := true
           else
             let stK? := if !hasK then some 1 else loopTripBoundForSlot? cfg loopIvs pcI 0

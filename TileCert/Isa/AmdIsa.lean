@@ -1750,6 +1750,7 @@ private structure AmdJoinSnap where
   execMask   : Nat
   sgprMasks  : Std.HashMap String Nat
   savedExec  : Std.HashMap String Nat
+  laneSpills : Std.HashMap (Nat × Nat) UInt32 := {}
 
 private def alistToMap (xs : List (String × Nat)) : Std.HashMap String Nat :=
   xs.foldl (fun m (k, v) => m.insert k v) {}
@@ -1810,6 +1811,66 @@ private def joinMaskMaps (maps : Array (Std.HashMap String Nat)) : Std.HashMap S
   else
     return {}
 
+private def joinLaneSpills (maps : Array (Std.HashMap (Nat × Nat) UInt32)) :
+    Std.HashMap (Nat × Nat) UInt32 := Id.run do
+  if h : 0 < maps.size then
+    let first := maps[0]
+    let mut out : Std.HashMap (Nat × Nat) UInt32 := {}
+    for (k, v) in first.toList do
+      if maps.all (fun m => m[k]? == some v) then
+        out := out.insert k v
+    return out
+  else
+    return {}
+
+private def parseWritelane? (rawLine : String) : Option (Nat × AmdOperand × Nat) :=
+  let ln := trimStr (stripInlineComment rawLine)
+  if ln.isEmpty || ln.startsWith "." || ln.endsWith ":" then none
+  else
+    let (op0, rest) := splitFirstWs ln
+    let op := op0.toLower
+    if op == "v_writelane_b32" || op == "v_writelane_b32_e32" || op == "v_writelane_b32_e64" then
+      let ops := splitOperands rest
+      match ops[0]?, ops[1]?, ops[2]? with
+      | some dstTok, some srcTok, some laneTok =>
+          match parseRegBase? dstTok with
+          | some ⟨.vgpr, vIdx⟩ =>
+              let lt := (splitFirstWs (trimStr laneTok)).1
+              match parseUInt32Lit? lt with
+              | some k => if k.toNat < 64 then some (vIdx, parseOperand srcTok, k.toNat) else none
+              | none => none
+          | _ => none
+      | _, _, _ => none
+    else none
+
+private def eraseVgprLaneSpills (spills : Std.HashMap (Nat × Nat) UInt32) (vIdx : Nat) :
+    Std.HashMap (Nat × Nat) UInt32 :=
+  if spills.isEmpty then spills
+  else Id.run do
+    let mut out : Std.HashMap (Nat × Nat) UInt32 := {}
+    for (k, v) in spills.toList do
+      if k.1 != vIdx then out := out.insert k v
+    return out
+
+private def eraseSgprPairMasks (al : List (String × Nat)) (sIdx : Nat) : List (String × Nat) :=
+  let al1 := alistErase al s!"s[{sIdx}:{sIdx + 1}]"
+  if sIdx > 0 then alistErase al1 s!"s[{sIdx - 1}:{sIdx}]" else al1
+
+private def syncSgprPairSregs (sregs : Array (Option (Array UInt32))) (dstTok : String)
+    (m? : Option Nat) : Array (Option (Array UInt32)) :=
+  match parseRegRange? dstTok with
+  | some ⟨.sgpr, lo, hi⟩ =>
+      if hi == lo + 1 && hi < sregs.size then
+        match m? with
+        | some m =>
+            let loArr := Array.replicate 64 (UInt32.ofNat (m &&& 0xFFFFFFFF))
+            let hiArr := Array.replicate 64 (UInt32.ofNat ((m >>> 32) &&& 0xFFFFFFFF))
+            (sregs.set! lo (some loArr)).set! hi (some hiArr)
+        | none =>
+            (sregs.set! lo none).set! hi none
+      else sregs
+  | _ => sregs
+
 private def joinSnaps (snaps : Array AmdJoinSnap) : AmdJoinSnap :=
   let (vregs, vAl, vIvs, vSt) := joinRegArrays
     (snaps.map (·.vregs)) (snaps.map (·.vAligned))
@@ -1822,11 +1883,12 @@ private def joinSnaps (snaps : Array AmdJoinSnap) : AmdJoinSnap :=
     else snaps.foldl (fun acc s => acc ||| s.execMask) 0
   let sgprM := joinMaskMaps (snaps.map (·.sgprMasks))
   let savedE := joinMaskMaps (snaps.map (·.savedExec))
+  let spills := joinLaneSpills (snaps.map (·.laneSpills))
   { vregs := vregs, sregs := sregs,
     vAligned := vAl, sAligned := sAl,
     vIvStrides := vIvs, sIvStrides := sIvs,
     vStage := vSt, sStage := sSt,
-    execMask := em, sgprMasks := sgprM, savedExec := savedE }
+    execMask := em, sgprMasks := sgprM, savedExec := savedE, laneSpills := spills }
 
 /-- Fast array-backed runtime audit of a single AMDGPU kernel (exact parity with `stepAmdInstr`
     and `fastMaskedAmdLdsStats`), with static LDS bounds, cross-`s_barrier` read-before-write,
@@ -1897,6 +1959,9 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
   let mut execMask : Nat := fullWaveMask64
   let mut savedExec : List (String × Nat) := []
   let mut sgprMasks : List (String × Nat) := []
+  -- Track LLVM SGPR-to-VGPR spill slots (`v_writelane_b32 vD, sS, lane` / `v_readlane_b32 sD, vS, lane`)
+  -- so spilled 64-bit wave/EXEC masks remain exact under register pressure.
+  let mut laneSpills : Std.HashMap (Nat × Nat) UInt32 := {}
 
   let maxTrackWords := min ((ldsBytes + 3) / 4) 40960
   let mut writtenWords : Array Bool := Array.replicate maxTrackWords false
@@ -1925,14 +1990,16 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
       (vAl sAl : Array Bool)
       (vIvs sIvs : Array (List (Nat × Nat)))
       (vSt sSt : Array (Option (Nat × Nat)))
-      (em : Nat) (sm se : List (String × Nat)) : AmdJoinSnap :=
+      (em : Nat) (sm se : List (String × Nat))
+      (spills : Std.HashMap (Nat × Nat) UInt32) : AmdJoinSnap :=
     { vregs := vrs, sregs := srs,
       vAligned := vAl, sAligned := sAl,
       vIvStrides := vIvs, sIvStrides := sIvs,
       vStage := vSt, sStage := sSt,
       execMask := em,
       sgprMasks := alistToMap sm,
-      savedExec := alistToMap se }
+      savedExec := alistToMap se,
+      laneSpills := spills }
 
   let mut curSourceFile : Option String := none
   let mut curSourceLine : Option Nat := none
@@ -2005,7 +2072,8 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
       | some r => r.kind == kind && r.idx == idx
       | none => false
 
-  let lookupMask (em : Nat) (se sm : List (String × Nat)) (tok : String) : Option Nat :=
+  let lookupMask (em : Nat) (se sm : List (String × Nat))
+      (srs : Array (Option (Array UInt32))) (tok : String) : Option Nat :=
     let t := trimStr tok
     if t == "exec" then some em
     else match alistGet sm t with
@@ -2013,7 +2081,18 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
     | none =>
         match alistGet se t with
         | some m => some m
-        | none => (parseLit64? t).map (fun m => m &&& fullWaveMask64)
+        | none =>
+            match parseRegRange? t with
+            | some ⟨.sgpr, lo, hi⟩ =>
+                if hi == lo + 1 && hi < srs.size then
+                  match srs[lo]!, srs[hi]! with
+                  | some vlo, some vhi =>
+                      if vlo.size > 0 && vhi.size > 0 then
+                        some ((vlo[0]!.toNat ||| (vhi[0]!.toNat <<< 32)) &&& fullWaveMask64)
+                      else none
+                  | _, _ => none
+                else (parseLit64? t).map (fun m => m &&& fullWaveMask64)
+            | _ => (parseLit64? t).map (fun m => m &&& fullWaveMask64)
 
   let mut mfmaOps := 0
   let mut dsReadOps := 0
@@ -2089,6 +2168,16 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
           m0State := some none
 
     let prevExecMask := execMask
+    let writelaneHit? := parseWritelane? rawLine
+    if let some (vIdx, srcOp, laneIdx) := writelaneHit? then
+      match evalOp vregs sregs srcOp with
+      | some va =>
+          if va.size > 0 then
+            laneSpills := laneSpills.insert (vIdx, laneIdx) va[0]!
+          else
+            laneSpills := laneSpills.erase (vIdx, laneIdx)
+      | none =>
+          laneSpills := laneSpills.erase (vIdx, laneIdx)
 
     match ins with
     | .label nm =>
@@ -2097,7 +2186,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
           if !snaps.isEmpty then
             let incoming :=
               if deadFallthrough then snaps
-              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec)
+              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills)
             let joined := joinSnaps incoming
             vregs := joined.vregs
             sregs := joined.sregs
@@ -2110,6 +2199,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
             execMask := joined.execMask
             sgprMasks := mapToAlist joined.sgprMasks
             savedExec := mapToAlist joined.savedExec
+            laneSpills := joined.laneSpills
             certAstEligible := false
             pendingJoins := pendingJoins.erase nm
         deadFallthrough := false
@@ -2120,7 +2210,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
           let isCond := (rawLine.toLower.splitOn "s_cbranch").length > 1
           if isCond then
             hasDynamicBranch := true
-          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec
+          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills
           pendingJoins := pendingJoins.insert tgt ((pendingJoins.getD tgt #[]).push cur)
           if !isCond then
             deadFallthrough := true
@@ -2318,7 +2408,11 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
     | .laneShuffle op dst src idx idx2 =>
         let v := match evalOp vregs sregs src with
           | some vs => evalAmdShuffleArr op vs (evalOp vregs sregs idx) (evalOp vregs sregs idx2)
-          | none => none
+          | none =>
+              match op, src with
+              | .readlane (some k), .reg ⟨.vgpr, vIdx⟩ =>
+                  (laneSpills[(vIdx, k)]?).map (fun u => Array.replicate 64 u)
+              | _, _ => none
         let ivs := getOpIvs pc vIvStrides sIvStrides src
         let stg := getOpStage vStage sStage src
         certAstEligible := false
@@ -2329,12 +2423,15 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
               vAligned := vAligned.set! dst.idx false
               vIvStrides := vIvStrides.set! dst.idx ivs
               vStage := vStage.set! dst.idx stg
+              laneSpills := eraseVgprLaneSpills laneSpills dst.idx
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx v
               sAligned := sAligned.set! dst.idx false
               sIvStrides := sIvStrides.set! dst.idx ivs
               sStage := sStage.set! dst.idx stg
+              sgprMasks := eraseSgprPairMasks sgprMasks dst.idx
+              savedExec := eraseSgprPairMasks savedExec dst.idx
     | .binOp op dst a b =>
         let v := match evalOp vregs sregs a, evalOp vregs sregs b with
           | some va, some vb =>
@@ -2480,24 +2577,34 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
               if evalCmpLane op signed va[i]! vb[i]! then m := m ||| (1 <<< i)
             if isCmpx then
               execMask := execMask &&& m
-              if dstMask != "exec" then sgprMasks := alistSet sgprMasks dstMask m
+              if dstMask != "exec" then
+                sgprMasks := alistSet sgprMasks dstMask m
+                sregs := syncSgprPairSregs sregs dstMask (some m)
             else
               sgprMasks := alistSet sgprMasks dstMask m
+              sregs := syncSgprPairSregs sregs dstMask (some m)
         | _, _ =>
             hasDynamicBranch := true
-            if dstMask != "exec" then sgprMasks := alistErase sgprMasks dstMask
+            if dstMask != "exec" then
+              sgprMasks := alistErase sgprMasks dstMask
+              sregs := syncSgprPairSregs sregs dstMask none
     | .movMask64 dst src =>
         let d := trimStr dst
         let s := trimStr src
         if s == "exec" then
           savedExec := alistSet savedExec d execMask
           sgprMasks := alistSet sgprMasks d execMask
+          sregs := syncSgprPairSregs sregs d (some execMask)
         else if d == "exec" then
-          execMask := (lookupMask execMask savedExec sgprMasks s).getD fullWaveMask64
+          execMask := (lookupMask execMask savedExec sgprMasks sregs s).getD fullWaveMask64
         else
-          match lookupMask execMask savedExec sgprMasks s with
-          | some m => sgprMasks := alistSet sgprMasks d m
-          | none => sgprMasks := alistErase sgprMasks d
+          match lookupMask execMask savedExec sgprMasks sregs s with
+          | some m =>
+              sgprMasks := alistSet sgprMasks d m
+              sregs := syncSgprPairSregs sregs d (some m)
+          | none =>
+              sgprMasks := alistErase sgprMasks d
+              sregs := syncSgprPairSregs sregs d none
     | .movExecHalf isHi val =>
         let lo32 := execMask &&& 0xFFFFFFFF
         let hi32 := (execMask >>> 32) &&& 0xFFFFFFFF
@@ -2506,20 +2613,25 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
         let sd := trimStr saveDst
         savedExec := alistSet savedExec sd execMask
         sgprMasks := alistSet sgprMasks sd execMask
-        if let some pm := lookupMask execMask savedExec sgprMasks predSrc then
+        sregs := syncSgprPairSregs sregs sd (some execMask)
+        if let some pm := lookupMask execMask savedExec sgprMasks sregs predSrc then
           execMask := execMask &&& pm
     | .notMask64 dst src =>
         let d := trimStr dst
-        match lookupMask execMask savedExec sgprMasks src with
+        match lookupMask execMask savedExec sgprMasks sregs src with
         | some v0 =>
             let res := fullWaveMask64 ^^^ (v0 &&& fullWaveMask64)
             if d == "exec" then execMask := res
-            else sgprMasks := alistSet sgprMasks d res
+            else
+              sgprMasks := alistSet sgprMasks d res
+              sregs := syncSgprPairSregs sregs d (some res)
         | none =>
-            if d != "exec" then sgprMasks := alistErase sgprMasks d
+            if d != "exec" then
+              sgprMasks := alistErase sgprMasks d
+              sregs := syncSgprPairSregs sregs d none
     | .maskBinOp op dst a b =>
         let d := trimStr dst
-        match lookupMask execMask savedExec sgprMasks a, lookupMask execMask savedExec sgprMasks b with
+        match lookupMask execMask savedExec sgprMasks sregs a, lookupMask execMask savedExec sgprMasks sregs b with
         | some v0, some v1 =>
             let res := match op with
               | .band   => (v0 &&& v1) &&& fullWaveMask64
@@ -2527,13 +2639,16 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
               | .bxor   => (v0 ^^^ v1) &&& fullWaveMask64
               | .bandn2 => (v0 &&& (fullWaveMask64 ^^^ (v1 &&& fullWaveMask64))) &&& fullWaveMask64
             if d == "exec" then execMask := res
-            else sgprMasks := alistSet sgprMasks d res
+            else
+              sgprMasks := alistSet sgprMasks d res
+              sregs := syncSgprPairSregs sregs d (some res)
         | _, _ =>
             if d == "exec" && op == .bor then
               if let some m := alistGet savedExec (trimStr a) then execMask := execMask ||| m
               if let some m := alistGet savedExec (trimStr b) then execMask := execMask ||| m
             else if d != "exec" then
               sgprMasks := alistErase sgprMasks d
+              sregs := syncSgprPairSregs sregs d none
     | .dsMem opcode w kind addrOp offs dstInv? =>
         let isTr := isDsTransposeOp opcode
         match kind with
@@ -2820,6 +2935,8 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
                     vAligned := vAligned.set! i false
               vIvStrides := vIvStrides.set! i []
               vStage := vStage.set! i none
+              if writelaneHit?.isNone then
+                laneSpills := eraseVgprLaneSpills laneSpills i
           | .sgpr =>
               match restoredConst with
               | some val =>
@@ -2834,6 +2951,8 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
                     sAligned := sAligned.set! i false
               sIvStrides := sIvStrides.set! i []
               sStage := sStage.set! i none
+              sgprMasks := eraseSgprPairMasks sgprMasks i
+              savedExec := eraseSgprPairMasks savedExec i
 
     -- Synchronize 64-bit `EXEC` changes into the string-free `AmdCertInstr` AST
     if execMask != prevExecMask then
