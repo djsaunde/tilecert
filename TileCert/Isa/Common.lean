@@ -77,16 +77,27 @@ def isLibraryOrHeaderPath (path : String) : Bool :=
   has "/triton/experimental/gluon/language/" ||
   has "/triton/runtime/" ||
   has "/cuda/include/" ||
+  has "/targets/x86_64-linux/include/" ||
+  has "/targets/sbsa-linux/include/" ||
   has "/cutlass/include/" ||
   has "/include/hip/" ||
   has "/include/rocprim/" ||
   has "/include/cub/" ||
   has "/include/thrust/" ||
   has "/include/c++/" ||
+  has "device_atomic_functions.hpp" ||
+  has "sm_32_atomic_functions.hpp" ||
   path.startsWith "/usr/include/" ||
   path.startsWith "/usr/local/cuda/include/" ||
   path.startsWith "/opt/rocm/include/" ||
   path.startsWith "triton/language/" ||
   path.startsWith "triton/experimental/gluon/language/"
+
+/-- True for vendor-library mangled kernel symbols (CUB, Thrust, libcu++, hipCUB, rocPRIM)
+    that can be excluded with `--first-party-only`. -/
+def isVendorMangledKernel (name : String) : Bool :=
+  let has (sub : String) : Bool := (name.splitOn sub).length > 1
+  has "_ZN3cub" || has "_ZN6thrust" || has "_ZN4cuda" ||
+  has "_ZN6hipcub" || has "_ZN7rocprim" || has "_ZN14at_cuda_detail3cub"
 
 end TileCert.Isa

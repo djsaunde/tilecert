@@ -31,13 +31,13 @@ open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa Til
 
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
-  | "sm80" | "ampere" => some .sm80
-  | "sm86" | "sm87" => some .sm86
-  | "sm89" | "ada" => some .sm89
-  | "sm90" | "hopper" => some .sm90
-  | "sm100" | "blackwell" => some .sm100
-  | "sm103" | "b300" | "blackwell-ultra" => some .sm103
-  | "sm120" | "sm121" | "gb10" | "geforce-blackwell" => some .sm120
+  | "sm80" | "sm_80" | "a100" | "ampere" => some .sm80
+  | "sm86" | "sm_86" | "sm87" | "sm_87" => some .sm86
+  | "sm89" | "sm_89" | "l40s" | "ada" => some .sm89
+  | "sm90" | "sm90a" | "sm_90" | "sm_90a" | "h100" | "h200" | "hopper" => some .sm90
+  | "sm100" | "sm100a" | "sm_100" | "sm_100a" | "b200" | "blackwell" => some .sm100
+  | "sm103" | "sm103a" | "sm_103" | "sm_103a" | "b300" | "blackwell-ultra" => some .sm103
+  | "sm120" | "sm120a" | "sm_120" | "sm_120a" | "sm121" | "sm121a" | "sm_121a" | "rtx5090" | "gb10" | "geforce-blackwell" => some .sm120
   | _ => none
 
 private def archName : GpuArch → String
@@ -208,8 +208,8 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
-  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--assume spec] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
-  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_121a] [--max-sites N] [--assume spec] [--json] [--format sarif] [--hot-only] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--assume spec] [--json] [--format sarif] [--hot-only] [--first-party-only] [--check-global] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_120a|sm_121a] [--max-sites N] [--assume spec] [--json] [--format sarif] [--hot-only] [--first-party-only] [--check-global] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--format sarif] [--suggest-fix] [--emit-cert Out.lean]"
 
 private structure CliOpts where
@@ -1260,19 +1260,21 @@ private def parseAssumeFlag? (spec : String) : Option CliAssume :=
   | _ => none
 
 private structure AuditOpts where
-  filePath     : Option String := none
-  archRaw      : Option String := none
-  maxSites     : Nat := 64
-  jsonMode     : Bool := false
-  sarifMode    : Bool := false
-  hotOnly      : Bool := false
-  strictMode   : Bool := false
-  suggestFix   : Bool := false
-  certOut      : Option String := none
-  maxCertSites : Nat := 32
-  baselinePath : Option String := none
-  constArgs    : List (String × Nat) := []
-  alignedArgs  : List (String × Nat) := []
+  filePath       : Option String := none
+  archRaw        : Option String := none
+  maxSites       : Nat := 64
+  jsonMode       : Bool := false
+  sarifMode      : Bool := false
+  hotOnly        : Bool := false
+  firstPartyOnly : Bool := false
+  checkGlobal    : Bool := false
+  strictMode     : Bool := false
+  suggestFix     : Bool := false
+  certOut        : Option String := none
+  maxCertSites   : Nat := 32
+  baselinePath   : Option String := none
+  constArgs      : List (String × Nat) := []
+  alignedArgs    : List (String × Nat) := []
 
 private def parseAuditOpts (args : List String) (allowPtxFlags : Bool) : Except String AuditOpts := Id.run do
   let mut o : AuditOpts := {}
@@ -1290,6 +1292,8 @@ private def parseAuditOpts (args : List String) (allowPtxFlags : Bool) : Except 
     | "--format" :: "json" :: tl => o := { o with jsonMode := true }; rest := tl
     | "--format" :: v :: _ => return .error s!"unknown --format '{v}' (expected json|sarif)"
     | "--hot-only" :: tl => o := { o with hotOnly := true }; rest := tl
+    | "--first-party-only" :: tl => o := { o with firstPartyOnly := true }; rest := tl
+    | "--check-global" :: tl => o := { o with checkGlobal := true }; rest := tl
     | "--strict" :: tl => o := { o with strictMode := true }; rest := tl
     | "--suggest-fix" :: tl => o := { o with suggestFix := true }; rest := tl
     | "--emit-cert" :: v :: tl => o := { o with certOut := some v }; rest := tl
@@ -1366,6 +1370,30 @@ private def printGroupedFixes
     else
       IO.println s!"  FIX {loc}(x{n} sites, e.g. pc={firstPc} {firstOp}): {fix}"
 
+private def printDedupSiteSummary
+    (entries : Array (String × Option String × Option Nat × String × Nat × Bool × Bool)) : IO Unit := do
+  -- (kernelName, sourceFile?, sourceLine?, opcode, maxWay, inLoop, isAtomic)
+  if entries.isEmpty then return
+  let mut order : Array (Option String × Option Nat × String × Nat × Bool) := #[]
+  let mut counts : Std.HashMap (Option String × Option Nat × String × Nat × Bool) (Nat × String × Bool) := {}
+  for (kname, f?, l?, op, mw, inLp, isAtom) in entries do
+    let key := (f?, l?, op, mw, isAtom)
+    match counts[key]? with
+    | some (n, firstK, anyHot) =>
+        counts := counts.insert key (n + 1, firstK, anyHot || inLp)
+    | none =>
+        order := order.push key
+        counts := counts.insert key (1, kname, inLp)
+  if order.size < entries.size then
+    IO.println s!"DEDUP_SITES: {order.size} unique conflicting site(s) across {entries.size} total occurrence(s)"
+    for key in order do
+      let (f?, l?, op, mw, isAtom) := key
+      let (n, firstK, anyHot) := counts.getD key (1, "", false)
+      let tag := if isAtom then "ATOMIC" else if anyHot then "HOT" else "CONFLICT"
+      let loc := fmtFixLoc f? l?
+      let extra := if n > 1 then s!" (+{n - 1} other instantiation(s))" else ""
+      IO.println s!"  [{tag}] {loc}{op} {mw}-way ({firstK}){extra}"
+
 private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
   let o ← match parseAuditOpts args false with
     | .ok o => pure o
@@ -1377,7 +1405,11 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         | some a => pure (some a)
         | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
   let (defaultUri, text) ← readAuditInput o.filePath
-  let rawKernels := auditAmdAsmText text archOpt o.constArgs o.alignedArgs
+  let allKernels := auditAmdAsmText text archOpt o.constArgs o.alignedArgs
+  let rawKernels :=
+    if o.firstPartyOnly then allKernels.filter (fun k => !isVendorMangledKernel k.name)
+    else allKernels
+  let omittedVendor := allKernels.size - rawKernels.size
   let kernels :=
     if !o.strictMode then rawKernels
     else rawKernels.map fun k =>
@@ -1438,6 +1470,8 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     let mut totConf := 0
     let mut totHot := 0
     let mut totErr := 0
+    let mut totGlobalUncoal := 0
+    let mut dedupEntries : Array (String × Option String × Option Nat × String × Nat × Bool × Bool) := #[]
     for k in kernels do
       totSites := totSites + k.ldsSitesSliced
       totTotal := totTotal + k.ldsSitesTotal
@@ -1447,17 +1481,29 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
       let shownConf := if o.hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
       let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.ldsSitesSliced k.ldsSitesTotal k.unmodeledLdsOps
       IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced}/{k.ldsSitesTotal} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
+      for s in k.sites do
+        if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+          dedupEntries := dedupEntries.push (k.name, s.sourceFile, s.sourceLine, s.opcode, s.maxWay, s.inLoop, s.kind == .atomic)
       if o.suggestFix then
         let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
         for s in k.sites do
-          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+          if !s.bankConflictFree && s.kind != .atomic && (!o.hotOnly || s.inLoop) then
             match suggestAmdFixStr k.arch s.width s.sampleAddrs k.staticLdsBytes with
             | some f => fixEntries := fixEntries.push (s.sourceFile, s.sourceLine, s.pc, s.opcode, f)
             | none => pure ()
         printGroupedFixes fixEntries
+      if o.checkGlobal then
+        for g in k.globalSites do
+          if !g.coalesced then
+            totGlobalUncoal := totGlobalUncoal + 1
+            IO.println s!"  [GLOBAL] pc={g.pc} `{g.opcode}` ({g.accessBytes}B/lane): {g.distinctCacheLines64} cache lines (ideal {g.idealCacheLines64})"
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
-    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites}/{totTotal} conf={totConf} hot_conf={totHot} errors={totErr}"
+    if kernels.size > 1 then
+      printDedupSiteSummary dedupEntries
+    let vendorNote := if omittedVendor > 0 then s!" omitted_vendor={omittedVendor}" else ""
+    let globalNote := if o.checkGlobal then s!" global_uncoalesced={totGlobalUncoal}" else ""
+    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites}/{totTotal} conf={totConf} hot_conf={totHot} errors={totErr}{vendorNote}{globalNote}"
     if let some cp := o.certOut then
       IO.println s!"EMITTED_CERT={cp}"
   finishAuditExit o (amdCurrentFindingKeys kernels) (kernels.any (fun k => !k.errors.isEmpty))
@@ -1468,7 +1514,11 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     | .error e => IO.eprintln s!"ERROR: {e}"; return 2
   let arch := o.archRaw.getD "sm_100a"
   let (defaultUri, text) ← readAuditInput o.filePath
-  let rawKernels := auditPtxText text arch o.maxSites o.alignedArgs o.constArgs
+  let allKernels := auditPtxText text arch o.maxSites o.alignedArgs o.constArgs
+  let rawKernels :=
+    if o.firstPartyOnly then allKernels.filter (fun k => !isVendorMangledKernel k.name)
+    else allKernels
+  let omittedVendor := allKernels.size - rawKernels.size
   let kernels :=
     if !o.strictMode then rawKernels
     else rawKernels.map fun k =>
@@ -1518,7 +1568,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       let mut fixes : List (String × Nat × String × String) := []
       for k in kernels do
         for s in k.sites do
-          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+          if !s.bankConflictFree && s.kind != .atomic && (!o.hotOnly || s.inLoop) then
             if let some f := suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs then
               fixes := fixes ++ [(k.name, s.pc, s.opcode, f)]
       IO.println (injectJsonFixes baseJson fixes)
@@ -1530,6 +1580,8 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     let mut totConf := 0
     let mut totHot := 0
     let mut totErr := 0
+    let mut totGlobalUncoal := 0
+    let mut dedupEntries : Array (String × Option String × Option Nat × String × Nat × Bool × Bool) := #[]
     for k in kernels do
       totSites := totSites + k.smemSitesSliced
       totTotal := totTotal + k.smemSitesTotal
@@ -1538,18 +1590,31 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
       let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.smemSitesSliced k.smemSitesTotal 0
-      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
+      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps} tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} atomic_cont={k.smemAtomicContention} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
+      for s in k.sites do
+        if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+          dedupEntries := dedupEntries.push (k.name, s.sourceFile, s.sourceLine, s.opcode, s.maxWay, s.inLoop, s.kind == .atomic)
       if o.suggestFix then
         let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
         for s in k.sites do
-          if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+          if !s.bankConflictFree && s.kind != .atomic && (!o.hotOnly || s.inLoop) then
             match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
             | some f => fixEntries := fixEntries.push (s.sourceFile, s.sourceLine, s.pc, s.opcode, f)
             | none => pure ()
         printGroupedFixes fixEntries
+      if o.checkGlobal then
+        for g in k.globalSites do
+          if !g.coalesced then
+            totGlobalUncoal := totGlobalUncoal + 1
+            let loc := fmtFixLoc g.sourceFile g.sourceLine
+            IO.println s!"  [GLOBAL] {loc}pc={g.pc} `{g.opcode}` ({g.accessBytes}B/lane): {g.distinctSectors32} 32B sectors (ideal {g.idealSectors32})"
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
-    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites}/{totTotal} conf={totConf} hot_conf={totHot} errors={totErr}"
+    if kernels.size > 1 then
+      printDedupSiteSummary dedupEntries
+    let vendorNote := if omittedVendor > 0 then s!" omitted_vendor={omittedVendor}" else ""
+    let globalNote := if o.checkGlobal then s!" global_uncoalesced={totGlobalUncoal}" else ""
+    IO.println s!"SUMMARY: kernels={kernels.size} sites={totSites}/{totTotal} conf={totConf} hot_conf={totHot} errors={totErr}{vendorNote}{globalNote}"
     if let some cp := o.certOut then
       IO.println s!"EMITTED_CERT={cp}"
   finishAuditExit o (ptxCurrentFindingKeys kernels) (kernels.any (fun k => !k.errors.isEmpty))

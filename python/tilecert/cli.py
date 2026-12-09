@@ -370,6 +370,68 @@ def compile_hip_to_asm(
     return False, eff_arch, last_err
 
 
+def _load_compile_commands_flags(
+    cc_path: Optional[str], target_file: str
+) -> Tuple[List[str], List[str], Optional[str]]:
+    """Extract (-I includes, -D defines, std) for `target_file` from a CMake compile_commands.json."""
+    if not cc_path or not os.path.isfile(cc_path):
+        return [], [], None
+    import shlex
+    try:
+        entries = json.loads(Path(cc_path).read_text(encoding="utf-8"))
+    except Exception:
+        return [], [], None
+    if not isinstance(entries, list):
+        return [], [], None
+    target_abs = os.path.realpath(target_file)
+    target_base = os.path.basename(target_file)
+    matched: Optional[Dict[str, Any]] = None
+    for ent in entries:
+        if not isinstance(ent, dict):
+            continue
+        ef = str(ent.get("file", ""))
+        edir = str(ent.get("directory", ""))
+        cand = os.path.realpath(ef if os.path.isabs(ef) else os.path.join(edir, ef))
+        if cand == target_abs:
+            matched = ent
+            break
+    if matched is None:
+        for ent in entries:
+            if isinstance(ent, dict) and os.path.basename(str(ent.get("file", ""))) == target_base:
+                matched = ent
+                break
+    if matched is None:
+        return [], [], None
+    edir = str(matched.get("directory", ""))
+    toks = matched.get("arguments")
+    if not isinstance(toks, list):
+        toks = shlex.split(str(matched.get("command", "")))
+    incs: List[str] = []
+    defs: List[str] = []
+    std_out: Optional[str] = None
+    i = 0
+    while i < len(toks):
+        t = str(toks[i])
+        if t in ("-I", "-isystem") and i + 1 < len(toks):
+            inc = str(toks[i + 1])
+            incs.append(inc if os.path.isabs(inc) or not edir else os.path.normpath(os.path.join(edir, inc)))
+            i += 2
+            continue
+        if t.startswith("-I") and len(t) > 2:
+            inc = t[2:]
+            incs.append(inc if os.path.isabs(inc) or not edir else os.path.normpath(os.path.join(edir, inc)))
+        elif t == "-D" and i + 1 < len(toks):
+            defs.append(str(toks[i + 1]))
+            i += 2
+            continue
+        elif t.startswith("-D") and len(t) > 2:
+            defs.append(t[2:])
+        elif t.startswith("-std="):
+            std_out = t.split("=", 1)[1]
+        i += 1
+    return incs, defs, std_out
+
+
 def _run_lean_audit(
     lean_cli: str,
     subcmd: str,
@@ -381,6 +443,8 @@ def _run_lean_audit(
     assumes: List[str],
     cert_path: Optional[str],
     want_sarif: bool,
+    first_party_only: bool = False,
+    check_global: bool = False,
 ) -> Tuple[int, Optional[Dict[str, Any]], Optional[Dict[str, Any]], str]:
     def build_flags(with_cert: bool) -> List[str]:
         fl: List[str] = [artifact_path]
@@ -390,6 +454,10 @@ def _run_lean_audit(
             fl.append("--suggest-fix")
         if hot_only and subcmd in ("audit-ptx", "audit-amdgpu"):
             fl.append("--hot-only")
+        if first_party_only and subcmd in ("audit-ptx", "audit-amdgpu"):
+            fl.append("--first-party-only")
+        if check_global and subcmd in ("audit-ptx", "audit-amdgpu"):
+            fl.append("--check-global")
         if strict and subcmd in ("audit-ptx", "audit-amdgpu"):
             fl.append("--strict")
         if subcmd in ("audit-ptx", "audit-amdgpu"):
@@ -418,7 +486,9 @@ def _run_lean_audit(
     return r_json.returncode, j_obj, s_obj, r_json.stderr.strip()
 
 
-def _print_lean_summary(source: str, subcmd: str, json_obj: Dict[str, Any], stream=None) -> Tuple[int, int, int]:
+def _print_lean_summary(
+    source: str, subcmd: str, json_obj: Dict[str, Any], stream=None, check_global: bool = False
+) -> Tuple[int, int, int]:
     if stream is None:
         stream = sys.stdout
     n_err = 0
@@ -529,6 +599,21 @@ def _print_lean_summary(source: str, subcmd: str, json_obj: Dict[str, Any], stre
                     + (f" -> FIX: {fx}" if fx else ""),
                     file=stream,
                 )
+        if check_global:
+            for g in k.get("global_site_reports") or []:
+                if not g.get("coalesced", True):
+                    if "distinct_sectors_32b" in g:
+                        print(
+                            f"  [GLOBAL] pc={g.get('pc')} {g.get('opcode')}: "
+                            f"{g.get('distinct_sectors_32b')} 32B sectors (ideal {g.get('ideal_sectors_32b')})",
+                            file=stream,
+                        )
+                    else:
+                        print(
+                            f"  [GLOBAL] pc={g.get('pc')} {g.get('opcode')}: "
+                            f"{g.get('distinct_cache_lines_64b')} cache lines (ideal {g.get('ideal_cache_lines_64b')})",
+                            file=stream,
+                        )
         for e in k_errs:
             print(f"  ERROR: {e}", file=stream)
     return n_err, n_conf, len(fixes)
@@ -600,9 +685,12 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
     p.add_argument("--std", default="c++20")
     p.add_argument("-I", "--include", action="append", default=[])
     p.add_argument("-D", "--define", action="append", default=[])
+    p.add_argument("--compile-commands", default=None, help="Path to CMake compile_commands.json for per-file -I/-D flags")
     p.add_argument("--suggest-fix", dest="suggest_fix", action="store_true", default=True)
     p.add_argument("--no-suggest-fix", dest="suggest_fix", action="store_false")
     p.add_argument("--hot-only", action="store_true")
+    p.add_argument("--first-party-only", action="store_true", help="Omit vendor CUB/Thrust/rocPRIM template kernels")
+    p.add_argument("--check-global", action="store_true", help="Report uncoalesced global memory accesses")
     p.add_argument("--strict", action="store_true")
     p.add_argument("--lean", action="store_true", help="(always enabled; kept for CLI compatibility)")
     p.add_argument("--assume", action="append", default=[])
@@ -636,7 +724,11 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
             jobs: List[Tuple[str, str, str]] = []
             if low.endswith(".cu"):
                 out_ptx = os.path.join(tmpdir, f"{idx}_{Path(fpath).stem}.ptx")
-                ok, ea, err = compile_cu_to_ptx(fpath, out_ptx, args.arch, args.compiler, args.std, args.include, args.define)
+                cc_inc, cc_def, cc_std = _load_compile_commands_flags(args.compile_commands, fpath)
+                ok, ea, err = compile_cu_to_ptx(
+                    fpath, out_ptx, args.arch, args.compiler,
+                    cc_std or args.std, cc_inc + args.include, cc_def + args.define,
+                )
                 if not ok:
                     print(f"[FAIL] {fpath}: CUDA->PTX compilation failed:\n{err}", file=sys.stderr)
                     compile_errors += 1
@@ -644,7 +736,11 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                 jobs = [("audit-ptx", out_ptx, ea)]
             elif low.endswith(".hip"):
                 out_s = os.path.join(tmpdir, f"{idx}_{Path(fpath).stem}.s")
-                ok, ea, err = compile_hip_to_asm(fpath, out_s, args.arch, args.compiler, args.std, args.include, args.define)
+                cc_inc, cc_def, cc_std = _load_compile_commands_flags(args.compile_commands, fpath)
+                ok, ea, err = compile_hip_to_asm(
+                    fpath, out_s, args.arch, args.compiler,
+                    cc_std or args.std, cc_inc + args.include, cc_def + args.define,
+                )
                 if not ok:
                     print(f"[FAIL] {fpath}: HIP->AMDGPU compilation failed:\n{err}", file=sys.stderr)
                     compile_errors += 1
@@ -681,6 +777,8 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                     suggest_fix=args.suggest_fix, hot_only=args.hot_only,
                     strict=args.strict, assumes=args.assume,
                     cert_path=cert_out, want_sarif=bool(args.sarif),
+                    first_party_only=args.first_party_only,
+                    check_global=args.check_global,
                 )
                 if j_obj is None:
                     print(f"[FAIL] {fpath}: tilecert-lean exited {rc}: {stderr_txt}", file=sys.stderr)
@@ -694,7 +792,7 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                 if s_obj is not None:
                     sarif_docs.append((s_obj, fpath))
                 if not args.quiet:
-                    ec, cc, fc = _print_lean_summary(fpath, subcmd, j_obj)
+                    ec, cc, fc = _print_lean_summary(fpath, subcmd, j_obj, check_global=args.check_global)
                 else:
                     ec = sum(len(k.get("errors") or []) for k in (j_obj.get("kernels") or []) if isinstance(k, dict)) + len(j_obj.get("errors") or [])
                     cc = sum(int(k.get("smem_sites_bank_conflicts", k.get("lds_sites_bank_conflicts", 0))) for k in (j_obj.get("kernels") or []) if isinstance(k, dict))
@@ -863,6 +961,40 @@ def _compile_triton_offline(
     mod_path = Path(py_file).resolve()
     if not mod_path.is_file():
         raise FileNotFoundError(f"Triton kernel source file not found: {py_file}")
+    backend, arch_val, ws = _resolve_triton_target_spec(arch, warp_size=warp_size)
+
+    # Install lightweight GPU-less torch.cuda mocks when running on a CPU-only machine so
+    # kernel modules that query device properties at import time load cleanly.
+    torch_orig: Dict[str, Any] = {}
+    try:
+        import torch  # type: ignore[import-not-found]
+        if not torch.cuda.is_available():
+            is_hip = backend == "hip"
+            cap = (9, 0) if not is_hip else (9, 5 if "950" in str(arch_val) else 4)
+            if not is_hip and isinstance(arch_val, int):
+                cap = (arch_val // 10, arch_val % 10)
+
+            class _OfflineDevProps:
+                major, minor = cap
+                multi_processor_count = 132
+                total_memory = 80 * 1024**3
+                warp_size = 64 if is_hip else 32
+                name = "AMD Instinct MI350X" if is_hip else "NVIDIA H100 80GB HBM3"
+                gcnArchName = str(arch_val) if is_hip else ""
+
+            for attr, fn_mock in (
+                ("is_available", lambda: True),
+                ("device_count", lambda: 1),
+                ("current_device", lambda: 0),
+                ("get_device_capability", lambda device=None: cap),
+                ("get_device_properties", lambda device=None: _OfflineDevProps()),
+            ):
+                if hasattr(torch.cuda, attr):
+                    torch_orig[attr] = getattr(torch.cuda, attr)
+                    setattr(torch.cuda, attr, fn_mock)
+    except Exception:
+        pass
+
     parent_dir = str(mod_path.parent)
     added_path = parent_dir not in sys.path
     if added_path:
@@ -876,13 +1008,19 @@ def _compile_triton_offline(
     finally:
         if added_path and parent_dir in sys.path:
             sys.path.remove(parent_dir)
+        if torch_orig:
+            try:
+                import torch  # type: ignore[import-not-found]
+                for attr, orig in torch_orig.items():
+                    setattr(torch.cuda, attr, orig)
+            except Exception:
+                pass
 
     fn = getattr(mod, kernel_name, None)
     if fn is None:
         raise AttributeError(f"kernel '{kernel_name}' not found in {py_file}")
 
     arg_names: List[str] = list(getattr(fn, "arg_names", list(signature.keys())))
-    backend, arch_val, ws = _resolve_triton_target_spec(arch, warp_size=warp_size)
     target = GPUTarget(backend, arch_val, ws)
 
     attrs: Any = None
@@ -1209,6 +1347,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
         print("\nCommands:")
         print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .amdgcn, .ttgir, binaries) + SARIF & fixes")
+        print("  tilecert audit-cuda    <file.cu...>     Compile CUDA .cu -> PTX (supports --compile-commands) and audit with tilecert-lean")
+        print("  tilecert audit-hip     <file.hip...>    Compile HIP .hip -> AMDGPU asm (supports --compile-commands) and audit with tilecert-lean")
         print("  tilecert audit-triton  [--dir D | --offline --file F --kernel K --sig ... | -- <cmd...>]  Audit Triton .ttgir + lowered .ptx/.amdgcn")
         print("  tilecert check         <target|flags>   Verify layouts, TMA, SF, 2D swizzles, headers, PTX/AMDGPU/binaries")
         print("  tilecert optimize      <target|flags>   Synthesize & prove bank-conflict-free swizzle/padding rewrites")
@@ -1220,6 +1360,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     cmd, rest = argv[0], argv[1:]
     if cmd == "audit":
         return cmd_audit(rest)
+    if cmd == "audit-cuda":
+        if "--arch" not in rest and "-h" not in rest and "--help" not in rest:
+            rest = ["--arch", "sm_90a"] + rest
+        return cmd_audit(rest, prog="tilecert audit-cuda")
+    if cmd == "audit-hip":
+        if "--arch" not in rest and "-h" not in rest and "--help" not in rest:
+            rest = ["--arch", "gfx950"] + rest
+        return cmd_audit(rest, prog="tilecert audit-hip")
     if cmd == "audit-triton":
         return cmd_audit_triton(rest)
     if cmd == "check":
