@@ -1405,11 +1405,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         | some a => pure (some a)
         | none => IO.eprintln s!"ERROR: unknown AMD --arch '{v}' (expected cdna3|cdna4|gfx942|gfx950)"; return 2
   let (defaultUri, text) ← readAuditInput o.filePath
-  let allKernels := auditAmdAsmText text archOpt o.constArgs o.alignedArgs
-  let rawKernels :=
-    if o.firstPartyOnly then allKernels.filter (fun k => !isVendorMangledKernel k.name)
-    else allKernels
-  let omittedVendor := allKernels.size - rawKernels.size
+  let (rawKernels, omittedVendor) := auditAmdAsmTextFiltered text archOpt o.constArgs o.alignedArgs o.firstPartyOnly
   let kernels :=
     if !o.strictMode then rawKernels
     else rawKernels.map fun k =>
@@ -1514,11 +1510,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     | .error e => IO.eprintln s!"ERROR: {e}"; return 2
   let arch := o.archRaw.getD "sm_100a"
   let (defaultUri, text) ← readAuditInput o.filePath
-  let allKernels := auditPtxText text arch o.maxSites o.alignedArgs o.constArgs
-  let rawKernels :=
-    if o.firstPartyOnly then allKernels.filter (fun k => !isVendorMangledKernel k.name)
-    else allKernels
-  let omittedVendor := allKernels.size - rawKernels.size
+  let (rawKernels, omittedVendor) := auditPtxTextFiltered text arch o.maxSites o.alignedArgs o.constArgs o.firstPartyOnly
   let kernels :=
     if !o.strictMode then rawKernels
     else rawKernels.map fun k =>

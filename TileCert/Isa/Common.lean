@@ -100,4 +100,24 @@ def isVendorMangledKernel (name : String) : Bool :=
   has "_ZN3cub" || has "_ZN6thrust" || has "_ZN4cuda" ||
   has "_ZN6hipcub" || has "_ZN7rocprim" || has "_ZN14at_cuda_detail3cub"
 
+/-- Deterministic bounded-worker parallel map over an array using `Task.spawn`.
+    Preserves exact input order and falls back to sequential `Array.map` for small arrays. -/
+def parallelMapChunked {α β : Type} (xs : Array α) (f : α → β) (maxWorkers : Nat := 4) : Array β :=
+  if xs.size < 4 || maxWorkers ≤ 1 then
+    xs.map f
+  else Id.run do
+    let nw := min maxWorkers xs.size
+    let chunkSize := (xs.size + nw - 1) / nw
+    let mut tasks : Array (Task (Array β)) := #[]
+    let mut start := 0
+    while start < xs.size do
+      let stop := min xs.size (start + chunkSize)
+      let slice := xs.extract start stop
+      tasks := tasks.push (Task.spawn (prio := .dedicated) fun _ => slice.map f)
+      start := stop
+    let mut out : Array β := Array.mkEmpty xs.size
+    for t in tasks do
+      out := out ++ t.get
+    return out
+
 end TileCert.Isa

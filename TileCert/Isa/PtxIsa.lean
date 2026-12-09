@@ -1899,16 +1899,25 @@ private def mapSpecialVar? (tok : String) : Option SymPtxExpr :=
   | "%warpid" | "%tid.y" | "%tid.z" => some (.const 0)
   | _ => none
 
+/-- Binary search for the last element in sorted `arr` strictly less than `bound`. -/
+private def lastLtSorted? (arr : Array Nat) (bound : Nat) : Option Nat := Id.run do
+  if arr.isEmpty || arr[0]! ≥ bound then return none
+  let mut lo : Nat := 0
+  let mut hi : Nat := arr.size
+  while lo + 1 < hi do
+    let mid := (lo + hi) / 2
+    if arr[mid]! < bound then lo := mid else hi := mid
+  return some arr[lo]!
+
 private def reachingDefs (allDefs : Std.HashMap String (Array Nat)) (cfg : PtxCfg)
     (tok : String) (beforePc : Nat) : Array Nat := Id.run do
   let some candsAll := allDefs[tok]? | return #[]
-  let cands := candsAll.filter (fun pc => pc < beforePc)
-  if cands.isEmpty then return #[]
+  let some lastBefore := lastLtSorted? candsAll beforePc | return #[]
+  if candsAll.size == 1 then return #[lastBefore]
   let useBb := if beforePc < cfg.pcToBb.size then cfg.pcToBb[beforePc]! else 0
-  let sameBb := cands.filter (fun pc => pc < cfg.pcToBb.size && cfg.pcToBb[pc]! == useBb)
-  if !sameBb.isEmpty then
-    return #[sameBb[sameBb.size - 1]!]
-  -- Bounded CFG predecessor BFS
+  if lastBefore < cfg.pcToBb.size && cfg.pcToBb[lastBefore]! == useBb then
+    return #[lastBefore]
+  -- Bounded CFG predecessor BFS using O(log D) per-block PC range lookup
   let mut found : Array Nat := #[]
   let mut visited : Std.HashSet Nat := ({} : Std.HashSet Nat).insert useBb
   let mut stack : Array Nat := if useBb < cfg.blocks.size then cfg.blocks[useBb]!.preds else #[]
@@ -1917,15 +1926,21 @@ private def reachingDefs (allDefs : Std.HashMap String (Array Nat)) (cfg : PtxCf
     stack := stack.pop
     if visited.contains pbb then continue
     visited := visited.insert pbb
-    let bbDefs := cands.filter (fun pc => pc < cfg.pcToBb.size && cfg.pcToBb[pc]! == pbb)
-    if !bbDefs.isEmpty then
-      let pcLast := bbDefs[bbDefs.size - 1]!
-      if !found.contains pcLast then found := found.push pcLast
-    else if pbb < cfg.blocks.size then
-      for pp in cfg.blocks[pbb]!.preds do
-        if !visited.contains pp && pp < pbb then stack := stack.push pp
+    if pbb < cfg.blocks.size then
+      let pBb := cfg.blocks[pbb]!
+      let hiPc := min beforePc pBb.endPc
+      match lastLtSorted? candsAll hiPc with
+      | some pcLast =>
+          if pcLast ≥ pBb.startPc then
+            if !found.contains pcLast then found := found.push pcLast
+          else
+            for pp in pBb.preds do
+              if !visited.contains pp && pp < pbb then stack := stack.push pp
+      | none =>
+          for pp in pBb.preds do
+            if !visited.contains pp && pp < pbb then stack := stack.push pp
   if found.isEmpty then
-    return #[cands[cands.size - 1]!]
+    return #[lastBefore]
   return found.qsort (· < ·)
 
 private def symExprSizeBounded (cap : Nat) : SymPtxExpr → Nat
@@ -3786,12 +3801,28 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     alignedAssumptions := alignedArgs
   }
 
+/-- Audit an entire NVPTX module natively in Lean 4 (parallelized across kernels, with optional
+    pre-audit vendor-kernel filtering to skip CUB/Thrust templates before slicing). -/
+def auditPtxTextFiltered (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 64)
+    (alignedArgs : List (String × Nat) := [])
+    (constArgs : List (String × Nat) := [])
+    (firstPartyOnly : Bool := false) :
+    Array PtxKernelResult × Nat :=
+  let parsed := parsePtxModuleEntries ptx
+  let selected :=
+    if firstPartyOnly then parsed.filter (fun k => !isVendorMangledKernel k.name)
+    else parsed
+  let omitted := parsed.size - selected.size
+  let res := parallelMapChunked selected fun k =>
+    auditPtxKernel k arch maxSmemSites alignedArgs constArgs
+  (res, omitted)
+
 /-- Audit an entire NVPTX module natively in Lean 4 (zero Python). -/
 def auditPtxText (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 64)
     (alignedArgs : List (String × Nat) := [])
     (constArgs : List (String × Nat) := []) :
     Array PtxKernelResult :=
-  (parsePtxModuleEntries ptx).map fun k => auditPtxKernel k arch maxSmemSites alignedArgs constArgs
+  (auditPtxTextFiltered ptx arch maxSmemSites alignedArgs constArgs false).1
 
 /-! ### 7. JSON Serializer for Native CLI Output -/
 

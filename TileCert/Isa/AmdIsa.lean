@@ -3344,14 +3344,28 @@ def splitAmdModule (text : String) : Array (String × AmdKernelMeta × Array Str
     out := out.push (nm, getMeta nm, curBody)
   return out
 
+/-- Audit an entire AMDGPU `.s` or `llvm-objdump` text natively in Lean 4 (parallelized across
+    kernels, with optional pre-audit vendor-kernel filtering). -/
+def auditAmdAsmTextFiltered (text : String) (archOpt : Option AmdGpuArch := none)
+    (constArgs : List (String × Nat) := [])
+    (alignedArgs : List (String × Nat) := [])
+    (firstPartyOnly : Bool := false) : Array AmdKernelResult × Nat :=
+  let arch := archOpt.getD (detectAmdArch text)
+  let fileTable := parseDwarfFileTable (text.splitOn "\n").toArray
+  let parsed := splitAmdModule text
+  let selected :=
+    if firstPartyOnly then parsed.filter (fun (nm, _, _) => !isVendorMangledKernel nm)
+    else parsed
+  let omitted := parsed.size - selected.size
+  let res := parallelMapChunked selected fun (nm, m, body) =>
+    auditAmdKernelLines nm arch m body fileTable constArgs alignedArgs
+  (res, omitted)
+
 /-- Audit an entire AMDGPU `.s` or `llvm-objdump` text natively in Lean 4 (zero Python). -/
 def auditAmdAsmText (text : String) (archOpt : Option AmdGpuArch := none)
     (constArgs : List (String × Nat) := [])
     (alignedArgs : List (String × Nat) := []) : Array AmdKernelResult :=
-  let arch := archOpt.getD (detectAmdArch text)
-  let fileTable := parseDwarfFileTable (text.splitOn "\n").toArray
-  (splitAmdModule text).map fun (nm, m, body) =>
-    auditAmdKernelLines nm arch m body fileTable constArgs alignedArgs
+  (auditAmdAsmTextFiltered text archOpt constArgs alignedArgs false).1
 
 /-! ### 6. JSON Serializer for Native CLI Output -/
 
