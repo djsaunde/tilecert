@@ -13,6 +13,7 @@ import TileCert.Bridge.CppExporter
 import TileCert.Isa.AmdIsa
 import TileCert.Isa.PtxIsa
 import TileCert.Isa.Ttgir
+import TileCert.Isa.CuteDsl
 
 /-!
   `tilecert-lean` — Real-Kernel CuTe / CUTLASS Layout Verifier & C++20 Exporter CLI
@@ -27,7 +28,7 @@ import TileCert.Isa.Ttgir
                        --layout "<expr>" [-o <out.hpp>]
 -/
 
-open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa TileCert.Isa.Ttgir
+open TileCert TileCert.HTuple TileCert.Hardware TileCert.Bridge TileCert.Isa TileCert.Isa.Ttgir TileCert.Isa.CuteDsl
 
 private def parseArchOpt (s : String) : Option GpuArch :=
   match s.toLower with
@@ -211,6 +212,7 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--assume spec] [--json] [--format sarif] [--hot-only] [--first-party-only] [--check-global] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_120a|sm_121a] [--max-sites N] [--assume spec] [--json] [--format sarif] [--hot-only] [--first-party-only] [--check-global] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--format sarif] [--suggest-fix] [--emit-cert Out.lean]"
+  IO.println "  tilecert-lean audit-cutedsl <file.mlir> [--arch auto|sm_80|sm_86|sm_89|sm_90a|sm_100a|sm_103a|sm_120] [--json] [--format sarif] [--suggest-fix] [--strict] [--emit-cert Out.lean]"
 
 private structure CliOpts where
   layout : Option String := none
@@ -1688,6 +1690,92 @@ private def cmdAuditTtgir (args : List String) : IO UInt32 := do
       IO.println s!"EMITTED_CERT={cp}"
   return (if res.errors.isEmpty then 0 else 1)
 
+private def cmdAuditCuteDsl (args : List String) : IO UInt32 := do
+  let mut filePath : Option String := none
+  let mut arch : String := "auto"
+  let mut jsonMode := false
+  let mut sarifMode := false
+  let mut suggestFix := false
+  let mut strictMode := false
+  let mut certOut : Option String := none
+  let mut rest := args
+  while !rest.isEmpty do
+    match rest with
+    | "--arch" :: v :: tl => arch := v; rest := tl
+    | "--json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: "sarif" :: tl => sarifMode := true; rest := tl
+    | "--format" :: "json" :: tl => jsonMode := true; rest := tl
+    | "--format" :: v :: _ => IO.eprintln s!"ERROR: unknown --format '{v}' (expected json|sarif)"; return 2
+    | "--suggest-fix" :: tl => suggestFix := true; rest := tl
+    | "--strict" :: tl => strictMode := true; rest := tl
+    | "--emit-cert" :: v :: tl => certOut := some v; rest := tl
+    | tok :: tl =>
+        if tok != "-" && tok.startsWith "-" then
+          IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
+        else
+          filePath := some tok; rest := tl
+    | [] => break
+  let (srcName, text) ←
+    match filePath with
+    | some "-" | none => pure ("<stdin>", (← (← IO.getStdin).readToEnd))
+    | some p => pure (p, (← IO.FS.readFile p))
+  let res := auditCuteDslText text arch
+  if let some cp := certOut then
+    IO.FS.writeFile cp (emitCuteDslCertLean res srcName)
+  let cuteSuggest (s : CuteDslSiteResult) : Option String :=
+    if !suggestFix then none else suggestCuteDslFix res.gpuArch s
+  let hasUnverified :=
+    (res.sites.isEmpty && (res.tmaOps + res.wgmmaOps + res.tcgen05Ops + res.smemAllocOps + res.unverifiedOps > 0)) ||
+    res.unverifiedOps > 0
+  if sarifMode then
+    let mut findings : List SarifFinding := []
+    for s in res.sites do
+      if !s.valid then
+        let fixSuffix := match cuteSuggest s with | some f => s!" | suggested fix: {f}" | none => ""
+        findings := findings ++ [{ ruleId := "tilecert/cutedsl-invalid-layout", level := "error", message := s!"{s.kernelName}: {s.kind.toString} error: {String.intercalate "; " s.errors.toList}{fixSuffix}", uri := srcName, line := s.lineNo }]
+      else if !s.bcf then
+        let fixSuffix := match cuteSuggest s with | some f => s!" | suggested fix: {f}" | none => ""
+        findings := findings ++ [{ ruleId := "tilecert/bank-conflict", level := "warning", message := s!"{s.kernelName}: {s.kind.toString} {s.conflictWay}-way bank conflict{fixSuffix}", uri := srcName, line := s.lineNo }]
+    for e in res.errors do
+      let rid := if (e.splitOn "TMEM").length > 1 then "tilecert/tmem-error" else "tilecert/cutedsl-error"
+      findings := findings ++ [{ ruleId := rid, level := "error", message := e, uri := srcName, line := 1 }]
+    IO.println (emitSarifJson findings)
+  else if jsonMode then
+    let baseJson := cuteDslModuleResultToJson res srcName
+    if suggestFix then
+      let mut fixes : List (String × Nat × String × String) := []
+      for s in res.sites do
+        if let some f := cuteSuggest s then
+          fixes := fixes ++ [(s.kernelName, s.lineNo, s.kind.toString, f)]
+      IO.println (injectJsonFixes baseJson fixes)
+    else
+      IO.println baseJson
+  else
+    let tag :=
+      if !res.errors.isEmpty then "FAIL"
+      else if res.sites.isEmpty && hasUnverified then "UNVERIFIED"
+      else if res.unverifiedOps > 0 then "PARTIAL"
+      else if !res.warnings.isEmpty then "WARN"
+      else "PASS"
+    IO.println s!"[{tag}] {srcName} ({res.arch}): kernels={res.kernels.size} sites={res.sites.size} tma={res.tmaOps} wgmma={res.wgmmaOps} tcgen05={res.tcgen05Ops} smem={res.totalSmemBytes}B tmem_cols={res.totalTmemCols} unverified={res.unverifiedOps} errors={res.errors.size} warnings={res.warnings.size}"
+    for s in res.sites do
+      let stag := if !s.valid then "ERR" else if !s.bcf then "CONF" else "OK"
+      let locS := if s.sourceLoc.isEmpty then s!"line {s.lineNo}" else s!"line {s.lineNo} ({s.sourceLoc})"
+      let swS := match s.swizzle with
+        | some sw => s!" Swizzle<{sw.B},{sw.M},{sw.S}>"
+        | none => ""
+      IO.println s!"  [{stag}] {locS} ({s.kernelName}): {s.kind.toString}{swS} shape={s.shape} way={s.conflictWay}"
+      if let some f := cuteSuggest s then
+        IO.println s!"    FIX: {f}"
+    for e in res.errors do
+      IO.println s!"  ERROR: {e}"
+    for w in res.warnings do
+      IO.println s!"  WARN: {w}"
+    if let some cp := certOut then
+      IO.println s!"EMITTED_CERT={cp}"
+  let failed := !res.errors.isEmpty || (strictMode && (!res.warnings.isEmpty || hasUnverified))
+  return (if failed then 1 else 0)
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "parse" :: rest                 => cmdParse rest
@@ -1702,6 +1790,7 @@ def main (args : List String) : IO UInt32 := do
   | "audit-amdgpu" :: rest          => cmdAuditAmdGpu rest
   | "audit-ptx" :: rest             => cmdAuditPtx rest
   | "audit-ttgir" :: rest           => cmdAuditTtgir rest
+  | "audit-cutedsl" :: rest         => cmdAuditCuteDsl rest
   | ["--help"] | ["-h"] | [] => printUsage; return 0
   | cmd :: _ =>
       IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"
