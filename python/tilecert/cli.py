@@ -38,7 +38,7 @@ def _resolve_repo_root() -> str:
 REPO_ROOT = _resolve_repo_root()
 LEAN_CLI = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-lean")
 
-AUDIT_EXTS = (".cu", ".hip", ".ptx", ".s", ".amdgcn", ".ttgir", ".mlir")
+AUDIT_EXTS = (".cu", ".hip", ".ptx", ".s", ".amdgcn", ".ttgir")
 NVIDIA_BIN_EXTS = (".cubin", ".fatbin", ".o", ".so", ".a")
 AMD_BIN_EXTS = (".hsaco", ".co")
 
@@ -458,7 +458,7 @@ def _run_lean_audit(
             fl.append("--first-party-only")
         if check_global and subcmd in ("audit-ptx", "audit-amdgpu"):
             fl.append("--check-global")
-        if strict and subcmd in ("audit-ptx", "audit-amdgpu", "audit-cutedsl"):
+        if strict and subcmd in ("audit-ptx", "audit-amdgpu"):
             fl.append("--strict")
         if subcmd in ("audit-ptx", "audit-amdgpu"):
             for a in assumes:
@@ -498,41 +498,6 @@ def _print_lean_summary(
         (f.get("kernel", ""), int(f.get("pc", -1))): str(f.get("fix", ""))
         for f in fixes
     }
-    if subcmd == "audit-cutedsl":
-        sites = json_obj.get("sites") or []
-        errs = json_obj.get("errors") or []
-        warns = json_obj.get("warnings") or []
-        n_err += len(errs)
-        for s in sites:
-            if not s.get("bcf", True):
-                n_conf += 1
-        status = json_obj.get("status") or ("FAIL" if n_err > 0 else ("WARN" if (n_conf > 0 or warns) else "PASS"))
-        arch = json_obj.get("arch", "cutedsl")
-        print(
-            f"[{status}] {source} (cutedsl/{arch}): sites={len(sites)} tma={json_obj.get('tma_ops', 0)} "
-            f"wgmma={json_obj.get('wgmma_ops', 0)} tcgen05={json_obj.get('tcgen05_ops', 0)} "
-            f"conflicts={n_conf} errors={n_err}",
-            file=stream,
-        )
-        n_fix = 0
-        for s in sites:
-            if not s.get("bcf", True) or not s.get("valid", True):
-                kn = str(s.get("kernel", ""))
-                ln = int(s.get("line", -1))
-                kind = str(s.get("kind", "site"))
-                loc_s = f" ({s['source_loc']})" if s.get("source_loc") else (f" line {ln}" if ln >= 0 else "")
-                fx = fix_by_kpc.get((kn, ln))
-                if fx:
-                    n_fix += 1
-                if not s.get("bcf", True):
-                    print(
-                        f"  CONFLICT {kn}{loc_s} {kind} way={s.get('conflict_way', '?')}"
-                        + (f" -> FIX: {fx}" if fx else ""),
-                        file=stream,
-                    )
-        for e in errs:
-            print(f"  ERROR: {e}", file=stream)
-        return n_err, n_conf, n_fix
     if subcmd == "audit-ttgir":
         sites = json_obj.get("shared_allocs") or json_obj.get("sites") or []
         errs = json_obj.get("errors") or []
@@ -788,12 +753,6 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                 jobs = [("audit-amdgpu", fpath, args.arch)]
             elif low.endswith(".ttgir"):
                 jobs = [("audit-ttgir", fpath, args.arch)]
-            elif low.endswith(".mlir"):
-                head_txt = Path(fpath).read_text(errors="replace")[:8192]
-                if "ttg." in head_txt or "#ttg." in head_txt or "ttng." in head_txt:
-                    jobs = [("audit-ttgir", fpath, args.arch)]
-                else:
-                    jobs = [("audit-cutedsl", fpath, args.arch)]
             elif low.endswith(NVIDIA_BIN_EXTS + AMD_BIN_EXTS) or ".so." in low:
                 jobs, err = _unpack_binary(fpath, tmpdir, idx, args.arch)
                 if err:
@@ -1382,13 +1341,12 @@ def _cmd_optimize(argv: List[str]) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    lean_passthrough = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu", "audit-ttgir", "audit-cutedsl"}
+    lean_passthrough = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu", "audit-ttgir"}
 
     if not argv or argv[0] in ("-h", "--help"):
-        print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU, Triton & CuTe DSL Verifier")
+        print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
         print("\nCommands:")
-        print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .amdgcn, .ttgir, .mlir, binaries) + SARIF & fixes")
-        print("  tilecert audit-cutedsl <file.mlir>      Audit CuTe DSL MLIR (CUTE_DSL_KEEP=ir) layouts, swizzles, TMA/WGMMA/tcgen05")
+        print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .amdgcn, .ttgir, binaries) + SARIF & fixes")
         print("  tilecert audit-cuda    <file.cu...>     Compile CUDA .cu -> PTX (supports --compile-commands) and audit with tilecert-lean")
         print("  tilecert audit-hip     <file.hip...>    Compile HIP .hip -> AMDGPU asm (supports --compile-commands) and audit with tilecert-lean")
         print("  tilecert audit-triton  [--dir D | --offline --file F --kernel K --sig ... | -- <cmd...>]  Audit Triton .ttgir + lowered .ptx/.amdgcn")

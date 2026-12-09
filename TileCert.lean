@@ -25,5 +25,4 @@ import TileCert.Isa.Common
 import TileCert.Isa.AmdIsa
 import TileCert.Isa.PtxIsa
 import TileCert.Isa.Ttgir
-import TileCert.Isa.CuteDsl
 import TileCert.Isa.Soundness
