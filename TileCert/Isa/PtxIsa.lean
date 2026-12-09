@@ -656,6 +656,7 @@ structure RawPtxInst where
   raw        : String
   sourceFile : Option String := none
   sourceLine : Option Nat := none
+  scopeId    : Nat := 0
   deriving Repr, Inhabited
 
 structure PtxSmemDecl where
@@ -825,15 +826,28 @@ structure ParsedPtxKernel where
   rawLines     : Array String
   insts        : Array RawPtxInst
   labels       : Std.HashMap String Nat
+  scopedLabels : Std.HashMap (Nat × String) Nat := {}
   smemDecls    : Std.HashMap String PtxSmemDecl
   staticSmem   : Nat
   minLargeAlign : Option Nat
+
+private def resolvePtxLabel? (k : ParsedPtxKernel) (fromPc : Nat) (lbl : String) : Option Nat :=
+  let sc := if fromPc < k.insts.size then k.insts[fromPc]!.scopeId else 0
+  if sc > 0 then
+    match k.scopedLabels[(sc, lbl)]? with
+    | some pc => some pc
+    | none => k.labels[lbl]?
+  else
+    k.labels[lbl]?
 
 private def parsePtxKernelBody (name : String) (rawLines : Array String)
     (globalSmem : Std.HashMap String PtxSmemDecl)
     (fileTable0 : Std.HashMap Nat String := {}) : ParsedPtxKernel := Id.run do
   let mut insts : Array RawPtxInst := #[]
   let mut labels : Std.HashMap String Nat := {}
+  let mut scopedLabels : Std.HashMap (Nat × String) Nat := {}
+  let mut scopeStack : Array Nat := #[0]
+  let mut nextScopeId : Nat := 1
   let mut smemDecls : Std.HashMap String PtxSmemDecl := {}
   let mut nextOff : Nat := 0
   for (k, d) in globalSmem.toList do
@@ -852,102 +866,119 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
 
   for raw in rawLines do
     let mut stripped := trimS raw
-    if stripped.isEmpty || stripped == "{" || stripped == "}" then continue
+    if stripped.isEmpty then continue
+    if stripped == "{" then
+      scopeStack := scopeStack.push nextScopeId
+      nextScopeId := nextScopeId + 1
+      continue
+    if stripped == "}" then
+      if scopeStack.size > 1 then scopeStack := scopeStack.pop
+      continue
+    let mut popAfter := false
     if stripped.startsWith "{" && !(trimS (stripped.drop 1).toString).startsWith "%" then
+      scopeStack := scopeStack.push nextScopeId
+      nextScopeId := nextScopeId + 1
       stripped := trimS (stripped.drop 1).toString
     if stripped.endsWith "}" then
       let before := trimS (stripped.dropEnd 1).toString
       if !before.endsWith "%" && !(hasSub before "{") then
         stripped := before
-    if stripped.isEmpty then continue
-    for stmt0 in splitPtxStmts stripped do
-      let mut stmt := trimS stmt0
-      if stmt.isEmpty || stmt == "{" || stmt == "}" then continue
-      if let some (lbl, rest) := splitLeadingLabel? stmt then
-        labels := labels.insert lbl insts.size
-        insts := insts.push {
-          opcode := "LABEL", dst := none, srcs := #[], pred := none,
-          isLabel := true, label := lbl, raw := lbl ++ ":",
-          sourceFile := curFile?, sourceLine := curLine?
-        }
-        stmt := rest
-        if stmt.isEmpty then continue
-      if stmt.startsWith ".file" then
-        if let some (fid, fpath) := parsePtxFileDirective? stmt then
-          fileTable := fileTable.insert fid fpath
-        continue
-      if stmt.startsWith ".loc" then
-        if let some (fid, lno, inlined) := parsePtxLocDirective? stmt then
-          let pf? := fileTable[fid]?
-          let primaryIsLib := match pf? with
-            | some pf => TileCert.Isa.isLibraryOrHeaderPath pf
-            | none => false
-          let userLoc? :=
-            if primaryIsLib || pf?.isNone then
-              inlined.findSome? fun (ufid, uline) =>
-                match fileTable[ufid]? with
-                | some uf =>
-                    if !TileCert.Isa.isLibraryOrHeaderPath uf then some (uf, uline)
-                    else none
-                | none => none
-            else none
-          match userLoc? with
-          | some (uf, ul) =>
-              curFile? := some uf
-              curLine? := some ul
-          | none =>
-              curFile? := pf?
-              curLine? := some lno
-        continue
-      if isSmemDeclLine stmt then
-        if let some d := parseSmemDecl? stmt then
-          if !d.isExtern then
-            let d' := { d with baseOffset := nextOff }
-            smemDecls := smemDecls.insert d.name d'
-            nextOff := ((nextOff + max d.totalBytes 16 + 127) / 128) * 128
-            localStaticSmem := localStaticSmem + d.totalBytes
-            if d.totalBytes ≥ 128 then
-              minLargeAlign := some (match minLargeAlign with | some m => min m d.alignBytes | none => d.alignBytes)
+        popAfter := true
+    let curScope := scopeStack.back?.getD 0
+    if !stripped.isEmpty then
+      for stmt0 in splitPtxStmts stripped do
+        let mut stmt := trimS stmt0
+        if stmt.isEmpty || stmt == "{" || stmt == "}" then continue
+        if let some (lbl, rest) := splitLeadingLabel? stmt then
+          if curScope > 0 then
+            scopedLabels := scopedLabels.insert (curScope, lbl) insts.size
           else
-            smemDecls := smemDecls.insert d.name d
-        continue
-      if stmt.startsWith "." then continue
-      let mut pred? : Option String := none
-      if stmt.startsWith "@" then
-        let (pTok, rest) := splitFirstWsPtx stmt
-        if pTok.startsWith "@%" || pTok.startsWith "@!%" then
-          pred? := some pTok
+            labels := labels.insert lbl insts.size
+          insts := insts.push {
+            opcode := "LABEL", dst := none, srcs := #[], pred := none,
+            isLabel := true, label := lbl, raw := lbl ++ ":",
+            sourceFile := curFile?, sourceLine := curLine?, scopeId := curScope
+          }
           stmt := rest
-      let splitOpcodeAndTail (s : String) : String × String :=
-        let cs := s.toList
-        let opCs := cs.takeWhile (fun c => !c.isWhitespace && c != '{' && c != '[')
-        let restCs := cs.drop opCs.length
-        (String.ofList opCs, trimS (String.ofList restCs))
-      let (op, tail) := splitOpcodeAndTail stmt
-      if op.isEmpty then continue
-      let ops := (splitPtxOperands tail).toArray
-      if isNoDstOpcode op then
-        insts := insts.push {
-          opcode := op, dst := none, srcs := ops, pred := pred?,
-          isLabel := false, label := "", raw := stmt,
-          sourceFile := curFile?, sourceLine := curLine?
-        }
-      else if op.startsWith "elect." || op.startsWith "setp." || op.startsWith "shfl." then
-        let dst := ops[0]?
-        let srcs := if ops.size > 1 then ops.extract 1 ops.size else #[]
-        insts := insts.push {
-          opcode := op, dst := dst, srcs := srcs, pred := pred?,
-          isLabel := false, label := "", raw := stmt,
-          sourceFile := curFile?, sourceLine := curLine?
-        }
-      else
-        let dst := ops[0]?
-        let srcs := if ops.size > 1 then ops.extract 1 ops.size else #[]
-        insts := insts.push {
-          opcode := op, dst := dst, srcs := srcs, pred := pred?,
-          isLabel := false, label := "", raw := stmt,
-          sourceFile := curFile?, sourceLine := curLine?
-        }
+          if stmt.isEmpty then continue
+        if stmt.startsWith ".file" then
+          if let some (fid, fpath) := parsePtxFileDirective? stmt then
+            fileTable := fileTable.insert fid fpath
+          continue
+        if stmt.startsWith ".loc" then
+          if let some (fid, lno, inlined) := parsePtxLocDirective? stmt then
+            let pf? := fileTable[fid]?
+            let primaryIsLib := match pf? with
+              | some pf => TileCert.Isa.isLibraryOrHeaderPath pf
+              | none => false
+            let userLoc? :=
+              if primaryIsLib || pf?.isNone then
+                inlined.findSome? fun (ufid, uline) =>
+                  match fileTable[ufid]? with
+                  | some uf =>
+                      if !TileCert.Isa.isLibraryOrHeaderPath uf then some (uf, uline)
+                      else none
+                  | none => none
+              else none
+            match userLoc? with
+            | some (uf, ul) =>
+                curFile? := some uf
+                curLine? := some ul
+            | none =>
+                curFile? := pf?
+                curLine? := some lno
+          continue
+        if isSmemDeclLine stmt then
+          if let some d := parseSmemDecl? stmt then
+            if !d.isExtern then
+              let d' := { d with baseOffset := nextOff }
+              smemDecls := smemDecls.insert d.name d'
+              nextOff := ((nextOff + max d.totalBytes 16 + 127) / 128) * 128
+              localStaticSmem := localStaticSmem + d.totalBytes
+              if d.totalBytes ≥ 128 then
+                minLargeAlign := some (match minLargeAlign with | some m => min m d.alignBytes | none => d.alignBytes)
+            else
+              smemDecls := smemDecls.insert d.name d
+          continue
+        if stmt.startsWith "." then continue
+        let mut pred? : Option String := none
+        if stmt.startsWith "@" then
+          let (pTok, rest) := splitFirstWsPtx stmt
+          if pTok.length > 1 && !rest.isEmpty then
+            pred? := some pTok
+            stmt := rest
+        let splitOpcodeAndTail (s : String) : String × String :=
+          let cs := s.toList
+          let opCs := cs.takeWhile (fun c => !c.isWhitespace && c != '{' && c != '[')
+          let restCs := cs.drop opCs.length
+          (String.ofList opCs, trimS (String.ofList restCs))
+        let (op, tail) := splitOpcodeAndTail stmt
+        if op.isEmpty then continue
+        let ops := (splitPtxOperands tail).toArray
+        if isNoDstOpcode op then
+          insts := insts.push {
+            opcode := op, dst := none, srcs := ops, pred := pred?,
+            isLabel := false, label := "", raw := stmt,
+            sourceFile := curFile?, sourceLine := curLine?, scopeId := curScope
+          }
+        else if op.startsWith "elect." || op.startsWith "setp." || op.startsWith "shfl." then
+          let dst := ops[0]?
+          let srcs := if ops.size > 1 then ops.extract 1 ops.size else #[]
+          insts := insts.push {
+            opcode := op, dst := dst, srcs := srcs, pred := pred?,
+            isLabel := false, label := "", raw := stmt,
+            sourceFile := curFile?, sourceLine := curLine?, scopeId := curScope
+          }
+        else
+          let dst := ops[0]?
+          let srcs := if ops.size > 1 then ops.extract 1 ops.size else #[]
+          insts := insts.push {
+            opcode := op, dst := dst, srcs := srcs, pred := pred?,
+            isLabel := false, label := "", raw := stmt,
+            sourceFile := curFile?, sourceLine := curLine?, scopeId := curScope
+          }
+    if popAfter && scopeStack.size > 1 then
+      scopeStack := scopeStack.pop
 
   -- Include module-scope static `.shared` declarations referenced by this kernel
   for (gnm, gd) in globalSmem.toList do
@@ -961,6 +992,7 @@ private def parsePtxKernelBody (name : String) (rawLines : Array String)
 
   return {
     name := name, rawLines := rawLines, insts := insts, labels := labels,
+    scopedLabels := scopedLabels,
     smemDecls := smemDecls, staticSmem := localStaticSmem, minLargeAlign := minLargeAlign
   }
 
@@ -1051,7 +1083,7 @@ private def buildPtxCfg (k : ParsedPtxKernel) : PtxCfg := Id.run do
     else if ins.opcode.startsWith "bra" || ins.opcode == "ret" || ins.opcode == "exit" then
       if pc + 1 < n then isLeader := isLeader.set! (pc + 1) true
       if ins.opcode.startsWith "bra" && ins.srcs.size > 0 then
-        if let some tpc := k.labels[trimS ins.srcs[0]!]? then
+        if let some tpc := resolvePtxLabel? k pc (trimS ins.srcs[0]!) then
           if tpc < n then isLeader := isLeader.set! tpc true
   let mut leaders : Array Nat := #[]
   for pc in [0:n] do
@@ -1078,7 +1110,7 @@ private def buildPtxCfg (k : ParsedPtxKernel) : PtxCfg := Id.run do
         pure ()
       else if last.opcode.startsWith "bra" then
         if last.srcs.size > 0 then
-          if let some tpc := k.labels[trimS last.srcs[0]!]? then
+          if let some tpc := resolvePtxLabel? k lastPc (trimS last.srcs[0]!) then
             if tpc < n then
               let tbb := pcToBb[tpc]!
               succs := succs.push tbb
@@ -1567,56 +1599,234 @@ def SymPtxExpr.detectStageMod? : SymPtxExpr → Option Nat
   | .shfl _ src _ _ => src.detectStageMod?
   | _ => none
 
-/-- Detect a lane-uniform expression whose value is guaranteed to be a multiple of 128 bytes
-    (e.g., `stage_idx << 14`, `tile_id * 1024`, `128`-aligned runtime base pointers / kernel args).
-    By `maskedBankConflictFree_add_const_mul_128`, adding such a term never affects bank conflicts. -/
-def SymPtxExpr.isUniformAligned128 : SymPtxExpr → Bool
-  | .const c => c % 128 == 0
-  | .argAligned _ al => al > 0 && al % 128 == 0
+/-- Detect a lane-uniform expression whose value is guaranteed to be a multiple of `minAlign`
+    (a positive power of 2, e.g. `128` for bank-period stripping or `1024` for `SW128` swizzles). -/
+def SymPtxExpr.isUniformAligned (minAlign : Nat) : SymPtxExpr → Bool
+  | .const c => minAlign > 0 && c % minAlign == 0
+  | .argAligned _ al => minAlign > 0 && al > 0 && al % minAlign == 0
   | .var _ | .k2 | .iv _ | .stage _ => false
   | .bin .shl x (.const s) =>
       let sh := s &&& 31
+      minAlign > 0 &&
       (!x.hasL) && (!x.hasK) && (!x.hasK2) && (!x.hasExtraIv) && (!x.hasStage) &&
-      (sh ≥ 7 || x.isUniformAligned128 || match x with | .argAligned _ al => al > 0 && (al <<< sh) % 128 == 0 | _ => false)
+      ((1 <<< sh) % minAlign == 0 || x.isUniformAligned minAlign ||
+        match x with | .argAligned _ al => al > 0 && (al <<< sh) % minAlign == 0 | _ => false)
   | .bin .mul x y =>
       let xUnif := (!x.hasL) && (!x.hasK) && (!x.hasK2) && (!x.hasExtraIv) && (!x.hasStage)
       let yUnif := (!y.hasL) && (!y.hasK) && (!y.hasK2) && (!y.hasExtraIv) && (!y.hasStage)
-      (x.isUniformAligned128 && yUnif) ||
-      (y.isUniformAligned128 && xUnif) ||
-      match x, y with
-      | .argAligned _ al, .const c => al > 0 && (al * c) % 128 == 0
-      | .const c, .argAligned _ al => al > 0 && (c * al) % 128 == 0
-      | _, _ => false
-  | .bin .add x y => x.isUniformAligned128 && y.isUniformAligned128
-  | .bin .sub x y => x.isUniformAligned128 && y.isUniformAligned128
-  | .unOp .neg x => x.isUniformAligned128
-  | .shfl _ src _ _ => src.isUniformAligned128
+      minAlign > 0 && (
+        (x.isUniformAligned minAlign && yUnif) ||
+        (y.isUniformAligned minAlign && xUnif) ||
+        match x, y with
+        | .argAligned _ al, .const c => al > 0 && (al * c) % minAlign == 0
+        | .const c, .argAligned _ al => al > 0 && (c * al) % minAlign == 0
+        | _, _ => false)
+  | .bin .add x y => x.isUniformAligned minAlign && y.isUniformAligned minAlign
+  | .bin .sub x y => x.isUniformAligned minAlign && y.isUniformAligned minAlign
+  | .unOp .neg x => x.isUniformAligned minAlign
+  | .shfl _ src _ _ => src.isUniformAligned minAlign
   | _ => false
 
-/-- Strip lane-uniform 128B-aligned additive base terms (sound by `maskedBankConflictFree_add_const_mul_128`). -/
-def SymPtxExpr.stripAligned128 : SymPtxExpr → SymPtxExpr
-  | .argAligned nm al =>
-      if al > 0 && al % 128 == 0 then .const 0 else .argAligned nm al
-  | .bin .add a b =>
-      let a' := a.stripAligned128
-      let b' := b.stripAligned128
-      if a'.isUniformAligned128 && !a'.onlyLK then b'
-      else if b'.isUniformAligned128 && !b'.onlyLK then a'
+/-- Detect a lane-uniform expression whose value is guaranteed to be a multiple of 128 bytes
+    (e.g., `stage_idx << 14`, `tile_id * 1024`, `128`-aligned runtime base pointers / kernel args).
+    By `maskedBankConflictFree_add_const_mul_128`, adding such a term never affects bank conflicts. -/
+def SymPtxExpr.isUniformAligned128 (e : SymPtxExpr) : Bool :=
+  e.isUniformAligned 128
+
+private def nextPow2Gt (n : Nat) : Nat := Id.run do
+  let mut p : Nat := 1
+  for _ in [0:31] do
+    if p > n then return p
+    p := p * 2
+  return p
+
+private def constMaskBound? : SymPtxExpr → Option Nat
+  | .const m => some m
+  | .bin .band _ (.const m) => some m
+  | .bin .band (.const m) _ => some m
+  | _ => none
+
+/-- **Algebraic Soundness Lemma 1 (`u32_add_pow2_shr_and`):**
+    If `base` is aligned to `2^k` (`(base &&& ((1 <<< k) - 1)) = 0`) and every bit selected by
+    `m` shifted left by `sh` lies strictly below `2^k`, then adding `base` before `(· >>> sh) &&& m`
+    has zero effect on the extracted swizzle bits (e.g. `.align 1024` `__dynamic_shmem__0` under
+    CuTe `SW128` `(addr >>> 3) & 112`). -/
+theorem u32_add_pow2_shr_and (base x : UInt32) (k sh : Nat) (m : UInt32)
+    (hk : k < 32) (hsh : sh < 32)
+    (hBase : ∀ i : Nat, i < k → base.toBitVec.getLsbD i = false)
+    (hMask : ∀ i : Nat, i < 32 → m.toBitVec.getLsbD i = true → sh + i < k) :
+    (((base + x) >>> UInt32.ofNat sh) &&& m) = ((x >>> UInt32.ofNat sh) &&& m) := by
+  have hMod : (base.toNat + x.toNat) % 2 ^ k = x.toNat % 2 ^ k := by
+    have hDiv : 2 ^ k ∣ base.toNat := by
+      have hModZ : base.toNat % 2 ^ k = 0 := by
+        have hlt : ∀ i, i < k → base.toNat.testBit i = false := by
+          intro i hi
+          have := hBase i hi
+          simpa [UInt32.toBitVec, BitVec.getLsbD] using this
+        apply Nat.eq_of_testBit_eq
+        intro i
+        rw [Nat.testBit_mod_two_pow]
+        by_cases hik : i < k
+        · simp [hik, hlt i hik]
+        · simp [hik]
+      exact Nat.dvd_of_mod_eq_zero hModZ
+    rcases hDiv with ⟨q, hq⟩
+    rw [hq, Nat.mul_add_mod]
+  have hAddBits : ∀ j : Nat, j < k → (base + x).toBitVec.getLsbD j = x.toBitVec.getLsbD j := by
+    intro j hj
+    have hjk : j < 32 := Nat.lt_trans hj hk
+    have hToNat : (base + x).toNat % 2 ^ k = x.toNat % 2 ^ k := by
+      have h1 : (base + x).toNat = (base.toNat + x.toNat) % 2 ^ 32 := rfl
+      rw [h1]
+      have hPow : 2 ^ k ∣ 2 ^ 32 := Nat.pow_dvd_pow 2 (Nat.le_of_lt hk)
+      rw [Nat.mod_mod_of_dvd _ hPow, hMod]
+    have htb : (base + x).toNat.testBit j = x.toNat.testBit j := by
+      have hL := congrArg (fun n => n.testBit j) hToNat
+      simpa [Nat.testBit_mod_two_pow, hj] using hL
+    simpa [UInt32.toBitVec, BitVec.getLsbD, hjk] using htb
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  simp only [UInt32.toBitVec_and, UInt32.toBitVec_shiftRight, BitVec.getLsbD_and]
+  cases hm : m.toBitVec.getLsbD i
+  · simp
+  · have hsi : sh + i < k := hMask i hi hm
+    have hshNat : (UInt32.ofNat sh).toNat = sh := by
+      rw [UInt32.toNat_ofNat']
+      exact Nat.mod_eq_of_lt (Nat.lt_trans hsh (by decide))
+    simpa [hshNat, Nat.mod_eq_of_lt hsh] using hAddBits (sh + i) hsi
+
+/-- **Algebraic Soundness Lemma 2 (`u32_add_pow2_xor`):**
+    If `base` is aligned to `2^k` and `m < 2^k` (e.g. `base % 128 = 0` and swizzle mask `m ≤ 112`),
+    then XORing `m` commutes with adding `base`: `(base + x) ^^^ m = base + (x ^^^ m)`. -/
+theorem u32_add_pow2_xor (base x m : UInt32) (k : Nat) (hk : k < 32)
+    (hBase : base.toNat % 2 ^ k = 0) (hM : m.toNat < 2 ^ k) :
+    ((base + x) ^^^ m) = base + (x ^^^ m) := by
+  have h2kPos : 0 < 2 ^ k := Nat.two_pow_pos k
+  have hB : base.toNat = 2 ^ k * (base.toNat / 2 ^ k) := by
+    have := Nat.div_add_mod base.toNat (2 ^ k)
+    omega
+  have hX : x.toNat = 2 ^ k * (x.toNat / 2 ^ k) + x.toNat % 2 ^ k := by
+    have := Nat.div_add_mod x.toNat (2 ^ k)
+    omega
+  have hRlt : x.toNat % 2 ^ k < 2 ^ k := Nat.mod_lt _ h2kPos
+  have hDisj : ∀ q r : Nat, r < 2 ^ k → 2 ^ k * q + r = (2 ^ k * q) ||| r := by
+    intro q r hr
+    apply Nat.eq_of_testBit_eq
+    intro i
+    rw [Nat.testBit_or]
+    by_cases hi : i < k
+    · have hq0 : (2 ^ k * q).testBit i = false := by
+        rw [Nat.testBit_two_pow_mul]; simp [Nat.not_le.mpr hi]
+      have hsum : (2 ^ k * q + r).testBit i = r.testBit i := by
+        have hm : (2 ^ k * q + r) % 2 ^ k = r := by rw [Nat.mul_add_mod, Nat.mod_eq_of_lt hr]
+        have htb := congrArg (fun n => n.testBit i) hm
+        rw [Nat.testBit_mod_two_pow] at htb
+        simpa [hi] using htb
+      simp [hq0, hsum]
+    · have hr0 : r.testBit i = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hr (Nat.pow_le_pow_right (by omega) (Nat.le_of_not_lt hi)))
+      have hsum : (2 ^ k * q + r).testBit i = (2 ^ k * q).testBit i := by
+        rw [Nat.testBit_eq_decide_div_mod_eq, Nat.testBit_eq_decide_div_mod_eq]
+        have hki : k ≤ i := Nat.le_of_not_lt hi
+        have hd : 2 ^ i = 2 ^ k * 2 ^ (i - k) := by rw [← Nat.pow_add, Nat.add_sub_cancel' hki]
+        rw [hd, ← Nat.div_div_eq_div_mul, ← Nat.div_div_eq_div_mul]
+        rw [Nat.mul_add_div h2kPos, Nat.div_eq_of_lt hr, Nat.add_zero, Nat.mul_div_right _ h2kPos]
+      simp [hr0, hsum]
+  have hAddXor : ∀ q r : Nat, r < 2 ^ k → (2 ^ k * q + r) ^^^ m.toNat = 2 ^ k * q + (r ^^^ m.toNat) := by
+    intro q r hr
+    have hrX : r ^^^ m.toNat < 2 ^ k := Nat.xor_lt_two_pow hr hM
+    rw [hDisj q r hr, hDisj q (r ^^^ m.toNat) hrX]
+    apply Nat.eq_of_testBit_eq
+    intro i
+    simp only [Nat.testBit_xor, Nat.testBit_or]
+    by_cases hi : i < k
+    · have hq0 : (2 ^ k * q).testBit i = false := by
+        rw [Nat.testBit_two_pow_mul]; simp [Nat.not_le.mpr hi]
+      simp [hq0]
+    · have hm0 : m.toNat.testBit i = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hM (Nat.pow_le_pow_right (by omega) (Nat.le_of_not_lt hi)))
+      simp [hm0]
+  apply UInt32.eq_of_toBitVec_eq
+  apply BitVec.eq_of_toNat_eq
+  change (((base.toNat + x.toNat) % 2 ^ 32) ^^^ m.toNat) = (base.toNat + (x.toNat ^^^ m.toNat)) % 2 ^ 32
+  have hModXor : ∀ a : Nat, (a % 2 ^ 32) ^^^ m.toNat = (a ^^^ m.toNat) % 2 ^ 32 := by
+    intro a
+    have hmlt32 : m.toNat < 2 ^ 32 := Nat.lt_trans hM (Nat.pow_lt_pow_right (by omega) hk)
+    apply Nat.eq_of_testBit_eq
+    intro i
+    simp only [Nat.testBit_xor, Nat.testBit_mod_two_pow]
+    by_cases hi : i < 32
+    · simp [hi]
+    · have hm0 : m.toNat.testBit i = false :=
+        Nat.testBit_lt_two_pow (Nat.lt_of_lt_of_le hmlt32 (Nat.pow_le_pow_right (by omega) (Nat.le_of_not_lt hi)))
+      simp [hi, hm0]
+  rw [hModXor]
+  have hLHS : base.toNat + x.toNat = 2 ^ k * (base.toNat / 2 ^ k + x.toNat / 2 ^ k) + x.toNat % 2 ^ k := by
+    rw [Nat.mul_add, ← hB, Nat.add_assoc, ← hX]
+  rw [hLHS, hAddXor _ _ hRlt]
+  have hXxor : x.toNat ^^^ m.toNat = 2 ^ k * (x.toNat / 2 ^ k) + (x.toNat % 2 ^ k ^^^ m.toNat) := by
+    conv => lhs; rw [hX]
+    exact hAddXor _ _ hRlt
+  rw [hXxor, Nat.mul_add, ← hB, Nat.add_assoc]
+
+/-- Strip lane-uniform `minAlign`-aligned additive base terms (sound by
+    `maskedBankConflictFree_add_const_mul_128`, `u32_add_pow2_shr_and`, and `u32_add_pow2_xor`). -/
+def SymPtxExpr.stripAlignedMod : SymPtxExpr → Nat → SymPtxExpr
+  | .argAligned nm al, minAlign =>
+      if minAlign > 0 && al > 0 && al % minAlign == 0 then .const 0 else .argAligned nm al
+  | .bin .add a b, minAlign =>
+      let a' := a.stripAlignedMod minAlign
+      let b' := b.stripAlignedMod minAlign
+      if a'.isUniformAligned minAlign && !a'.onlyLK then b'
+      else if b'.isUniformAligned minAlign && !b'.onlyLK then a'
       else if a' == .const 0 && a != .const 0 then b'
       else if b' == .const 0 && b != .const 0 then a'
       else .bin .add a' b'
-  | .bin .sub a b =>
-      let a' := a.stripAligned128
-      let b' := b.stripAligned128
-      if b'.isUniformAligned128 && !b'.onlyLK then a'
+  | .bin .sub a b, minAlign =>
+      let a' := a.stripAlignedMod minAlign
+      let b' := b.stripAlignedMod minAlign
+      if b'.isUniformAligned minAlign && !b'.onlyLK then a'
       else if b' == .const 0 && b != .const 0 then a'
       else .bin .sub a' b'
-  | .shfl mode src off clamp =>
-      let src' := src.stripAligned128
-      if src'.isUniformAligned128 && !src'.onlyLK then .const 0
+  | .bin .band (.bin .shr inner (.const s)) (.const m), minAlign =>
+      let sh := s &&& 31
+      if m < 0x100000 && sh < 20 then
+        let req := max minAlign (nextPow2Gt (m <<< sh))
+        .bin .band (.bin .shr (inner.stripAlignedMod req) (.const s)) (.const m)
+      else .bin .band (.bin .shr inner (.const s)) (.const m)
+  | .bin .band (.const m) (.bin .shr inner (.const s)), minAlign =>
+      let sh := s &&& 31
+      if m < 0x100000 && sh < 20 then
+        let req := max minAlign (nextPow2Gt (m <<< sh))
+        .bin .band (.const m) (.bin .shr (inner.stripAlignedMod req) (.const s))
+      else .bin .band (.const m) (.bin .shr inner (.const s))
+  | .bin .band a (.const m), minAlign =>
+      if m < 0x100000 then
+        let req := max minAlign (nextPow2Gt m)
+        .bin .band (a.stripAlignedMod req) (.const m)
+      else .bin .band a (.const m)
+  | .bin .band (.const m) a, minAlign =>
+      if m < 0x100000 then
+        let req := max minAlign (nextPow2Gt m)
+        .bin .band (.const m) (a.stripAlignedMod req)
+      else .bin .band (.const m) a
+  | .bin .bxor a b, minAlign =>
+      let aOk := match constMaskBound? a with | some m => m < minAlign | none => false
+      let bOk := match constMaskBound? b with | some m => m < minAlign | none => false
+      if aOk || bOk then
+        .bin .bxor (a.stripAlignedMod minAlign) (b.stripAlignedMod minAlign)
+      else .bin .bxor a b
+  | .shfl mode src off clamp, minAlign =>
+      let src' := src.stripAlignedMod minAlign
+      if src'.isUniformAligned minAlign && !src'.onlyLK then .const 0
       else .shfl mode src' off clamp
-  | e =>
-      if e.isUniformAligned128 && !e.onlyLK then .const 0 else e
+  | e, minAlign =>
+      if e.isUniformAligned minAlign && !e.onlyLK then .const 0 else e
+
+/-- Strip lane-uniform 128B-aligned additive base terms (sound by `maskedBankConflictFree_add_const_mul_128`). -/
+def SymPtxExpr.stripAligned128 (e : SymPtxExpr) : SymPtxExpr :=
+  e.stripAlignedMod 128
 
 /-- Detect pure affine dependence on loop IV `k` (`base(l) + k * stride`, returning `some stride`). -/
 def SymPtxExpr.affineKStride? : SymPtxExpr → Option Nat
@@ -1907,10 +2117,12 @@ private def lookupConstArg? (constArgs : List (String × Nat)) (tok0 : String) :
     | some (_, v) => some v
     | none => none
 
-private def mapSpecialVar? (tok : String) : Option SymPtxExpr :=
+private def mapSpecialVar? (tok : String) (warpIdx : Nat := 0) : Option SymPtxExpr :=
   match tok with
-  | "%tid.x" | "%laneid" => some (.var "l")
-  | "%warpid" | "%tid.y" | "%tid.z" => some (.const 0)
+  | "%tid.x" => some (if warpIdx == 0 then .var "l" else .bin .add (.var "l") (.const (warpIdx * 32)))
+  | "%laneid" => some (.var "l")
+  | "%warpid" => some (.const warpIdx)
+  | "%tid.y" | "%tid.z" => some (.const 0)
   | _ => none
 
 /-- Binary search for the last element in sorted `arr` strictly less than `bound`. -/
@@ -1998,12 +2210,12 @@ private def simplifyRingMod (op : PtxBinOp) (l r : SymPtxExpr) : SymPtxExpr :=
     | .sub | .bxor => .const 0
     | .band | .bor => l
     | _ =>
-        if symExprSizeBounded 256 l * 2 ≥ 256 then .var "opaque_dag"
+        if symExprSizeBounded 512 l * 2 ≥ 512 then .var "opaque_dag"
         else simplifyBin op l r
   else
-    let sl := symExprSizeBounded 256 l
-    let sr := symExprSizeBounded 256 r
-    if sl + sr ≥ 256 then .var "opaque_dag"
+    let sl := symExprSizeBounded 512 l
+    let sr := symExprSizeBounded 512 r
+    if sl + sr ≥ 512 then .var "opaque_dag"
     else
       match op, l, r with
       | .rem, x, .const m =>
@@ -2046,14 +2258,15 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     (alignedArgs : List (String × Nat))
     (constArgs : List (String × Nat))
     (siteLoopOrder : Array Nat)
-    (tok0 : String) (atPc depth maxPaths : Nat) (active : List String) :
+    (tok0 : String) (atPc depth maxPaths : Nat) (active : List String)
+    (warpIdx : Nat := 0) :
     StateM PtxSliceState (Array SymPtxExpr) := do
   if depth > 96 then return #[.var "opaque_depth"]
   let tok := trimS tok0
   match lookupConstArg? constArgs tok with
   | some v => return #[.const (v % 0x100000000)]
   | none => pure ()
-  match mapSpecialVar? tok with
+  match mapSpecialVar? tok warpIdx with
   | some e => return #[e]
   | none => pure ()
   match k.smemDecls[tok]? with
@@ -2063,7 +2276,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
   | none => pure ()
   if tok.startsWith "[" && tok.endsWith "]" then
     let (r2, o2) := parseAddrBracket tok
-    let bp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder r2 atPc (depth + 1) maxPaths active
+    let bp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder r2 atPc (depth + 1) maxPaths active warpIdx
     if o2 == 0 then return bp
     else
       let op := if o2 > 0 then PtxBinOp.add else PtxBinOp.sub
@@ -2084,7 +2297,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
   | some info =>
       if !(active.contains tok) && info.hdrStart ≤ atPc && atPc < info.maxEnd then
         let initPaths ← slicePtxDef k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder
-          k.insts[info.initPc]! info.initPc depth maxPaths (tok :: active)
+          k.insts[info.initPc]! info.initPc depth maxPaths (tok :: active) warpIdx
         let ivExpr : SymPtxExpr :=
           match findArrayIdx siteLoopOrder info.hdrBb with
           | some idx => if idx == 0 then .var "k" else if idx == 1 then .k2 else .iv idx
@@ -2110,7 +2323,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     let mut res : Array SymPtxExpr := #[]
     for dPc in rdefs do
       let sub ← slicePtxDef k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder
-        k.insts[dPc]! dPc depth maxPaths (tok :: active)
+        k.insts[dPc]! dPc depth maxPaths (tok :: active) warpIdx
       for e in sub do
         res := res.push e
         if res.size ≥ maxPaths then break
@@ -2125,15 +2338,21 @@ where
       (alignedArgs : List (String × Nat))
       (constArgs : List (String × Nat))
       (siteLoopOrder : Array Nat)
-      (d : RawPtxInst) (dPc depth maxPaths : Nat) (active : List String) :
+      (d : RawPtxInst) (dPc depth maxPaths : Nat) (active : List String)
+      (warpIdx : Nat := 0) :
       StateM PtxSliceState (Array SymPtxExpr) := do
+    let recSlice (tok : String) (mp : Nat := maxPaths) :=
+      slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder tok dPc (depth + 1) mp active warpIdx
     let dop := d.opcode
     let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
     let applyUn (uOp : PtxUnOp) (es : Array SymPtxExpr) : Array SymPtxExpr :=
       es.map fun ae =>
-        match ae with
-        | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
-        | _ => .unOp uOp ae
+        match uOp, ae with
+        | _, .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
+        | .zext16, .unOp .zext16 x => .unOp .zext16 x
+        | .zext16, .unOp .zext8 x => .unOp .zext8 x
+        | .zext8, .unOp .zext8 x => .unOp .zext8 x
+        | _, _ => .unOp uOp ae
     if dop.startsWith "ld.param" then
       let pname := if d.srcs.size > 0 then (parseAddrBracket d.srcs[0]!).1 else "param"
       match constArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
@@ -2147,7 +2366,7 @@ where
         -- Handle vector unpack `mov.b32 {%rs1, %rs2}, %r0` / `mov.b64 {%r1, %r2}, %rd0`
         match d.dst.bind parsePtxRegTuple?, active.head? with
         | some dstElems, some targetReg =>
-            let srcPaths ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+            let srcPaths ← recSlice d.srcs[0]!
             match findStrIdx dstElems targetReg with
             | some 0 =>
                 return if dop.endsWith "32" && dstElems.size == 2 then applyUn .zext16 srcPaths
@@ -2162,20 +2381,20 @@ where
             match parsePtxRegTuple? d.srcs[0]! with
             | some srcElems =>
                 if srcElems.size == 2 && dop.endsWith "32" then
-                  let lo := applyUn .zext16 (← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[0]! dPc (depth + 1) maxPaths active)
-                  let hi := applyUn .zext16 (← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[1]! dPc (depth + 1) maxPaths active)
+                  let lo := applyUn .zext16 (← recSlice srcElems[0]!)
+                  let hi := applyUn .zext16 (← recSlice srcElems[1]!)
                   return combinePaths .bor lo (combinePaths .shl hi #[.const 16] maxPaths) maxPaths
                 else if srcElems.size == 2 && dop.endsWith "64" then
-                  slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[0]! dPc (depth + 1) maxPaths active
+                  recSlice srcElems[0]!
                 else return #[.var "opaque_mov_pack"]
             | none =>
-                let sp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+                let sp ← recSlice d.srcs[0]!
                 return if is16BitPtxOp dop then applyUn .zext16 sp else sp
       else return #[.var "opaque_mov"]
     else if bop == "cvt" then
       if isFloatCvt dop then return #[.var "opaque_cvt_fp"]
       else if d.srcs.size > 0 then
-        let srcPaths ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        let srcPaths ← recSlice d.srcs[0]!
         let extPaths :=
           match ptxCvtUnOp? dop with
           | some uOp => applyUn uOp srcPaths
@@ -2187,14 +2406,14 @@ where
       else return #[.var "opaque_cvt"]
     else if bop == "cvta" then
       if d.srcs.size > 0 then
-        slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        recSlice d.srcs[0]!
       else return #[.var "opaque_mov"]
     else if bop == "shf" && d.srcs.size ≥ 3 then
       let shVal? : Option Nat ←
         match parseIntConst? d.srcs[2]! with
         | some iv => pure (some iv.toNat)
         | none => do
-            let sp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+            let sp ← recSlice d.srcs[2]! 1
             match sp[0]? with
             | some (SymPtxExpr.const v) => pure (some v)
             | _ => pure none
@@ -2203,33 +2422,33 @@ where
           let s := if hasSub dop ".wrap" then sv % 32 else min sv 32
           if hasSub dop ".r." then
             if s == 0 then
-              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+              recSlice d.srcs[0]!
             else if s ≥ 32 then
-              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+              recSlice d.srcs[1]!
             else
-              let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-              let b ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+              let a ← recSlice d.srcs[0]!
+              let b ← recSlice d.srcs[1]!
               return combinePaths .bor (combinePaths .shr a #[.const s] maxPaths) (combinePaths .shl b #[.const (32 - s)] maxPaths) maxPaths
           else if hasSub dop ".l." then
             if s == 0 then
-              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+              recSlice d.srcs[1]!
             else if s ≥ 32 then
-              slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+              recSlice d.srcs[0]!
             else
-              let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-              let b ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+              let a ← recSlice d.srcs[0]!
+              let b ← recSlice d.srcs[1]!
               return combinePaths .bor (combinePaths .shl b #[.const s] maxPaths) (combinePaths .shr a #[.const (32 - s)] maxPaths) maxPaths
           else return #[.var "opaque_shf"]
       | none => return #[.var "opaque_shf"]
     else if bop == "selp" && d.srcs.size ≥ 3 then
-      let tp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-      let fp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+      let tp ← recSlice d.srcs[0]!
+      let fp ← recSlice d.srcs[1]!
       let comb := tp ++ fp
       return if comb.size > maxPaths then comb.extract 0 maxPaths else comb
     else if let some bOp := ptxBinOpOf? dop then
       if d.srcs.size ≥ 2 then
-        let lhs0 ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-        let rhs0 ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+        let lhs0 ← recSlice d.srcs[0]!
+        let rhs0 ← recSlice d.srcs[1]!
         if is16BitPtxOp dop && bOp != .mulWideS16 && bOp != .mulWideU16 && bOp != .ashr16 && bOp != .shr16 && bOp != .shl16 then
           let (lhs, rhs) :=
             if dop.endsWith ".s16" && (bOp == .minS || bOp == .maxS) then
@@ -2243,9 +2462,9 @@ where
           return combinePaths bOp lhs0 rhs0 maxPaths
       else return #[.var "opaque_bin"]
     else if bop == "mad" && d.srcs.size ≥ 3 then
-      let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-      let b ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
-      let c ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) maxPaths active
+      let a ← recSlice d.srcs[0]!
+      let b ← recSlice d.srcs[1]!
+      let c ← recSlice d.srcs[2]!
       let mulOp : PtxBinOp :=
         if dop.startsWith "mad.wide.s16" then .mulWideS16
         else if dop.startsWith "mad.wide.u16" then .mulWideU16
@@ -2256,7 +2475,7 @@ where
       return if dop.startsWith "mad.lo.s16" || dop.startsWith "mad.lo.u16" then applyUn .zext16 res else res
     else if let some uOp := ptxUnOpOf? dop then
       if d.srcs.size ≥ 1 then
-        let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        let a ← recSlice d.srcs[0]!
         if dop == "abs.s16" then
           return applyUn .zext16 (applyUn .absS (applyUn .sext16 a))
         else if dop == "neg.s16" || dop == "not.b16" then
@@ -2265,9 +2484,9 @@ where
           return applyUn uOp a
       else return #[.var "opaque_unop"]
     else if isDefaultPrmt dop && d.srcs.size ≥ 3 then
-      let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
-      let b ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
-      let sel ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+      let a ← recSlice d.srcs[0]! 1
+      let b ← recSlice d.srcs[1]! 1
+      let sel ← recSlice d.srcs[2]! 1
       if a.size > 0 && b.size > 0 && sel.size > 0 then
         match a[0]!, b[0]!, sel[0]! with
         | .const va, .const vb, .const vs =>
@@ -2276,12 +2495,12 @@ where
       else return #[.var "opaque_prmt"]
     else if let some mode := ptxShflModeOf? dop then
       if d.srcs.size ≥ 2 then
-        let srcPaths ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        let srcPaths ← recSlice d.srcs[0]!
         let offVal? : Option Nat ←
           match parseIntConst? d.srcs[1]! with
           | some iv => pure (some ((iv % (0x100000000 : Int)).toNat))
           | none => do
-              let opaths ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
+              let opaths ← recSlice d.srcs[1]! 1
               match opaths[0]? with
               | some (SymPtxExpr.const v) => pure (some v)
               | _ => pure none
@@ -2290,7 +2509,7 @@ where
             match parseIntConst? d.srcs[2]! with
             | some iv => pure (some ((iv % (0x100000000 : Int)).toNat))
             | none => do
-                let cpaths ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+                let cpaths ← recSlice d.srcs[2]! 1
                 match cpaths[0]? with
                 | some (SymPtxExpr.const v) => pure (some v)
                 | _ => pure none
@@ -2298,26 +2517,24 @@ where
         match offVal?, clampVal? with
         | some ov, some cv =>
             return srcPaths.map fun se =>
-              match se with
-              | .const v => .const v
-              | _ => .shfl mode se ov cv
+              if !se.hasL then se else .shfl mode se ov cv
         | _, _ => return #[.var "opaque_shfl"]
       else return #[.var "opaque_shfl"]
     else if bop == "bfe" && d.srcs.size ≥ 3 then
-      let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
-      let p ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
-      let l ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+      let a ← recSlice d.srcs[0]! 1
+      let p ← recSlice d.srcs[1]! 1
+      let l ← recSlice d.srcs[2]! 1
       return if a.size > 0 && p.size > 0 && l.size > 0 then #[.bfe a[0]! p[0]! l[0]!] else #[.var "opaque_bfe"]
     else if bop == "bfi" && d.srcs.size ≥ 4 then
-      let f ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
-      let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
-      let p ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
-      let l ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[3]! dPc (depth + 1) 1 active
+      let f ← recSlice d.srcs[0]! 1
+      let a ← recSlice d.srcs[1]! 1
+      let p ← recSlice d.srcs[2]! 1
+      let l ← recSlice d.srcs[3]! 1
       return if f.size > 0 && a.size > 0 && p.size > 0 && l.size > 0 then #[.bfi f[0]! a[0]! p[0]! l[0]!] else #[.var "opaque_bfi"]
     else if bop == "lop3" && d.srcs.size ≥ 4 then
-      let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
-      let b ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) 1 active
-      let c ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[2]! dPc (depth + 1) 1 active
+      let a ← recSlice d.srcs[0]! 1
+      let b ← recSlice d.srcs[1]! 1
+      let c ← recSlice d.srcs[2]! 1
       let imm := parseIntConst? d.srcs[3]!
       match imm with
       | some iv => return if a.size > 0 && b.size > 0 && c.size > 0 then #[.lop3 a[0]! b[0]! c[0]! iv.toNat] else #[.var "opaque_lop3"]
@@ -2329,13 +2546,14 @@ private def extractPtxSymPaths (k : ParsedPtxKernel) (cfg : PtxCfg)
     (loopIvs : Std.HashMap String PtxLoopIvInfo)
     (alignedArgs : List (String × Nat))
     (constArgs : List (String × Nat))
-    (instIdx : Nat) (maxPaths : Nat := 4) (budget : Nat := 2048) : Array SymPtxExpr :=
+    (instIdx : Nat) (maxPaths : Nat := 4) (budget : Nat := 2048)
+    (warpIdx : Nat := 0) : Array SymPtxExpr :=
   let ins := k.insts[instIdx]!
   if ins.srcs.isEmpty then #[]
   else
     let siteLoopOrder := enclosingLoopHeaders cfg instIdx
     let (reg, off) := parseAddrBracket ins.srcs[0]!
-    let (bp, _) := (slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder reg instIdx 0 maxPaths []).run { budget := budget }
+    let (bp, _) := (slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder reg instIdx 0 maxPaths [] warpIdx).run { budget := budget }
     if off == 0 then bp
     else
       let op := if off > 0 then PtxBinOp.add else PtxBinOp.sub
@@ -2561,7 +2779,8 @@ private def popcount32 (m : Nat) : Nat := Id.run do
 
 private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
     (allDefs : Std.HashMap String (Array Nat)) (defPc : Nat) (tok0 : String)
-    (constArgs : List (String × Nat) := []) (depth : Nat := 0) : Option (Array UInt32) := Id.run do
+    (constArgs : List (String × Nat) := []) (depth : Nat := 0)
+    (warpIdx : Nat := 0) : Option (Array UInt32) := Id.run do
   if depth > 24 then return none
   let t := trimS tok0
   if let some cv := lookupConstArg? constArgs t then
@@ -2569,9 +2788,13 @@ private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
   if let some iv := parseIntConst? t then
     let u := UInt32.ofNat ((iv % (0x100000000 : Int)).toNat)
     return some (Array.replicate 32 u)
-  if t == "%tid.x" || t == "%laneid" then
+  if t == "%tid.x" then
+    return some ((Array.range 32).map fun l => UInt32.ofNat (warpIdx * 32 + l))
+  if t == "%laneid" then
     return some ((Array.range 32).map UInt32.ofNat)
-  if t == "%warpid" || t == "%tid.y" || t == "%tid.z" then
+  if t == "%warpid" then
+    return some (Array.replicate 32 (UInt32.ofNat warpIdx))
+  if t == "%tid.y" || t == "%tid.z" then
     return some (Array.replicate 32 0)
   -- Reject loop-carried registers (defined both before and at/after `defPc` inside a loop)
   let candsAll := allDefs.getD t #[]
@@ -2585,7 +2808,7 @@ private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
   if si.isLabel then return none
   let dop := si.opcode
   let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
-  let ev (x : String) := sliceLocalVal32 k cfg allDefs dPc x constArgs (depth + 1)
+  let ev (x : String) := sliceLocalVal32 k cfg allDefs dPc x constArgs (depth + 1) warpIdx
   if let some sd0 := si.dst then
     if sd0.contains '|' then
       let parts := sd0.splitOn "|"
@@ -2688,7 +2911,8 @@ private partial def sliceLocalVal32 (k : ParsedPtxKernel) (cfg : PtxCfg)
 
 private partial def evalPtxPredMask (k : ParsedPtxKernel) (cfg : PtxCfg)
     (allDefs : Std.HashMap String (Array Nat)) (predReg : String) (beforePc : Nat)
-    (depth : Nat := 0) (constArgs : List (String × Nat) := []) : Option Nat := Id.run do
+    (depth : Nat := 0) (constArgs : List (String × Nat) := [])
+    (warpIdx : Nat := 0) : Option Nat := Id.run do
   if depth > 12 then return none
   let preg := trimS predReg
   let candsAll := allDefs.getD preg #[]
@@ -2714,12 +2938,12 @@ private partial def evalPtxPredMask (k : ParsedPtxKernel) (cfg : PtxCfg)
     let s0 := trimS ins.srcs[0]!
     if s0 == "1" || s0 == "true" then return some fullWarpMask32
     if s0 == "0" || s0 == "false" then return some 0
-    return evalPtxPredMask k cfg allDefs s0 dPc (depth + 1) constArgs
+    return evalPtxPredMask k cfg allDefs s0 dPc (depth + 1) constArgs warpIdx
   if op.startsWith "not.pred" && ins.srcs.size > 0 then
-    return (evalPtxPredMask k cfg allDefs ins.srcs[0]! dPc (depth + 1) constArgs).map (fun m => fullWarpMask32 ^^^ (m &&& fullWarpMask32))
+    return (evalPtxPredMask k cfg allDefs ins.srcs[0]! dPc (depth + 1) constArgs warpIdx).map (fun m => fullWarpMask32 ^^^ (m &&& fullWarpMask32))
   if (op.startsWith "and.pred" || op.startsWith "or.pred" || op.startsWith "xor.pred") && ins.srcs.size ≥ 2 then
-    let m0? := evalPtxPredMask k cfg allDefs ins.srcs[0]! dPc (depth + 1) constArgs
-    let m1? := evalPtxPredMask k cfg allDefs ins.srcs[1]! dPc (depth + 1) constArgs
+    let m0? := evalPtxPredMask k cfg allDefs ins.srcs[0]! dPc (depth + 1) constArgs warpIdx
+    let m1? := evalPtxPredMask k cfg allDefs ins.srcs[1]! dPc (depth + 1) constArgs warpIdx
     match m0?, m1? with
     | some m0, some m1 =>
         if op.startsWith "and." then return some (m0 &&& m1)
@@ -2741,8 +2965,8 @@ private partial def evalPtxPredMask (k : ParsedPtxKernel) (cfg : PtxCfg)
       | "gt" | "hi" => some .gt | "ge" | "hs" => some .ge
       | _ => none
     let some cmpOp := cmpOpt? | return none
-    let some va := sliceLocalVal32 k cfg allDefs dPc ins.srcs[0]! constArgs 0 | return none
-    let some vb := sliceLocalVal32 k cfg allDefs dPc ins.srcs[1]! constArgs 0 | return none
+    let some va := sliceLocalVal32 k cfg allDefs dPc ins.srcs[0]! constArgs 0 warpIdx | return none
+    let some vb := sliceLocalVal32 k cfg allDefs dPc ins.srcs[1]! constArgs 0 warpIdx | return none
     let mut mask : Nat := 0
     for i in [0:32] do
       if evalPtxCmpLane cmpOp signed va[i]! vb[i]! then
@@ -2768,14 +2992,14 @@ private def bbDominates (bbIdom : Array Int) (a b : Nat) : Bool := Id.run do
 
 private def computePtxActiveMask (k : ParsedPtxKernel) (cfg : PtxCfg)
     (allDefs : Std.HashMap String (Array Nat)) (pcI : Nat)
-    (constArgs : List (String × Nat) := []) : Nat := Id.run do
+    (constArgs : List (String × Nat) := []) (warpIdx : Nat := 0) : Nat := Id.run do
   let mut mask := fullWarpMask32
   let ins := k.insts[pcI]!
   if let some p0 := ins.pred then
     let p := trimS p0
     let neg := p.startsWith "@!"
     let preg := if neg then (p.drop 2).toString else (p.drop 1).toString
-    if let some pm := evalPtxPredMask k cfg allDefs preg pcI 0 constArgs then
+    if let some pm := evalPtxPredMask k cfg allDefs preg pcI 0 constArgs warpIdx then
       mask := mask &&& (if neg then fullWarpMask32 ^^^ (pm &&& fullWarpMask32) else pm)
   -- Walk up the CFG dominator tree: whenever a dominating block `c` can only be
   -- entered from its immediate dominator `p` (all other preds of `c` are back-edges
@@ -2784,7 +3008,7 @@ private def computePtxActiveMask (k : ParsedPtxKernel) (cfg : PtxCfg)
   if pcI < cfg.pcToBb.size && cfg.bbIdom.size == cfg.blocks.size then
     let mut c := cfg.pcToBb[pcI]!
     let mut steps := 0
-    while c != 0 && c < cfg.blocks.size && steps < 64 do
+    while c != 0 && c < cfg.blocks.size && steps < 256 do
       steps := steps + 1
       let id := cfg.bbIdom[c]!
       if id < 0 then break
@@ -2800,7 +3024,7 @@ private def computePtxActiveMask (k : ParsedPtxKernel) (cfg : PtxCfg)
           let brPc := pBb.endPc - 1
           let bi := k.insts[brPc]!
           if bi.opcode.startsWith "bra" && bi.pred.isSome && bi.srcs.size > 0 then
-            if let some tgtPc := k.labels[trimS bi.srcs[0]!]? then
+            if let some tgtPc := resolvePtxLabel? k brPc (trimS bi.srcs[0]!) then
               if tgtPc < cfg.pcToBb.size then
                 let tgtBb := cfg.pcToBb[tgtPc]!
                 let fallBb := p + 1
@@ -2808,7 +3032,7 @@ private def computePtxActiveMask (k : ParsedPtxKernel) (cfg : PtxCfg)
                   let pr := trimS bi.pred.get!
                   let neg := pr.startsWith "@!"
                   let preg := if neg then (pr.drop 2).toString else (pr.drop 1).toString
-                  if let some pm := evalPtxPredMask k cfg allDefs preg brPc 0 constArgs then
+                  if let some pm := evalPtxPredMask k cfg allDefs preg brPc 0 constArgs warpIdx then
                     let taken := if neg then fullWarpMask32 ^^^ (pm &&& fullWarpMask32) else pm
                     let edgeMask := if c == tgtBb then taken else fullWarpMask32 ^^^ (taken &&& fullWarpMask32)
                     mask := mask &&& edgeMask
@@ -2825,7 +3049,7 @@ private def hasUnresolvedPtxGuard (k : ParsedPtxKernel) (cfg : PtxCfg)
   if pcI < cfg.pcToBb.size && cfg.bbIdom.size == cfg.blocks.size then
     let mut c := cfg.pcToBb[pcI]!
     let mut steps := 0
-    while c != 0 && c < cfg.blocks.size && steps < 64 do
+    while c != 0 && c < cfg.blocks.size && steps < 256 do
       steps := steps + 1
       let id := cfg.bbIdom[c]!
       if id < 0 then break
@@ -2838,9 +3062,10 @@ private def hasUnresolvedPtxGuard (k : ParsedPtxKernel) (cfg : PtxCfg)
       if uniqueExternalFromP then
         let pBb := cfg.blocks[p]!
         if pBb.startPc < pBb.endPc then
-          let bi := k.insts[pBb.endPc - 1]!
+          let brPc := pBb.endPc - 1
+          let bi := k.insts[brPc]!
           if bi.opcode.startsWith "bra" && bi.pred.isSome && bi.srcs.size > 0 then
-            if let some tgtPc := k.labels[trimS bi.srcs[0]!]? then
+            if let some tgtPc := resolvePtxLabel? k brPc (trimS bi.srcs[0]!) then
               if tgtPc < cfg.pcToBb.size then
                 let tgtBb := cfg.pcToBb[tgtPc]!
                 let fallBb := p + 1
@@ -3182,6 +3407,471 @@ structure PtxWgmmaDescResult where
   sboBytes       : Option Nat := none
   baseOffset     : Option Nat := none
   startAddrBytes : Option Nat := none
+  kbMask         : UInt64 := 0
+  kbVal          : UInt64 := 0
+  ok             : Bool := true
+  errors         : Array String := #[]
+  sourceFile     : Option String := none
+  sourceLine     : Option Nat := none
+  deriving Repr
+
+/-! ### Formal Blackwell `tcgen05.mma` (`UMMA::SmemDescriptor`) 64-Bit Matrix Descriptor Model -/
+
+/-- Reserved bits mask in NVIDIA Blackwell `UMMA::SmemDescriptor` (`mma_sm100_desc.hpp:101-135`):
+    bits `[15:14]`, `[31:30]`, `[48]`, and `[60:53]` MUST be zero
+    (bits `[47:46]` are `version_` = 1; bit `[52]` is `lbo_mode_`; bits `[63:61]` are 3-bit `layout_type_`). -/
+def ummaReservedMask64 : UInt64 := 0x1FE10000C000C000
+
+/-- Exact Blackwell `UMMA::LayoutType` 3-bit decoding (`bits [63:61]`):
+    `0 = SWIZZLE_NONE`, `1 = SWIZZLE_128B_BASE32B`, `2 = SWIZZLE_128B`,
+    `4 = SWIZZLE_64B`, `6 = SWIZZLE_32B`; `{3, 5, 7}` are illegal (`none`). -/
+def decodeUmmaLayoutType? (lt : Nat) : Option TmaSwizzleMode :=
+  match lt with
+  | 0 => some .disable
+  | 1 => some .b128_32B
+  | 2 => some .b128_16B
+  | 4 => some .b64
+  | 6 => some .b32
+  | _ => none
+
+/-- Decoded fields of a 64-bit Blackwell `tcgen05` `UMMA::SmemDescriptor` word. -/
+structure DecodedUmmaDesc where
+  raw64            : UInt64
+  startAddrBytes   : Nat
+  lboBytes         : Nat
+  sboBytes         : Nat
+  version          : Nat
+  baseOffset       : Nat
+  lboMode          : Nat
+  layoutTypeRaw    : Nat
+  swizzleMode?     : Option TmaSwizzleMode
+  reservedBitsZero : Bool
+  deriving Repr, BEq, DecidableEq
+
+/-- Decode a 64-bit Blackwell `UMMA::SmemDescriptor` per `cute/arch/mma_sm100_desc.hpp`. -/
+def decodeUmmaDesc64 (raw : UInt64) : DecodedUmmaDesc :=
+  let startAddr := ((raw &&& 0x3FFF).toNat) <<< 4
+  let lbo       := (((raw >>> 16) &&& 0x3FFF).toNat) <<< 4
+  let sbo       := (((raw >>> 32) &&& 0x3FFF).toNat) <<< 4
+  let ver       := ((raw >>> 46) &&& 0x3).toNat
+  let baseOff   := ((raw >>> 49) &&& 0x7).toNat
+  let lboM      := ((raw >>> 52) &&& 0x1).toNat
+  let ltRaw     := ((raw >>> 61) &&& 0x7).toNat
+  {
+    raw64            := raw
+    startAddrBytes   := startAddr
+    lboBytes         := lbo
+    sboBytes         := sbo
+    version          := ver
+    baseOffset       := baseOff
+    lboMode          := lboM
+    layoutTypeRaw    := ltRaw
+    swizzleMode?     := decodeUmmaLayoutType? ltRaw
+    reservedBitsZero := (raw &&& ummaReservedMask64) == 0
+  }
+
+/-- Blackwell PTX ISA `base_offset` bound per UMMA swizzle mode. -/
+def validUmmaBaseOffset (mode : TmaSwizzleMode) (bo : Nat) : Prop :=
+  match mode with
+  | .disable  => bo = 0
+  | .b32      => bo = 0
+  | .b64      => bo < 4
+  | .b128_16B => bo < 8
+  | .b128_32B => bo < 8
+  | _         => False
+
+instance instDecidableValidUmmaBaseOffset (mode : TmaSwizzleMode) (bo : Nat) :
+    Decidable (validUmmaBaseOffset mode bo) := by
+  cases mode <;> unfold validUmmaBaseOffset <;> infer_instance
+
+/-- Formal Blackwell `tcgen05` `UMMA::SmemDescriptor` legality predicate linking PTX 64-bit
+    descriptor fields directly to `TileCert.Hardware.DescriptorModel`. -/
+def ValidUmmaDesc (arch : GpuArch) (d : DecodedUmmaDesc) (mode : TmaSwizzleMode) : Prop :=
+  arch.supportsTcgen05 = true ∧
+  d.swizzleMode? = some mode ∧
+  (tmaSwizzleOfMode mode).Valid ∧
+  ValidTmaModeForArch arch mode ∧
+  d.version = 1 ∧
+  d.reservedBitsZero = true ∧
+  0 < d.sboBytes ∧
+  d.startAddrBytes % 16 = 0 ∧
+  d.lboBytes % 16 = 0 ∧
+  d.sboBytes % 16 = 0 ∧
+  validUmmaBaseOffset mode d.baseOffset
+
+/-- Executable Blackwell `tcgen05` 64-bit SMEM descriptor checker. -/
+def checkUmmaDesc64 (arch : GpuArch) (raw : UInt64) : Except String (DecodedUmmaDesc × TmaSwizzleMode) :=
+  let d := decodeUmmaDesc64 raw
+  if !arch.supportsTcgen05 then
+    .error s!"tcgen05 UMMA descriptor unsupported on {repr arch} (requires Blackwell sm_100a/sm_103a)"
+  else if !d.reservedBitsZero then
+    .error s!"tcgen05 UMMA descriptor has non-zero reserved bits (raw={raw.toNat})"
+  else if d.version != 1 then
+    .error s!"tcgen05 UMMA descriptor version={d.version} != 1 (Blackwell requires bits [47:46] = 1)"
+  else if d.sboBytes == 0 then
+    .error "tcgen05 UMMA descriptor has stride_byte_offset (SBO) = 0 (must be > 0)"
+  else
+    match d.swizzleMode? with
+    | none =>
+        .error s!"tcgen05 UMMA descriptor has illegal layout_type={d.layoutTypeRaw} (valid: 0,1,2,4,6)"
+    | some mode =>
+        if !decide (validUmmaBaseOffset mode d.baseOffset) then
+          .error s!"tcgen05 UMMA descriptor base_offset={d.baseOffset} invalid for {wgmmaSwizzleModeName mode}"
+        else if !decide (ValidTmaModeForArch arch mode) then
+          .error s!"tcgen05 UMMA descriptor swizzle mode {wgmmaSwizzleModeName mode} unsupported on {repr arch}"
+        else
+          .ok (d, mode)
+
+private theorem decodeUmmaLayoutType_valid (lt : Nat) (m : TmaSwizzleMode)
+    (h : decodeUmmaLayoutType? lt = some m) : (tmaSwizzleOfMode m).Valid := by
+  unfold decodeUmmaLayoutType? at h
+  split at h <;> cases h <;> exact tmaSwizzleOfMode_valid _
+
+/-- **Soundness Theorem (`checkUmmaDesc64_sound`):**
+    If `checkUmmaDesc64 arch raw = .ok (d, mode)`, then every Blackwell `UMMA::SmemDescriptor`
+    hardware invariant (`arch.supportsTcgen05`, valid 3-bit `layout_type`, `version = 1`, zero
+    reserved bits, positive 16B-aligned `SBO`, 16B-aligned `start_addr`/`LBO`, and valid
+    `base_offset`) holds formally. -/
+theorem checkUmmaDesc64_sound (arch : GpuArch) (raw : UInt64) (d : DecodedUmmaDesc)
+    (mode : TmaSwizzleMode) (h : checkUmmaDesc64 arch raw = .ok (d, mode)) :
+    ValidUmmaDesc arch d mode := by
+  unfold checkUmmaDesc64 at h
+  dsimp only at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  rename_i hArch hRes hVer hSbo
+  cases hm : (decodeUmmaDesc64 raw).swizzleMode? with
+  | none =>
+      simp [hm] at h
+  | some m =>
+      simp only [hm] at h
+      split at h
+      · cases h
+      split at h
+      · cases h
+      rename_i hBo hMode
+      cases h
+      have hArchT : arch.supportsTcgen05 = true := by
+        cases hb : arch.supportsTcgen05
+        · simp [hb] at hArch
+        · rfl
+      have hResT : (decodeUmmaDesc64 raw).reservedBitsZero = true := by
+        cases hb : (decodeUmmaDesc64 raw).reservedBitsZero
+        · simp [hb] at hRes
+        · rfl
+      have hVer1 : (decodeUmmaDesc64 raw).version = 1 := by
+        by_cases hv : (decodeUmmaDesc64 raw).version = 1
+        · exact hv
+        · exfalso; apply hVer; simp [hv]
+      have hSboPos : 0 < (decodeUmmaDesc64 raw).sboBytes := by
+        have hNe : (decodeUmmaDesc64 raw).sboBytes ≠ 0 := by
+          intro hz; simp [hz] at hSbo
+        omega
+      have hBoV : validUmmaBaseOffset mode (decodeUmmaDesc64 raw).baseOffset := by
+        cases hd : decide (validUmmaBaseOffset mode (decodeUmmaDesc64 raw).baseOffset)
+        · simp [hd] at hBo
+        · exact of_decide_eq_true hd
+      have hModeV : ValidTmaModeForArch arch mode := by
+        cases hd : decide (ValidTmaModeForArch arch mode)
+        · simp [hd] at hMode
+        · exact of_decide_eq_true hd
+      refine ⟨hArchT, hm, decodeUmmaLayoutType_valid _ mode hm, hModeV, hVer1, hResT, hSboPos,
+              shiftLeft4_mod16 _, shiftLeft4_mod16 _, shiftLeft4_mod16 _, hBoV⟩
+
+/-! ### Universal Known-Bits Descriptor Certification Theorems (for `--emit-cert`) -/
+
+/-- Required known-bits mask to universally certify a Hopper `wgmma` descriptor over all
+    dynamic `start_address_` (`bits [13:0]`): covers `[63:32]` + reserved `[31:30]` and `[15:14]`. -/
+def wgmmaCertMask64 : UInt64 := 0xFFFFFFFFC000C000
+
+/-- Required known-bits mask to universally certify a Blackwell `tcgen05` `umma` descriptor over
+    all dynamic `start_address_` (`bits [13:0]`): covers `[63:32]` + reserved `[31:30]` and `[15:14]`. -/
+def ummaCertMask64 : UInt64 := 0xFFFFFFFFC000C000
+
+/-- Executable universal certificate check for a known-bits Hopper `wgmma` descriptor. -/
+def checkWgmmaDescKbBool (arch : GpuArch) (kb : KnownBits64) : Bool :=
+  ((kb.mask &&& wgmmaCertMask64) == wgmmaCertMask64) &&
+  (match checkWgmmaDesc64 arch (kb.val &&& kb.mask) with
+   | .ok _ => true
+   | .error _ => false)
+
+/-- Executable universal certificate check for a known-bits Blackwell `tcgen05` `umma` descriptor. -/
+def checkUmmaDescKbBool (arch : GpuArch) (kb : KnownBits64) : Bool :=
+  ((kb.mask &&& ummaCertMask64) == ummaCertMask64) &&
+  (match checkUmmaDesc64 arch (kb.val &&& kb.mask) with
+   | .ok _ => true
+   | .error _ => false)
+
+private theorem u64_and_eq_of_submask (x y m sub : UInt64)
+    (hm : (m &&& sub) = sub) (hxy : (x &&& m) = (y &&& m)) :
+    (x &&& sub) = (y &&& sub) := by
+  have h1 : (x &&& m) &&& sub = (y &&& m) &&& sub := congrArg (· &&& sub) hxy
+  rw [UInt64.and_assoc, UInt64.and_assoc, hm] at h1
+  exact h1
+
+private theorem u64_shr_and_eq_of_mask (x y : UInt64) (sh mask fieldMask : UInt64)
+    (h : (x &&& fieldMask) = (y &&& fieldMask))
+    (hspec : ∀ a : UInt64, ((a &&& fieldMask) >>> sh) &&& mask = (a >>> sh) &&& mask) :
+    ((x >>> sh) &&& mask) = ((y >>> sh) &&& mask) := by
+  rw [← hspec x, ← hspec y, h]
+
+private theorem u64_field_eq_of_matches (raw v m sub : UInt64)
+    (hm : (m &&& sub) = sub) (hmatch : (raw &&& m) = (v &&& m)) :
+    (raw &&& sub) = ((v &&& m) &&& sub) := by
+  have h1 := u64_and_eq_of_submask raw v m sub hm hmatch
+  have h2 : (v &&& m) &&& sub = v &&& sub := by rw [UInt64.and_assoc, hm]
+  rw [h2]
+  exact h1
+
+private theorem u64_submask_of_cert (m cert sub : UInt64)
+    (hcm : (m &&& cert) = cert) (hsub : (cert &&& sub) = sub) :
+    (m &&& sub) = sub := by
+  have h1 : (m &&& cert) &&& sub = cert &&& sub := congrArg (· &&& sub) hcm
+  rw [UInt64.and_assoc, hsub] at h1
+  exact h1
+
+private theorem wgmma_res_submask : (wgmmaCertMask64 &&& wgmmaReservedMask64) = wgmmaReservedMask64 := by
+  decide
+
+private theorem wgmma_sbo_submask : (wgmmaCertMask64 &&& 0x00003FFF00000000) = 0x00003FFF00000000 := by
+  decide
+
+private theorem wgmma_bo_submask : (wgmmaCertMask64 &&& 0x000E000000000000) = 0x000E000000000000 := by
+  decide
+
+private theorem wgmma_lt_submask : (wgmmaCertMask64 &&& 0xC000000000000000) = 0xC000000000000000 := by
+  decide
+
+private theorem umma_res_submask : (ummaCertMask64 &&& ummaReservedMask64) = ummaReservedMask64 := by
+  decide
+
+private theorem umma_sbo_submask : (ummaCertMask64 &&& 0x00003FFF00000000) = 0x00003FFF00000000 := by
+  decide
+
+private theorem umma_ver_submask : (ummaCertMask64 &&& 0x0000C00000000000) = 0x0000C00000000000 := by
+  decide
+
+private theorem umma_bo_submask : (ummaCertMask64 &&& 0x000E000000000000) = 0x000E000000000000 := by
+  decide
+
+private theorem umma_lt_submask : (ummaCertMask64 &&& 0xE000000000000000) = 0xE000000000000000 := by
+  decide
+
+private theorem u64_extract_eq_of_and (x y sh mask fmask : UInt64)
+    (hsh : sh.toNat < 64)
+    (hfm : ∀ i : Nat, i < 64 → (mask.toBitVec.getLsbD i = true) →
+      (fmask.toBitVec.getLsbD (sh.toNat + i) = true))
+    (h : (x &&& fmask) = (y &&& fmask)) :
+    ((x >>> sh) &&& mask) = ((y >>> sh) &&& mask) := by
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have heq := congrArg (fun u : UInt64 => u.toBitVec.getLsbD (sh.toNat + i)) h
+  simp only [UInt64.toBitVec_and, UInt64.toBitVec_shiftRight, BitVec.getLsbD_and] at heq ⊢
+  cases hm : mask.toBitVec.getLsbD i
+  · simp
+  · have hfb := hfm i hi hm
+    simp [hfb] at heq
+    simp [Nat.mod_eq_of_lt hsh]
+    exact heq
+
+/-- **Universal Known-Bits Hopper `wgmma` Certification Theorem (`checkWgmmaDescKbBool_sound`):**
+    Whenever `checkWgmmaDescKbBool arch kb = true`, **every** concrete 64-bit descriptor `raw`
+    matching `kb` (across all possible dynamic SMEM `start_address_` values) satisfies `ValidWgmmaDesc`. -/
+theorem checkWgmmaDescKbBool_sound (arch : GpuArch) (kb : KnownBits64)
+    (h : checkWgmmaDescKbBool arch kb = true) :
+    ∀ raw : UInt64, kb.Matches raw → ValidWgmmaDesc arch (decodeWgmmaDesc64 raw) := by
+  unfold checkWgmmaDescKbBool at h
+  have hAnd := Bool.and_eq_true_iff.mp h
+  have hMask : (kb.mask &&& wgmmaCertMask64) = wgmmaCertMask64 := by
+    exact beq_iff_eq.mp hAnd.1
+  cases hc : checkWgmmaDesc64 arch (kb.val &&& kb.mask) with
+  | error _ => simp [hc] at hAnd
+  | ok rep =>
+      have hRep : ValidWgmmaDesc arch rep := checkWgmmaDesc64_sound arch (kb.val &&& kb.mask) rep hc
+      have hRepEq : rep = decodeWgmmaDesc64 (kb.val &&& kb.mask) := by
+        unfold checkWgmmaDesc64 at hc
+        dsimp only at hc
+        repeat (split at hc; · cases hc)
+        cases hc; rfl
+      subst hRepEq
+      intro raw hMatch
+      have hMatch' : (raw &&& kb.mask) = (kb.val &&& kb.mask) := hMatch
+      let c := kb.val &&& kb.mask
+      have hResEq : (raw &&& wgmmaReservedMask64) = (c &&& wgmmaReservedMask64) :=
+        u64_field_eq_of_matches raw kb.val kb.mask wgmmaReservedMask64
+          (u64_submask_of_cert kb.mask wgmmaCertMask64 wgmmaReservedMask64 hMask wgmma_res_submask) hMatch'
+      have hSboEq : ((raw >>> (32 : UInt64)) &&& (0x3FFF : UInt64)) = ((c >>> (32 : UInt64)) &&& (0x3FFF : UInt64)) :=
+        u64_extract_eq_of_and raw c 32 0x3FFF 0x00003FFF00000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0x00003FFF00000000
+            (u64_submask_of_cert kb.mask wgmmaCertMask64 0x00003FFF00000000 hMask wgmma_sbo_submask) hMatch')
+      have hBoEq : ((raw >>> (49 : UInt64)) &&& (0x7 : UInt64)) = ((c >>> (49 : UInt64)) &&& (0x7 : UInt64)) :=
+        u64_extract_eq_of_and raw c 49 0x7 0x000E000000000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0x000E000000000000
+            (u64_submask_of_cert kb.mask wgmmaCertMask64 0x000E000000000000 hMask wgmma_bo_submask) hMatch')
+      have hLtEq : ((raw >>> (62 : UInt64)) &&& (0x3 : UInt64)) = ((c >>> (62 : UInt64)) &&& (0x3 : UInt64)) :=
+        u64_extract_eq_of_and raw c 62 0x3 0xC000000000000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0xC000000000000000
+            (u64_submask_of_cert kb.mask wgmmaCertMask64 0xC000000000000000 hMask wgmma_lt_submask) hMatch')
+      obtain ⟨hA, hSw, hTm, hRes, hSbo, _, _, _, hBo⟩ := hRep
+      unfold decodeWgmmaDesc64 at hSw hTm hRes hSbo hBo
+      dsimp only at hSw hTm hRes hSbo hBo
+      unfold ValidWgmmaDesc decodeWgmmaDesc64
+      dsimp only
+      rw [hLtEq, hResEq, hSboEq, hBoEq]
+      exact ⟨hA, hSw, hTm, hRes, hSbo, shiftLeft4_mod16 _, shiftLeft4_mod16 _, shiftLeft4_mod16 _, hBo⟩
+
+/-- **Universal Known-Bits Blackwell `tcgen05` `umma` Certification Theorem (`checkUmmaDescKbBool_sound`):**
+    Whenever `checkUmmaDescKbBool arch kb = true`, **every** concrete 64-bit descriptor `raw`
+    matching `kb` (across all dynamic SMEM `start_address_` values) satisfies `ValidUmmaDesc`. -/
+theorem checkUmmaDescKbBool_sound (arch : GpuArch) (kb : KnownBits64)
+    (h : checkUmmaDescKbBool arch kb = true) :
+    ∀ raw : UInt64, kb.Matches raw → ∃ mode, ValidUmmaDesc arch (decodeUmmaDesc64 raw) mode := by
+  unfold checkUmmaDescKbBool at h
+  have hAnd := Bool.and_eq_true_iff.mp h
+  have hMask : (kb.mask &&& ummaCertMask64) = ummaCertMask64 := beq_iff_eq.mp hAnd.1
+  cases hc : checkUmmaDesc64 arch (kb.val &&& kb.mask) with
+  | error _ => simp [hc] at hAnd
+  | ok pair =>
+      rcases pair with ⟨rep, mode⟩
+      have hRep : ValidUmmaDesc arch rep mode := checkUmmaDesc64_sound arch (kb.val &&& kb.mask) rep mode hc
+      have hRepEq : rep = decodeUmmaDesc64 (kb.val &&& kb.mask) := by
+        unfold checkUmmaDesc64 at hc
+        dsimp only at hc
+        split at hc; · cases hc
+        split at hc; · cases hc
+        split at hc; · cases hc
+        split at hc; · cases hc
+        cases hm : (decodeUmmaDesc64 (kb.val &&& kb.mask)).swizzleMode? with
+        | none => simp [hm] at hc
+        | some m =>
+            simp only [hm] at hc
+            split at hc; · cases hc
+            split at hc; · cases hc
+            cases hc; rfl
+      subst hRepEq
+      intro raw hMatch
+      have hMatch' : (raw &&& kb.mask) = (kb.val &&& kb.mask) := hMatch
+      let c := kb.val &&& kb.mask
+      have hResEq : (raw &&& ummaReservedMask64) = (c &&& ummaReservedMask64) :=
+        u64_field_eq_of_matches raw kb.val kb.mask ummaReservedMask64
+          (u64_submask_of_cert kb.mask ummaCertMask64 ummaReservedMask64 hMask umma_res_submask) hMatch'
+      have hSboEq : ((raw >>> (32 : UInt64)) &&& (0x3FFF : UInt64)) = ((c >>> (32 : UInt64)) &&& (0x3FFF : UInt64)) :=
+        u64_extract_eq_of_and raw c 32 0x3FFF 0x00003FFF00000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0x00003FFF00000000
+            (u64_submask_of_cert kb.mask ummaCertMask64 0x00003FFF00000000 hMask umma_sbo_submask) hMatch')
+      have hVerEq : ((raw >>> (46 : UInt64)) &&& (0x3 : UInt64)) = ((c >>> (46 : UInt64)) &&& (0x3 : UInt64)) :=
+        u64_extract_eq_of_and raw c 46 0x3 0x0000C00000000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0x0000C00000000000
+            (u64_submask_of_cert kb.mask ummaCertMask64 0x0000C00000000000 hMask umma_ver_submask) hMatch')
+      have hBoEq : ((raw >>> (49 : UInt64)) &&& (0x7 : UInt64)) = ((c >>> (49 : UInt64)) &&& (0x7 : UInt64)) :=
+        u64_extract_eq_of_and raw c 49 0x7 0x000E000000000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0x000E000000000000
+            (u64_submask_of_cert kb.mask ummaCertMask64 0x000E000000000000 hMask umma_bo_submask) hMatch')
+      have hLtEq : ((raw >>> (61 : UInt64)) &&& (0x7 : UInt64)) = ((c >>> (61 : UInt64)) &&& (0x7 : UInt64)) :=
+        u64_extract_eq_of_and raw c 61 0x7 0xE000000000000000 (by decide)
+          (by intro i hi; revert i; decide)
+          (u64_field_eq_of_matches raw kb.val kb.mask 0xE000000000000000
+            (u64_submask_of_cert kb.mask ummaCertMask64 0xE000000000000000 hMask umma_lt_submask) hMatch')
+      obtain ⟨hA, hSwM, hSw, hTm, hVer, hRes, hSbo, _, _, _, hBo⟩ := hRep
+      unfold decodeUmmaDesc64 at hSwM hVer hRes hSbo hBo
+      dsimp only at hSwM hVer hRes hSbo hBo
+      refine ⟨mode, ?_⟩
+      unfold ValidUmmaDesc decodeUmmaDesc64
+      dsimp only
+      rw [hLtEq, hVerEq, hResEq, hSboEq, hBoEq]
+      exact ⟨hA, hSwM, hSw, hTm, hVer, hRes, hSbo, shiftLeft4_mod16 _, shiftLeft4_mod16 _, shiftLeft4_mod16 _, hBo⟩
+
+/-- Upper-32-bit known mask for descriptors constructed as `{dynamic_lo32, const_hi32}`
+    (e.g. Blackwell `tcgen05` `mov.b64 b0d, {b0lo, 0x40004040}` or Hopper `mov.b64 %rd, {%rlo, 0x40000040}`). -/
+def descUpperCertMask64 : UInt64 := 0xFFFFFFFF00000000
+
+/-- Low-32-bit reserved bit-pairs (`bits [31:30]` and `[15:14]`) in both Hopper `GmmaDescriptor`
+    and Blackwell `UMMA::SmemDescriptor`. -/
+def descLowResMask64 : UInt64 := 0x00000000C000C000
+
+/-- Combine a known-bits state with the explicit hypothesis that low reserved bits `[31:30]`/`[15:14]` are zero. -/
+def kbAssumeLowResZero (kb : KnownBits64) : KnownBits64 :=
+  ⟨kb.mask ||| descLowResMask64, (kb.val &&& kb.mask) &&& (~~~descLowResMask64)⟩
+
+def checkWgmmaDescHiKbBool (arch : GpuArch) (kb : KnownBits64) : Bool :=
+  ((kb.mask &&& descUpperCertMask64) == descUpperCertMask64) &&
+  checkWgmmaDescKbBool arch (kbAssumeLowResZero kb)
+
+def checkUmmaDescHiKbBool (arch : GpuArch) (kb : KnownBits64) : Bool :=
+  ((kb.mask &&& descUpperCertMask64) == descUpperCertMask64) &&
+  checkUmmaDescKbBool arch (kbAssumeLowResZero kb)
+
+private theorem kbAssumeLowResZero_matches (kb : KnownBits64) (raw : UInt64)
+    (hMatch : kb.Matches raw) (hLow : (raw &&& descLowResMask64) = 0) :
+    (kbAssumeLowResZero kb).Matches raw := by
+  unfold KnownBits64.Matches kbAssumeLowResZero at *
+  have h1 : (raw &&& kb.mask) = (kb.val &&& kb.mask) := hMatch
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hi1 := congrArg (fun u : UInt64 => u.toBitVec.getLsbD i) h1
+  have hi2 := congrArg (fun u : UInt64 => u.toBitVec.getLsbD i) hLow
+  simp only [UInt64.toBitVec_and, UInt64.toBitVec_or, UInt64.toBitVec_not,
+    BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not, hi, decide_true, Bool.true_and] at hi1 hi2 ⊢
+  cases hr : raw.toBitVec.getLsbD i <;>
+  cases hm : kb.mask.toBitVec.getLsbD i <;>
+  cases hv : kb.val.toBitVec.getLsbD i <;>
+  cases hl : descLowResMask64.toBitVec.getLsbD i <;>
+  simp_all
+
+/-- **Upper-Half Hopper `wgmma` Certification Theorem (`checkWgmmaDescHiKbBool_sound`):**
+    When bits `[63:32]` are statically known and valid, every concrete descriptor `raw` matching `kb`
+    whose dynamic low 32-bit half keeps reserved bits `[31:30]`/`[15:14]` zero satisfies `ValidWgmmaDesc`. -/
+theorem checkWgmmaDescHiKbBool_sound (arch : GpuArch) (kb : KnownBits64)
+    (h : checkWgmmaDescHiKbBool arch kb = true) :
+    ∀ raw : UInt64, kb.Matches raw → (raw &&& descLowResMask64) = 0 →
+      ValidWgmmaDesc arch (decodeWgmmaDesc64 raw) := by
+  unfold checkWgmmaDescHiKbBool at h
+  have hAnd := Bool.and_eq_true_iff.mp h
+  intro raw hMatch hLow
+  exact checkWgmmaDescKbBool_sound arch (kbAssumeLowResZero kb) hAnd.2 raw
+    (kbAssumeLowResZero_matches kb raw hMatch hLow)
+
+/-- **Upper-Half Blackwell `tcgen05` `umma` Certification Theorem (`checkUmmaDescHiKbBool_sound`):**
+    When bits `[63:32]` are statically known and valid (e.g. `mov.b64 b0d, {b0lo, 0x40004040}`),
+    every concrete descriptor `raw` matching `kb` whose dynamic low 32-bit half keeps reserved bits
+    `[31:30]`/`[15:14]` zero satisfies `ValidUmmaDesc`. -/
+theorem checkUmmaDescHiKbBool_sound (arch : GpuArch) (kb : KnownBits64)
+    (h : checkUmmaDescHiKbBool arch kb = true) :
+    ∀ raw : UInt64, kb.Matches raw → (raw &&& descLowResMask64) = 0 →
+      ∃ mode, ValidUmmaDesc arch (decodeUmmaDesc64 raw) mode := by
+  unfold checkUmmaDescHiKbBool at h
+  have hAnd := Bool.and_eq_true_iff.mp h
+  intro raw hMatch hLow
+  exact checkUmmaDescKbBool_sound arch (kbAssumeLowResZero kb) hAnd.2 raw
+    (kbAssumeLowResZero_matches kb raw hMatch hLow)
+
+/-- Per-site PTX `tcgen05.mma` (`UMMA::SmemDescriptor`) audit report. -/
+structure PtxUmmaDescResult where
+  pc             : Nat
+  opcode         : String
+  operand        : String      -- "A" or "B"
+  swizzleMode    : String
+  version        : Option Nat := none
+  lboBytes       : Option Nat := none
+  sboBytes       : Option Nat := none
+  baseOffset     : Option Nat := none
+  startAddrBytes : Option Nat := none
+  kbMask         : UInt64 := 0
+  kbVal          : UInt64 := 0
   ok             : Bool := true
   errors         : Array String := #[]
   sourceFile     : Option String := none
@@ -3281,13 +3971,48 @@ private partial def slicePtxKnownBits64 (k : ParsedPtxKernel) (cfg : PtxCfg)
               if a.mask == 0xFFFFFFFFFFFFFFFF && b.mask == 0xFFFFFFFFFFFFFFFF then
                 KnownBits64.const (a.val + b.val)
               else
-                -- Preserve upper descriptor fields (`bits [63:16]`) when adding a small K-step
-                -- offset `< 0x4000` into `start_address_` (`bits [13:0]`) and bits `[15:14]` are known 0.
                 let (baseKb, offKb) := if b.mask == 0xFFFFFFFFFFFFFFFF then (a, b) else (b, a)
-                if offKb.mask == 0xFFFFFFFFFFFFFFFF && offKb.val < 0x4000 &&
-                   ((baseKb.mask &&& 0xC000) == 0xC000) && ((baseKb.val &&& 0xC000) == 0) then
-                  ⟨baseKb.mask &&& 0xFFFFFFFFFFFF0000, baseKb.val &&& 0xFFFFFFFFFFFF0000⟩
+                if offKb.mask == 0xFFFFFFFFFFFFFFFF then
+                  let c := offKb.val
+                  -- Case 1 (CuTe DSL / FA4 pattern): `add.s64 %rd_desc, %rd_startAddr, 0x4000004000080002`
+                  -- where `baseKb` has bits `[63:14]` known 0 (14-bit `start_address_`) and `c` has bits `[15:14]` = 0:
+                  --   - If low bits of `c` fit strictly inside known-zero low bits of `baseKb` (e.g. `and 0x3FC0` + `2`),
+                  --     zero carry can occur anywhere -> exact `kbOr baseKb offKb` (preserves bits `[15:14]` too!).
+                  --   - Otherwise `(base_lo + c_lo) <= 0x7FFE < 0x10000`, so bits `[63:16]` equal `c[63:16]` with zero carry.
+                  let hi50 : UInt64 := 0xFFFFFFFFFFFFC000
+                  if ((baseKb.mask &&& hi50) == hi50) && ((baseKb.val &&& hi50) == 0) &&
+                     ((c &&& 0xC000) == 0) then
+                    let cLo := c &&& 0x3FFF
+                    let unknownLo := (~~~baseKb.mask) &&& 0x3FFF
+                    let lowBound := unknownLo &&& (0 - unknownLo)
+                    let lowMask := lowBound - 1
+                    let baseLow := baseKb.val &&& lowMask
+                    if cLo == 0 then
+                      kbOr baseKb offKb
+                    else if unknownLo != 0 && cLo < lowBound && baseLow + cLo < lowBound then
+                      let m := baseKb.mask ||| hi50
+                      let v := ((baseKb.val &&& (~~~lowMask)) ||| (baseLow + cLo) ||| (c &&& hi50)) &&& m
+                      ⟨m, v⟩
+                    else
+                      ⟨0xFFFFFFFFFFFF0000, c &&& 0xFFFFFFFFFFFF0000⟩
+                  -- Case 2 (K-step increment on existing descriptor): `add.s64 %rd_next, %rd_desc, 2`
+                  else if c < 0x4000 &&
+                     ((baseKb.mask &&& 0xC000) == 0xC000) && ((baseKb.val &&& 0xC000) == 0) then
+                    let unknownLo := (~~~baseKb.mask) &&& 0x3FFF
+                    let lowBound := unknownLo &&& (0 - unknownLo)
+                    let lowMask := lowBound - 1
+                    let baseLow := baseKb.val &&& lowMask
+                    if c == 0 then
+                      baseKb
+                    else if unknownLo != 0 && c < lowBound && baseLow + c < lowBound then
+                      let v := ((baseKb.val &&& (~~~lowMask)) ||| (baseLow + c)) &&& baseKb.mask
+                      ⟨baseKb.mask, v⟩
+                    else
+                      ⟨baseKb.mask &&& 0xFFFFFFFFFFFF0000, baseKb.val &&& 0xFFFFFFFFFFFF0000⟩
+                  else KnownBits64.top
                 else KnownBits64.top
+            else if (ptxShflModeOf? dop).isSome && d.srcs.size > 0 then
+              recTok d.srcs[0]!
             else if bop == "bfi" && d.srcs.size ≥ 4 then
               let f := recTok d.srcs[0]!
               let a := recTok d.srcs[1]!
@@ -3358,6 +4083,71 @@ private def evaluateWgmmaDescKb (arch : GpuArch) (pc : Nat) (opcode operand : St
     return some {
       pc := pc, opcode := opcode, operand := operand, swizzleMode := modeName,
       lboBytes := lboOpt, sboBytes := sboOpt, baseOffset := boOpt, startAddrBytes := saOpt,
+      kbMask := kb.mask, kbVal := kb.val,
+      ok := errs.isEmpty, errors := errs, sourceFile := srcFile, sourceLine := srcLine
+    }
+
+/-- Validate all known fields of a sliced 64-bit Blackwell `tcgen05` `UMMA::SmemDescriptor`. -/
+private def evaluateUmmaDescKb (arch : GpuArch) (pc : Nat) (opcode operand : String)
+    (kb : KnownBits64) (srcFile : Option String) (srcLine : Option Nat) :
+    Option PtxUmmaDescResult :=
+  let ltMask  : UInt64 := 0xE000000000000000
+  let sboMask : UInt64 := 0x00003FFF00000000
+  let verMask : UInt64 := 0x0000C00000000000
+  let lboMask : UInt64 := 0x000000003FFF0000
+  let boMask  : UInt64 := 0x000E000000000000
+  let saMask  : UInt64 := 0x0000000000003FFF
+  let ltKnown  := (kb.mask &&& ltMask) == ltMask
+  let sboKnown := (kb.mask &&& sboMask) == sboMask
+  let verKnown := (kb.mask &&& verMask) == verMask
+  let lboKnown := (kb.mask &&& lboMask) == lboMask
+  let boKnown  := (kb.mask &&& boMask) == boMask
+  let saKnown  := (kb.mask &&& saMask) == saMask
+  let resNonZero := ((kb.mask &&& kb.val) &&& ummaReservedMask64) != 0
+  if !(ltKnown || sboKnown || verKnown || lboKnown || resNonZero) then none
+  else Id.run do
+    let mut errs : Array String := #[]
+    if !arch.supportsTcgen05 then
+      errs := errs.push s!"tcgen05.mma ({operand} desc) unsupported on {repr arch} (requires Blackwell sm_100a/sm_103a)"
+    if resNonZero then
+      errs := errs.push s!"tcgen05 UMMA {operand} descriptor has non-zero reserved bit(s)"
+    let verOpt : Option Nat :=
+      if verKnown then some (((kb.val >>> 46) &&& 0x3).toNat) else none
+    if let some v := verOpt then
+      if v != 1 then
+        errs := errs.push s!"tcgen05 UMMA {operand} descriptor version={v} != 1 (Blackwell requires bits [47:46] = 1)"
+    let ltRawOpt : Option Nat :=
+      if ltKnown then some (((kb.val >>> 61) &&& 0x7).toNat) else none
+    let modeOpt : Option TmaSwizzleMode := ltRawOpt.bind decodeUmmaLayoutType?
+    if let some ltRaw := ltRawOpt then
+      if modeOpt.isNone then
+        errs := errs.push s!"tcgen05 UMMA {operand} descriptor illegal layout_type={ltRaw} (valid: 0,1,2,4,6)"
+    let sboOpt : Option Nat :=
+      if sboKnown then some ((((kb.val >>> 32) &&& 0x3FFF).toNat) <<< 4) else none
+    let lboOpt : Option Nat :=
+      if lboKnown then some ((((kb.val >>> 16) &&& 0x3FFF).toNat) <<< 4) else none
+    let boOpt : Option Nat :=
+      if boKnown then some (((kb.val >>> 49) &&& 0x7).toNat) else none
+    let saOpt : Option Nat :=
+      if saKnown then some (((kb.val &&& 0x3FFF).toNat) <<< 4) else none
+    if let some sbo := sboOpt then
+      if sbo == 0 then
+        errs := errs.push s!"tcgen05 UMMA {operand} descriptor has SBO = 0 (stride_byte_offset must be > 0)"
+    match modeOpt, boOpt with
+    | some mode, some bo =>
+        if !decide (validUmmaBaseOffset mode bo) then
+          errs := errs.push s!"tcgen05 UMMA {operand} descriptor base_offset={bo} invalid for {wgmmaSwizzleModeName mode}"
+    | _, _ => pure ()
+    let modeName := match modeOpt with
+      | some m => wgmmaSwizzleModeName m
+      | none =>
+          match ltRawOpt with
+          | some r => s!"ILLEGAL({r})"
+          | none => "UNKNOWN"
+    return some {
+      pc := pc, opcode := opcode, operand := operand, swizzleMode := modeName,
+      version := verOpt, lboBytes := lboOpt, sboBytes := sboOpt, baseOffset := boOpt,
+      startAddrBytes := saOpt, kbMask := kb.mask, kbVal := kb.val,
       ok := errs.isEmpty, errors := errs, sourceFile := srcFile, sourceLine := srcLine
     }
 
@@ -3374,6 +4164,9 @@ structure PtxKernelResult where
   wgmmaDescsInvalid    : Nat := 0
   wgmmaDescReports     : Array PtxWgmmaDescResult := #[]
   tcgen05MmaOps        : Nat
+  ummaDescsChecked     : Nat := 0
+  ummaDescsInvalid     : Nat := 0
+  ummaDescReports      : Array PtxUmmaDescResult := #[]
   tmaOps               : Nat
   tmemAllocCols        : Option Nat
   smemSitesTotal       : Nat
@@ -3909,12 +4702,23 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
         seenStore := true
         unknownStoreSeen := true
       continue
-    let paths := extractPtxSymPaths k cfg allDefs loopIvs alignedArgs constArgs pcI 4
+    -- Warp-specialization-aware active mask: if warp 0 is statically unreachable due to a
+    -- dominating warpgroup/warp branch (e.g. `warp_idx > 3` / `tid.x >= 128` in FA4/CUTLASS 3.x),
+    -- find the first live warp `siteWarpIdx` and evaluate `%tid.x = l + siteWarpIdx * 32`.
+    let mut siteWarpIdx : Nat := 0
+    let mut activeMask := computePtxActiveMask k cfg allDefs pcI constArgs 0
+    if activeMask == 0 then
+      for wi in [1:16] do
+        let mw := computePtxActiveMask k cfg allDefs pcI constArgs wi
+        if mw != 0 then
+          siteWarpIdx := wi
+          activeMask := mw
+          break
+    let paths := extractPtxSymPaths k cfg allDefs loopIvs alignedArgs constArgs pcI 4 2048 siteWarpIdx
     let (symDecl?, usesMultiWarp, usesTidXWarp) := findSmemSymAndMultiWarp k cfg allDefs pcI
     let (ab, w) : (Nat × AccessWidth) :=
       if isCpAsync then cpAsyncAccessInfo op ins.srcs
       else (ptxAccessBytes op, ptxAccessWidth op)
-    let activeMask := computePtxActiveMask k cfg allDefs pcI constArgs
     let activeLanes := popcount32 activeMask
     let laneLimit := min 32 (w.numPhases * w.lanesPerPhase)
     let inLp := if pcI < cfg.loopPcs.size then cfg.loopPcs[pcI]! else false
@@ -4276,6 +5080,39 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
                 errors := errors.push s!"pc={pcI}: {e}"
             wgmmaDescReports := wgmmaDescReports.push rep
 
+  -- Blackwell `tcgen05.mma` 64-bit `UMMA::SmemDescriptor` verification (A/B SMEM descriptors)
+  let mut ummaDescReports : Array PtxUmmaDescResult := #[]
+  let mut ummaDescsChecked : Nat := 0
+  let mut ummaDescsInvalid : Nat := 0
+  if tc05MmaOps > 0 then
+    let gArch := gpuArchFromPtxStr arch
+    for pcI in [0:k.insts.size] do
+      let ins := k.insts[pcI]!
+      if !ins.isLabel && ins.opcode.startsWith "tcgen05.mma" then
+        -- Operands: `[tmem_d], [tmem_a] or a_desc, b_desc, idesc, enable_input_d, ...`
+        let checkUmmaOp (opName : String) (tok : String) : Option PtxUmmaDescResult :=
+          let t := trimS tok
+          if t.isEmpty || t.startsWith "[" || t.startsWith "{" then none
+          else
+            let kb := slicePtxKnownBits64 k cfg allDefs t pcI 0 []
+            evaluateUmmaDescKb gArch pcI ins.opcode opName kb ins.sourceFile ins.sourceLine
+        if ins.srcs.size ≥ 2 then
+          if let some rep := checkUmmaOp "A" ins.srcs[1]! then
+            ummaDescsChecked := ummaDescsChecked + 1
+            if !rep.ok then
+              ummaDescsInvalid := ummaDescsInvalid + 1
+              for e in rep.errors do
+                errors := errors.push s!"pc={pcI}: {e}"
+            ummaDescReports := ummaDescReports.push rep
+        if ins.srcs.size ≥ 3 then
+          if let some rep := checkUmmaOp "B" ins.srcs[2]! then
+            ummaDescsChecked := ummaDescsChecked + 1
+            if !rep.ok then
+              ummaDescsInvalid := ummaDescsInvalid + 1
+              for e in rep.errors do
+                errors := errors.push s!"pc={pcI}: {e}"
+            ummaDescReports := ummaDescReports.push rep
+
   let assumptions : Array String :=
     (constArgs.map (fun p => s!"{p.1}={p.2}") ++
      alignedArgs.map (fun p => s!"{p.1}%{p.2}=0")).toArray
@@ -4286,7 +5123,10 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     ldmatrixOps := ldmOps, stmatrixOps := stmOps, wgmmaOps := wgmmaOps,
     wgmmaDescsChecked := wgmmaDescsChecked, wgmmaDescsInvalid := wgmmaDescsInvalid,
     wgmmaDescReports := wgmmaDescReports,
-    tcgen05MmaOps := tc05MmaOps, tmaOps := tmaOps, tmemAllocCols := allocCols?,
+    tcgen05MmaOps := tc05MmaOps,
+    ummaDescsChecked := ummaDescsChecked, ummaDescsInvalid := ummaDescsInvalid,
+    ummaDescReports := ummaDescReports,
+    tmaOps := tmaOps, tmemAllocCols := allocCols?,
     smemSitesTotal := sitesTotal, smemSitesSliced := sitesSliced,
     smemSitesBcf := sitesBcf, smemSitesConf := sitesConf,
     smemSitesHotConf := sitesHotConf, maskedSites := maskedSites,
@@ -4411,10 +5251,31 @@ private def ptxWgmmaDescToJson (w : PtxWgmmaDescResult) : String :=
     s!"\"source_line\":{srcLineJson}"
   ] ++ "}"
 
+private def ptxUmmaDescToJson (u : PtxUmmaDescResult) : String :=
+  let srcFileJson := match u.sourceFile with | some sf => ptxJsonStr sf | none => "null"
+  let srcLineJson := match u.sourceLine with | some sl => toString sl | none => "null"
+  let errsJson := "[" ++ String.intercalate "," (u.errors.toList.map ptxJsonStr) ++ "]"
+  "{" ++ String.intercalate "," [
+    s!"\"pc\":{u.pc}",
+    s!"\"opcode\":{ptxJsonStr u.opcode}",
+    s!"\"operand\":{ptxJsonStr u.operand}",
+    s!"\"swizzle_mode\":{ptxJsonStr u.swizzleMode}",
+    s!"\"version\":{optNatJson u.version}",
+    s!"\"lbo_bytes\":{optNatJson u.lboBytes}",
+    s!"\"sbo_bytes\":{optNatJson u.sboBytes}",
+    s!"\"base_offset\":{optNatJson u.baseOffset}",
+    s!"\"start_addr_bytes\":{optNatJson u.startAddrBytes}",
+    s!"\"ok\":{u.ok}",
+    s!"\"errors\":{errsJson}",
+    s!"\"source_file\":{srcFileJson}",
+    s!"\"source_line\":{srcLineJson}"
+  ] ++ "}"
+
 def ptxKernelResultToJson (k : PtxKernelResult) : String :=
   let sitesJson := "[" ++ String.intercalate "," (k.sites.toList.map ptxSiteToJson) ++ "]"
   let globalSitesJson := "[" ++ String.intercalate "," (k.globalSites.toList.map ptxGlobalSiteToJson) ++ "]"
   let wgmmaDescsJson := "[" ++ String.intercalate "," (k.wgmmaDescReports.toList.map ptxWgmmaDescToJson) ++ "]"
+  let ummaDescsJson := "[" ++ String.intercalate "," (k.ummaDescReports.toList.map ptxUmmaDescToJson) ++ "]"
   let errsJson := "[" ++ String.intercalate "," (k.errors.toList.map ptxJsonStr) ++ "]"
   let warnsJson := "[" ++ String.intercalate "," (k.warnings.toList.map ptxJsonStr) ++ "]"
   let assumesJson := "[" ++ String.intercalate "," (k.assumptions.toList.map ptxJsonStr) ++ "]"
@@ -4434,6 +5295,9 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
     s!"\"wgmma_descs_invalid\":{k.wgmmaDescsInvalid}",
     s!"\"wgmma_desc_reports\":{wgmmaDescsJson}",
     s!"\"tcgen05_mma_ops\":{k.tcgen05MmaOps}",
+    s!"\"umma_descs_checked\":{k.ummaDescsChecked}",
+    s!"\"umma_descs_invalid\":{k.ummaDescsInvalid}",
+    s!"\"umma_desc_reports\":{ummaDescsJson}",
     s!"\"tma_ops\":{k.tmaOps}",
     s!"\"tmem_alloc_cols\":{tmemStr}",
     s!"\"tmem_cta_groups\":{ctaGrpsJson}",
@@ -4671,6 +5535,52 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
             lines := lines.push s!"  maskedBankConflictFree_affine_forall_k_of_check128 {kindCtor} {wCtor} {s.activeMask} _ {st} (by decide)"
             lines := lines.push ""
             emitted := emitted + 1
+    -- Emit universal known-bits Hopper `wgmma` and Blackwell `tcgen05` `umma` descriptor certificates
+    let gArch := gpuArchFromPtxStr k.arch
+    let archCtor : String :=
+      match gArch with
+      | .sm80 => "GpuArch.sm80" | .sm86 => "GpuArch.sm86" | .sm89 => "GpuArch.sm89"
+      | .sm90 => "GpuArch.sm90" | .sm100 => "GpuArch.sm100"
+      | .sm103 => "GpuArch.sm103" | .sm120 => "GpuArch.sm120"
+    let mut descEmitted := 0
+    for w in k.wgmmaDescReports do
+      if descEmitted ≥ maxCertSites then break
+      let kb : KnownBits64 := ⟨w.kbMask, w.kbVal⟩
+      if w.ok && checkWgmmaDescKbBool gArch kb then
+        let thmName := s!"k{kIdx}_{kTag}_pc{w.pc}_wgmma_{w.operand}_valid"
+        lines := lines.push s!"/-- Universally verified Hopper `wgmma` {w.operand} descriptor at pc={w.pc} ({w.swizzleMode}, SBO={w.sboBytes.getD 0}B) over all dynamic SMEM bases. -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    ∀ raw : UInt64, (KnownBits64.mk ({w.kbMask.toNat} : UInt64) ({w.kbVal.toNat} : UInt64)).Matches raw → ValidWgmmaDesc {archCtor} (decodeWgmmaDesc64 raw) :="
+        lines := lines.push s!"  checkWgmmaDescKbBool_sound {archCtor} (KnownBits64.mk ({w.kbMask.toNat} : UInt64) ({w.kbVal.toNat} : UInt64)) (by decide)"
+        lines := lines.push ""
+        descEmitted := descEmitted + 1
+      else if w.ok && checkWgmmaDescHiKbBool gArch kb then
+        let thmName := s!"k{kIdx}_{kTag}_pc{w.pc}_wgmma_{w.operand}_valid"
+        lines := lines.push s!"/-- Universally verified Hopper `wgmma` {w.operand} descriptor at pc={w.pc} ({w.swizzleMode}, SBO={w.sboBytes.getD 0}B, explicit low-word reserved-bit hypothesis). -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    ∀ raw : UInt64, (KnownBits64.mk ({w.kbMask.toNat} : UInt64) ({w.kbVal.toNat} : UInt64)).Matches raw → (raw &&& descLowResMask64) = 0 → ValidWgmmaDesc {archCtor} (decodeWgmmaDesc64 raw) :="
+        lines := lines.push s!"  checkWgmmaDescHiKbBool_sound {archCtor} (KnownBits64.mk ({w.kbMask.toNat} : UInt64) ({w.kbVal.toNat} : UInt64)) (by decide)"
+        lines := lines.push ""
+        descEmitted := descEmitted + 1
+    for u in k.ummaDescReports do
+      if descEmitted ≥ maxCertSites then break
+      let kb : KnownBits64 := ⟨u.kbMask, u.kbVal⟩
+      if u.ok && checkUmmaDescKbBool gArch kb then
+        let thmName := s!"k{kIdx}_{kTag}_pc{u.pc}_umma_{u.operand}_valid"
+        lines := lines.push s!"/-- Universally verified Blackwell `tcgen05` UMMA {u.operand} descriptor at pc={u.pc} ({u.swizzleMode}, v={u.version.getD 1}, SBO={u.sboBytes.getD 0}B) over all dynamic SMEM bases. -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    ∀ raw : UInt64, (KnownBits64.mk ({u.kbMask.toNat} : UInt64) ({u.kbVal.toNat} : UInt64)).Matches raw → ∃ m, ValidUmmaDesc {archCtor} (decodeUmmaDesc64 raw) m :="
+        lines := lines.push s!"  checkUmmaDescKbBool_sound {archCtor} (KnownBits64.mk ({u.kbMask.toNat} : UInt64) ({u.kbVal.toNat} : UInt64)) (by decide)"
+        lines := lines.push ""
+        descEmitted := descEmitted + 1
+      else if u.ok && checkUmmaDescHiKbBool gArch kb then
+        let thmName := s!"k{kIdx}_{kTag}_pc{u.pc}_umma_{u.operand}_valid"
+        lines := lines.push s!"/-- Universally verified Blackwell `tcgen05` UMMA {u.operand} descriptor at pc={u.pc} ({u.swizzleMode}, v={u.version.getD 1}, SBO={u.sboBytes.getD 0}B, explicit low-word reserved-bit hypothesis). -/"
+        lines := lines.push s!"theorem {thmName} :"
+        lines := lines.push s!"    ∀ raw : UInt64, (KnownBits64.mk ({u.kbMask.toNat} : UInt64) ({u.kbVal.toNat} : UInt64)).Matches raw → (raw &&& descLowResMask64) = 0 → ∃ m, ValidUmmaDesc {archCtor} (decodeUmmaDesc64 raw) m :="
+        lines := lines.push s!"  checkUmmaDescHiKbBool_sound {archCtor} (KnownBits64.mk ({u.kbMask.toNat} : UInt64) ({u.kbVal.toNat} : UInt64)) (by decide)"
+        lines := lines.push ""
+        descEmitted := descEmitted + 1
     kIdx := kIdx + 1
   lines := lines.push "end TileCert.Cert.Ptx"
   return String.intercalate "\n" lines.toList ++ "\n"

@@ -1582,7 +1582,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
       let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.smemSitesSliced k.smemSitesTotal 0
-      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps}(descs={k.wgmmaDescsChecked}) tcgen05={k.tcgen05MmaOps} sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} atomic_cont={k.smemAtomicContention} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
+      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps}(descs={k.wgmmaDescsChecked}) tcgen05={k.tcgen05MmaOps}(descs={k.ummaDescsChecked}) sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} atomic_cont={k.smemAtomicContention} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
       for s in k.sites do
         if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
           dedupEntries := dedupEntries.push (k.name, s.sourceFile, s.sourceLine, s.opcode, s.maxWay, s.inLoop, s.kind == .atomic)

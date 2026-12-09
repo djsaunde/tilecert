@@ -8,6 +8,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 LEAN_BIN = ROOT / ".lake" / "build" / "bin" / "tilecert-lean"
 
@@ -422,3 +424,284 @@ def test_ptx_wgmma_64bit_descriptor_decoding_and_validation(tmp_path: Path):
     d_sm100 = _run_ptx(p_ok, "--arch", "sm_100a")
     assert d_sm100["kernels"][0]["ok"] is False
     assert any("Hopper-only" in e for e in d_sm100["kernels"][0]["errors"])
+
+
+def test_ptx_fa4_warp_specialized_16bit_swizzle_and_scoped_labels(tmp_path: Path):
+    """Reproduces real Hopper FA4 forward PTX: .align 1024 extern dynamic SMEM via shfl.sync.idx,
+    repeated scoped { LAB_WAIT: ... DONE: } inline-asm mbarrier blocks across producer/consumer
+    warpgroups, warp_idx > 3 consumer specialization (tid.x >= 128), 16-bit %rs signed-div/rem
+    stmatrix SW128 XOR addresses (+66560/+66592), and add.s64 wgmma descriptor construction."""
+    ptx = """
+.version 8.5
+.target sm_90a
+.address_size 64
+.extern .shared .align 1024 .b8 __dynamic_shmem__0[];
+.visible .entry fa4_real_pattern() {
+    .reg .pred %p<8>;
+    .reg .b16 %rs<48>;
+    .reg .b32 %r<64>;
+    .reg .b64 %rd<16>;
+    .reg .f32 %f<8>;
+    mov.b32 %r48, __dynamic_shmem__0;
+    shfl.sync.idx.b32 %r1, %r48, 0, 31, -1;
+    mov.u32 %r2, %tid.x;
+    shr.u32 %r49, %r2, 5;
+    shfl.sync.idx.b32 %r3, %r49, 0, 31, -1;
+    setp.gt.s32 %p1, %r3, 3;
+    @%p1 bra $L__CONSUMER;
+    // Producer warpgroup with scoped inline-asm mbarrier wait labels
+    {
+    .reg .pred P1;
+    LAB_WAIT:
+    mbarrier.try_wait.parity.shared.b64 P1, [%r1], %r2, 10000000;
+    @P1 bra.uni DONE;
+    bra.uni LAB_WAIT;
+    DONE:
+    }
+    bra.uni $L__EXIT;
+$L__CONSUMER:
+    // Consumer warpgroup (tid.x >= 128) with identical scoped inline-asm labels
+    {
+    .reg .pred P1;
+    LAB_WAIT:
+    mbarrier.try_wait.parity.shared.b64 P1, [%r1], %r2, 10000000;
+    @P1 bra.uni DONE;
+    bra.uni LAB_WAIT;
+    DONE:
+    }
+    // FA4 wgmma descriptor built with add.s64 on 14-bit masked start_addr
+    shr.u32 %r10, %r1, 4;
+    and.b32 %r11, %r10, 16320;
+    cvt.u64.u32 %rd4, %r11;
+    or.b64 %rd14, %rd4, 4611686293305360384;
+    add.s64 %rd16, %rd4, 4611686293305360386;
+    wgmma.mma_async.sync.aligned.m64n128k16.f32.bf16.bf16 {%f0, %f1, %f2, %f3}, %rd14, %rd16, 1, 1, 1, 0, 0;
+    // Exact FA4 16-bit consumer-warpgroup stmatrix address chain
+    cvt.u16.u32 %rs30, %r2;
+    add.s16 %rs31, %rs30, -128;
+    shr.u16 %rs32, %rs31, 11;
+    add.s16 %rs33, %rs31, %rs32;
+    shr.s16 %rs34, %rs33, 5;
+    mul.wide.s16 %r20, %rs34, 1024;
+    shr.u16 %rs35, %rs31, 12;
+    add.s16 %rs36, %rs31, %rs35;
+    and.b16 %rs37, %rs36, -16;
+    sub.s16 %rs38, %rs31, %rs37;
+    mul.wide.s16 %r21, %rs38, 64;
+    add.s32 %r22, %r20, %r21;
+    shr.s16 %rs39, %rs36, 4;
+    shr.u16 %rs40, %rs36, 15;
+    add.s16 %rs41, %rs39, %rs40;
+    and.b16 %rs42, %rs41, 254;
+    sub.s16 %rs43, %rs39, %rs42;
+    cvt.s16.s8 %rs44, %rs43;
+    mul.wide.s16 %r23, %rs44, 8;
+    add.s32 %r24, %r22, %r23;
+    shl.b32 %r25, %r24, 1;
+    add.s32 %r26, %r1, %r25;
+    add.s32 %r27, %r26, 66560;
+    shr.u32 %r28, %r27, 3;
+    and.b32 %r29, %r28, 112;
+    xor.b32 %r30, %r29, %r27;
+    add.s32 %r31, %r26, 66592;
+    shr.u32 %r32, %r31, 3;
+    and.b32 %r33, %r32, 112;
+    xor.b32 %r34, %r33, %r31;
+    stmatrix.sync.aligned.m8n8.x4.shared.b16 [%r30], {%r0, %r1, %r2, %r3};
+    stmatrix.sync.aligned.m8n8.x4.shared.b16 [%r34], {%r0, %r1, %r2, %r3};
+$L__EXIT:
+    ret;
+}
+"""
+    p = tmp_path / "fa4_real_pattern.ptx"
+    p.write_text(ptx)
+    data = _run_ptx(p, "--arch", "sm_90a")
+    k = data["kernels"][0]
+    assert k["ok"] is True, k["errors"]
+    assert k["stmatrix_ops"] == 2
+    assert k["smem_sites_total"] == 2
+    assert k["smem_sites_sliced"] == 2
+    assert k["smem_sites_verified_bcf"] == 2
+    assert k["smem_sites_bank_conflicts"] == 0
+    assert k["wgmma_ops"] == 1
+    assert k["wgmma_descs_checked"] == 2
+    assert k["wgmma_descs_invalid"] == 0
+    for r in k["wgmma_desc_reports"]:
+        assert r["swizzle_mode"] == "SWIZZLE_128B"
+        assert r["sbo_bytes"] == 1024
+
+
+def test_ptx_blackwell_umma_64bit_descriptor_decoding_and_validation(tmp_path: Path):
+    """Blackwell tcgen05.mma UMMA::SmemDescriptor 64-bit decoding handles named inline-asm
+    predicates (@leader), SWIZZLE_128B / SWIZZLE_128B_32B, version=1 enforcement, illegal
+    3-bit layout types, SBO=0, reserved bits, and sm_120 rejection."""
+    # Valid Blackwell SS tcgen05.mma:
+    #   descA: SWIZZLE_128B_32B (lt=1 << 61), version=1 (1 << 46), SBO=1024B (64 << 32), LBO=128B (8 << 16)
+    #          = 0x2000404000080000
+    #   descB: packed via mov.b64 b0d, {b0lo, dhi} where dhi = 0x40004040 (lt=2 SWIZZLE_128B, v=1, SBO=1024B)
+    valid_ptx = """
+.version 8.7
+.target sm_100a
+.address_size 64
+.extern .shared .align 1024 .b8 dyn_smem[];
+.visible .entry blackwell_umma_valid() {
+    .reg .pred leader, p0;
+    .reg .b32 %r<8>, dhi, b0lo, id;
+    .reg .b64 %rd<8>, b0d;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r0], 128;
+    cvta.to.shared.u64 %rd1, dyn_smem;
+    shr.u64 %rd2, %rd1, 4;
+    and.b64 %rd3, %rd2, 16383;
+    or.b64 %rd4, %rd3, 0x2000404000080000;
+    mov.b32 dhi, 0x40004040;
+    mov.b32 b0lo, %r2;
+    mov.b64 b0d, {b0lo, dhi};
+    @leader tcgen05.mma.cta_group::1.kind::f16 [%r1], %rd4, b0d, id, p0;
+    tcgen05.dealloc.cta_group::1.sync.aligned.b32 %r1, 128;
+    ret;
+}
+"""
+    p_ok = tmp_path / "umma_ok.ptx"
+    p_ok.write_text(valid_ptx)
+    d_ok = _run_ptx(p_ok, "--arch", "sm_100a")
+    k_ok = d_ok["kernels"][0]
+    assert k_ok["ok"] is True, k_ok["errors"]
+    assert k_ok["tcgen05_mma_ops"] == 1
+    assert k_ok["umma_descs_checked"] == 2
+    assert k_ok["umma_descs_invalid"] == 0
+    reps = {r["operand"]: r for r in k_ok["umma_desc_reports"]}
+    assert reps["A"]["swizzle_mode"] == "SWIZZLE_128B_32B"
+    assert reps["A"]["version"] == 1
+    assert reps["A"]["sbo_bytes"] == 1024
+    assert reps["A"]["lbo_bytes"] == 128
+    assert reps["B"]["swizzle_mode"] == "SWIZZLE_128B"
+    assert reps["B"]["version"] == 1
+    assert reps["B"]["sbo_bytes"] == 1024
+
+    # Invalid descriptors:
+    #   descA = 0x4000004000080000 -> Hopper version=0 reused on Blackwell!
+    #   descB = 0x6020400000080000 -> illegal layout_type=3, reserved bit 53, SBO=0!
+    bad_ptx = """
+.version 8.7
+.target sm_100a
+.address_size 64
+.visible .entry blackwell_umma_bad() {
+    .reg .pred leader, p0;
+    .reg .b32 %r<4>, id;
+    .reg .b64 %rd<4>;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r0], 128;
+    mov.b64 %rd1, 0x4000004000080000;
+    mov.b64 %rd2, 0x6020400000080000;
+    @leader tcgen05.mma.cta_group::1.kind::f16 [%r1], %rd1, %rd2, id, p0;
+    tcgen05.dealloc.cta_group::1.sync.aligned.b32 %r1, 128;
+    ret;
+}
+"""
+    p_bad = tmp_path / "umma_bad.ptx"
+    p_bad.write_text(bad_ptx)
+    d_bad = _run_ptx(p_bad, "--arch", "sm_100a")
+    k_bad = d_bad["kernels"][0]
+    assert k_bad["ok"] is False
+    assert k_bad["umma_descs_checked"] == 2
+    assert k_bad["umma_descs_invalid"] == 2
+    errs = " | ".join(k_bad["errors"])
+    assert "version=0 != 1" in errs
+    assert "illegal layout_type=3" in errs
+    assert "SBO = 0" in errs
+    assert "reserved bit" in errs
+
+    # GeForce Blackwell sm_120 rejects tcgen05 UMMA descriptors
+    d_sm120 = _run_ptx(p_ok, "--arch", "sm_120")
+    assert d_sm120["kernels"][0]["ok"] is False
+    assert any("sm_120" in e or "GeForce Blackwell" in e for e in d_sm120["kernels"][0]["errors"])
+
+
+def test_ptx_emit_cert_wgmma_and_umma_kernel_checked(tmp_path: Path):
+    """--emit-cert emits universal ValidWgmmaDesc and ValidUmmaDesc theorems (both full and
+    upper-half known-bits forms) that independently pass Lean 4 kernel checking."""
+    wgmma_ptx = tmp_path / "cert_wgmma.ptx"
+    wgmma_ptx.write_text("""
+.version 8.5
+.target sm_90a
+.address_size 64
+.extern .shared .align 1024 .b8 dyn_smem[];
+.visible .entry cert_hopper_wgmma() {
+    .reg .b32 %r<4>;
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<4>;
+    cvta.to.shared.u64 %rd1, dyn_smem;
+    shr.u64 %rd2, %rd1, 4;
+    and.b64 %rd3, %rd2, 16320;
+    add.s64 %rd4, %rd3, 4611686293305360386;
+    mov.b32 %r2, 0x40000040;
+    mov.b64 %rd5, {%r1, %r2};
+    wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%f0, %f1, %f2, %f3}, %rd4, %rd5, 1, 1, 1, 0, 0;
+    ret;
+}
+""")
+    wgmma_cert = tmp_path / "cert_wgmma.lean"
+    subprocess.run(
+        [str(LEAN_BIN), "audit-ptx", str(wgmma_ptx), "--arch", "sm_90a", "--emit-cert", str(wgmma_cert)],
+        capture_output=True, text=True, check=True, cwd=str(ROOT),
+    )
+    txt1 = wgmma_cert.read_text()
+    body1 = txt1.split("namespace TileCert.Cert.Ptx", 1)[1]
+    assert "checkWgmmaDescKbBool_sound" in body1
+    assert "checkWgmmaDescHiKbBool_sound" in body1
+    assert "sorry" not in body1 and "native_decide" not in body1
+
+    umma_ptx = tmp_path / "cert_umma.ptx"
+    umma_ptx.write_text("""
+.version 8.7
+.target sm_100a
+.address_size 64
+.extern .shared .align 1024 .b8 dyn_smem[];
+.visible .entry cert_blackwell_umma() {
+    .reg .pred leader, p0;
+    .reg .b32 %r<4>, dhi, id;
+    .reg .b64 %rd<6>, b0d;
+    tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [%r0], 128;
+    cvta.to.shared.u64 %rd1, dyn_smem;
+    shr.u64 %rd2, %rd1, 4;
+    and.b64 %rd3, %rd2, 16383;
+    or.b64 %rd4, %rd3, 0x2000404000080000;
+    mov.b32 dhi, 0x40004040;
+    mov.b64 b0d, {%r2, dhi};
+    @leader tcgen05.mma.cta_group::1.kind::f16 [%r1], %rd4, b0d, id, p0;
+    tcgen05.dealloc.cta_group::1.sync.aligned.b32 %r1, 128;
+    ret;
+}
+""")
+    umma_cert = tmp_path / "cert_umma.lean"
+    subprocess.run(
+        [str(LEAN_BIN), "audit-ptx", str(umma_ptx), "--arch", "sm_100a", "--emit-cert", str(umma_cert)],
+        capture_output=True, text=True, check=True, cwd=str(ROOT),
+    )
+    txt2 = umma_cert.read_text()
+    body2 = txt2.split("namespace TileCert.Cert.Ptx", 1)[1]
+    assert "checkUmmaDescKbBool_sound" in body2
+    assert "checkUmmaDescHiKbBool_sound" in body2
+    assert "sorry" not in body2 and "native_decide" not in body2
+
+    # Independently kernel-check BOTH generated certificates with `lake env lean`
+    for cert in (wgmma_cert, umma_cert):
+        chk = subprocess.run(
+            ["lake", "env", "lean", str(cert)],
+            capture_output=True, text=True, cwd=str(ROOT), timeout=60,
+        )
+        assert chk.returncode == 0, f"Lean kernel check failed for {cert.name}:\n{chk.stdout}\n{chk.stderr}"
+
+
+def test_ptx_real_flashinfer_blackwell_kda_umma():
+    """Real FlashInfer Blackwell tcgen05 KDA kernel decodes 20/20 UMMA descriptors cleanly."""
+    kda_ptx = ROOT / "third_party/flashinfer/csrc/kda/ptx/fixed_h64.ptx"
+    if not kda_ptx.exists():
+        pytest.skip("third_party/flashinfer not present")
+    data = _run_ptx(kda_ptx, "--arch", "sm_100a")
+    k = data["kernels"][0]
+    assert k["ok"] is True, k["errors"]
+    assert k["tcgen05_mma_ops"] == 20
+    assert k["umma_descs_checked"] == 20
+    assert k["umma_descs_invalid"] == 0
+    assert k["smem_sites_verified_bcf"] == 64
+    assert k["smem_sites_bank_conflicts"] == 0
