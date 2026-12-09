@@ -22,6 +22,12 @@ def _run_lean(args: list[str], stdin_text: str | None = None) -> subprocess.Comp
     )
 
 
+def _run_ptx(ptx_path: Path, *extra_args: str) -> dict:
+    r = _run_lean(["audit-ptx", str(ptx_path), *extra_args, "--json"])
+    assert r.stdout.strip().startswith("{"), f"Non-JSON output: {r.stdout}\n{r.stderr}"
+    return json.loads(r.stdout)
+
+
 def test_predicate_guarded_oob_warns_while_unconditional_oob_fails() -> None:
     """#1A: Predicate-guarded SMEM OOB downgrades to warning; unconditional OOB still fails."""
     guarded_ptx = """
@@ -285,3 +291,134 @@ def test_compile_commands_loader_and_audit_cuda_hip_help(tmp_path: Path) -> None
     with pytest.raises(SystemExit) as exc2:
         main(["audit-hip", "--help"])
     assert exc2.value.code == 0
+
+
+def test_ptx_16bit_rs_arithmetic_and_deep_stmatrix_chain(tmp_path: Path):
+    """FA4/CuTe DSL 16-bit %rs prologue chain (cvt.s16.s8, shr.s16, add.s16, mul.wide.s16, >40 deep)
+    must slice cleanly and verify stmatrix bank-conflict freedom without hitting opaque_depth."""
+    # Build a 44-hop prologue chain computing row = lane & 7, col_grp = (lane >> 3) & 3,
+    # byte_addr = row * 128 + ((col_grp ^ row) << 4) via 16-bit %rs arithmetic + SW128 XOR.
+    # For each 8-lane phase (col_grp constant, row = 0..7), (col_grp ^ row) visits all 8 16B chunks -> 1-way BCF.
+    chain_lines = [
+        "    mov.u32 %r0, %tid.x;",
+        "    and.b32 %r1, %r0, 31;",
+        "    cvt.s16.s8 %rs0, %r1;",
+        "    and.b16 %rs1, %rs0, 7;",
+        "    shr.s16 %rs2, %rs0, 3;",
+        "    and.b16 %rs3, %rs2, 3;",
+        "    xor.b16 %rs5, %rs3, %rs1;",
+        "    shl.b16 %rs6, %rs5, 4;",
+        "    mul.wide.s16 %r2, %rs1, 128;",
+        "    cvt.u32.u16 %r3, %rs6;",
+        "    add.s32 %r4, %r2, %r3;",
+    ]
+    # Add 36 identity/add-0 hops (> old 32-instruction depth cap!) to mirror deep CuTe DSL prologues
+    prev = "%r4"
+    for i in range(36):
+        nxt = f"%r_p{i}"
+        chain_lines.append(f"    add.s32 {nxt}, {prev}, 0;")
+        prev = nxt
+
+    ptx = f"""
+.version 8.5
+.target sm_90a
+.address_size 64
+.visible .entry fa4_stmatrix_16bit_chain() {{
+    .shared .align 128 .b8 smem[4096];
+    .reg .u32 %r<80>;
+    .reg .s16 %rs<16>;
+{chr(10).join(chain_lines)}
+    mov.u32 %r_base, smem;
+    add.s32 %r_addr, %r_base, {prev};
+    stmatrix.sync.aligned.m8n8.x4.shared.b16 [%r_addr], {{%r0, %r1, %r2, %r3}};
+    ret;
+}}
+"""
+    p = tmp_path / "fa4_16bit.ptx"
+    p.write_text(ptx)
+    data = _run_ptx(p, "--arch", "sm_90a")
+    k = data["kernels"][0]
+    assert k["stmatrix_ops"] == 1
+    assert k["smem_sites_total"] == 1
+    assert k["smem_sites_sliced"] == 1
+    assert k["smem_sites_verified_bcf"] == 1
+    assert k["smem_sites_bank_conflicts"] == 0
+
+
+def test_ptx_wgmma_64bit_descriptor_decoding_and_validation(tmp_path: Path):
+    """Hopper wgmma.mma_async 64-bit matrix descriptors are decoded via 64-bit known-bits
+    even with symbolic extern SMEM pointers, and invalid SBO/reserved/base_offset/arch fail."""
+    # Valid SS wgmma:
+    #   descA: dynamic smem ptr + SWIZZLE_128B (lt=1 << 62), SBO=1024B (64 << 32), LBO=128B (8 << 16), bo=0
+    #          upper mask = (1 << 62) | (64 << 32) | (8 << 16) = 0x4000004000080000
+    #   descB: packed via mov.b64 {%r_lo, %r_hi}:
+    #          SWIZZLE_64B (lt=2 << 62), bo=2 (2 << 49), SBO=512B (32 << 32), LBO=16B (1 << 16)
+    #          hi32 = (2 << 30) | (2 << 17) | 32 = 0x80040020; lo32 = (1 << 16) | 0 = 0x00010000
+    valid_ptx = """
+.version 8.5
+.target sm_90a
+.address_size 64
+.extern .shared .align 128 .b8 dyn_smem[];
+.visible .entry hopper_wgmma_valid() {
+    .reg .b64 %rd<16>;
+    .reg .b32 %r<16>;
+    .reg .f32 %f<16>;
+    cvta.to.shared.u64 %rd1, dyn_smem;
+    shr.u64 %rd2, %rd1, 4;
+    and.b64 %rd3, %rd2, 16383;
+    or.b64 %rd4, %rd3, 0x4000004000080000;
+    add.s64 %rd5, %rd4, 2;
+    mov.b32 %r1, 0x00010000;
+    mov.b32 %r2, 0x80040020;
+    mov.b64 %rd6, {%r1, %r2};
+    wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%f0, %f1, %f2, %f3}, %rd5, %rd6, 1, 1, 1, 0, 0;
+    ret;
+}
+"""
+    p_ok = tmp_path / "wgmma_ok.ptx"
+    p_ok.write_text(valid_ptx)
+    d_ok = _run_ptx(p_ok, "--arch", "sm_90a")
+    k_ok = d_ok["kernels"][0]
+    assert k_ok["ok"] is True, k_ok["errors"]
+    assert k_ok["wgmma_ops"] == 1
+    assert k_ok["wgmma_descs_checked"] == 2
+    assert k_ok["wgmma_descs_invalid"] == 0
+    reps = {r["operand"]: r for r in k_ok["wgmma_desc_reports"]}
+    assert reps["A"]["swizzle_mode"] == "SWIZZLE_128B"
+    assert reps["A"]["lbo_bytes"] == 128
+    assert reps["A"]["sbo_bytes"] == 1024
+    assert reps["B"]["swizzle_mode"] == "SWIZZLE_64B"
+    assert reps["B"]["lbo_bytes"] == 16
+    assert reps["B"]["sbo_bytes"] == 512
+    assert reps["B"]["base_offset"] == 2
+
+    # Invalid descriptors: SBO=0 on A, reserved bit 55 + invalid INTERLEAVE base_offset=3 on B
+    bad_ptx = """
+.version 8.5
+.target sm_90a
+.address_size 64
+.visible .entry hopper_wgmma_bad() {
+    .reg .b64 %rd<8>;
+    .reg .f32 %f<8>;
+    mov.b64 %rd1, 0x4000000000080000;
+    mov.b64 %rd2, 0x0086004000080000;
+    wgmma.mma_async.sync.aligned.m64n64k16.f32.bf16.bf16 {%f0, %f1, %f2, %f3}, %rd1, %rd2, 1, 1, 1, 0, 0;
+    ret;
+}
+"""
+    p_bad = tmp_path / "wgmma_bad.ptx"
+    p_bad.write_text(bad_ptx)
+    d_bad = _run_ptx(p_bad, "--arch", "sm_90a")
+    k_bad = d_bad["kernels"][0]
+    assert k_bad["ok"] is False
+    assert k_bad["wgmma_descs_checked"] == 2
+    assert k_bad["wgmma_descs_invalid"] == 2
+    errs_joined = " | ".join(k_bad["errors"])
+    assert "SBO = 0" in errs_joined
+    assert "reserved bit" in errs_joined
+    assert "base_offset=3" in errs_joined
+
+    # Hopper-only wgmma rejected on Blackwell sm_100a
+    d_sm100 = _run_ptx(p_ok, "--arch", "sm_100a")
+    assert d_sm100["kernels"][0]["ok"] is False
+    assert any("Hopper-only" in e for e in d_sm100["kernels"][0]["errors"])

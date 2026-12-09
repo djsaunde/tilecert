@@ -22,6 +22,7 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
 import TileCert.Hardware.BankModel
+import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.TmemModel
 import TileCert.Isa.Common
 
@@ -1806,6 +1807,19 @@ private def ptxBinOpOf? (dop : String) : Option PtxBinOp :=
     | "xor" => some .bxor
     | _ => none
 
+private def is16BitPtxOp (dop : String) : Bool :=
+  dop.endsWith ".s16" || dop.endsWith ".u16" || dop.endsWith ".b16"
+
+private def is16BitCvtDst (dop : String) : Bool :=
+  match (dop.splitOn ".").reverse with
+  | _ :: dtype :: _ => dtype == "s16" || dtype == "u16" || dtype == "b16"
+  | _ => false
+
+private def is8BitCvtDst (dop : String) : Bool :=
+  match (dop.splitOn ".").reverse with
+  | _ :: dtype :: _ => dtype == "s8" || dtype == "u8" || dtype == "b8"
+  | _ => false
+
 /-- Exact sign/zero-extension operator for integer PTX `cvt.<dtype>.<stype>` instructions
     (e.g. `cvt.s16.s8`, `cvt.s32.s16`, `cvt.u32.u16`, `cvt.u16.u32`). Returns `none` for
     same-width or 32↔64 integer conversions (identity in 32-bit lane arithmetic). -/
@@ -2034,7 +2048,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     (siteLoopOrder : Array Nat)
     (tok0 : String) (atPc depth maxPaths : Nat) (active : List String) :
     StateM PtxSliceState (Array SymPtxExpr) := do
-  if depth > 64 then return #[.var "opaque_depth"]
+  if depth > 96 then return #[.var "opaque_depth"]
   let tok := trimS tok0
   match lookupConstArg? constArgs tok with
   | some v => return #[.const (v % 0x100000000)]
@@ -2070,7 +2084,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
   | some info =>
       if !(active.contains tok) && info.hdrStart ≤ atPc && atPc < info.maxEnd then
         let initPaths ← slicePtxDef k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder
-          k.insts[info.initPc]! info.initPc (depth + 1) maxPaths (tok :: active)
+          k.insts[info.initPc]! info.initPc depth maxPaths (tok :: active)
         let ivExpr : SymPtxExpr :=
           match findArrayIdx siteLoopOrder info.hdrBb with
           | some idx => if idx == 0 then .var "k" else if idx == 1 then .k2 else .iv idx
@@ -2096,7 +2110,7 @@ private partial def slicePtxToken (k : ParsedPtxKernel) (cfg : PtxCfg)
     let mut res : Array SymPtxExpr := #[]
     for dPc in rdefs do
       let sub ← slicePtxDef k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder
-        k.insts[dPc]! dPc (depth + 1) maxPaths (tok :: active)
+        k.insts[dPc]! dPc depth maxPaths (tok :: active)
       for e in sub do
         res := res.push e
         if res.size ≥ maxPaths then break
@@ -2115,6 +2129,11 @@ where
       StateM PtxSliceState (Array SymPtxExpr) := do
     let dop := d.opcode
     let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
+    let applyUn (uOp : PtxUnOp) (es : Array SymPtxExpr) : Array SymPtxExpr :=
+      es.map fun ae =>
+        match ae with
+        | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
+        | _ => .unOp uOp ae
     if dop.startsWith "ld.param" then
       let pname := if d.srcs.size > 0 then (parseAddrBracket d.srcs[0]!).1 else "param"
       match constArgs.find? (fun (nm, _) => nm == pname || hasSub pname nm) with
@@ -2125,11 +2144,6 @@ where
         | none => return #[.var ("param_" ++ pname)]
     else if bop == "mov" then
       if d.srcs.size > 0 then
-        let applyUn (uOp : PtxUnOp) (es : Array SymPtxExpr) : Array SymPtxExpr :=
-          es.map fun ae =>
-            match ae with
-            | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
-            | _ => .unOp uOp ae
         -- Handle vector unpack `mov.b32 {%rs1, %rs2}, %r0` / `mov.b64 {%r1, %r2}, %rd0`
         match d.dst.bind parsePtxRegTuple?, active.head? with
         | some dstElems, some targetReg =>
@@ -2155,19 +2169,21 @@ where
                   slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder srcElems[0]! dPc (depth + 1) maxPaths active
                 else return #[.var "opaque_mov_pack"]
             | none =>
-                slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+                let sp ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+                return if is16BitPtxOp dop then applyUn .zext16 sp else sp
       else return #[.var "opaque_mov"]
     else if bop == "cvt" then
       if isFloatCvt dop then return #[.var "opaque_cvt_fp"]
       else if d.srcs.size > 0 then
         let srcPaths ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-        match ptxCvtUnOp? dop with
-        | some uOp =>
-            return srcPaths.map fun ae =>
-              match ae with
-              | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
-              | _ => .unOp uOp ae
-        | none => return srcPaths
+        let extPaths :=
+          match ptxCvtUnOp? dop with
+          | some uOp => applyUn uOp srcPaths
+          | none => srcPaths
+        -- Truncate narrowed destination width (`cvt.s16.s8` produces 16-bit sign-extended value `0x0000FFFF`, not `0xFFFFFFFF`)
+        if is16BitCvtDst dop then return applyUn .zext16 extPaths
+        else if is8BitCvtDst dop then return applyUn .zext8 extPaths
+        else return extPaths
       else return #[.var "opaque_cvt"]
     else if bop == "cvta" then
       if d.srcs.size > 0 then
@@ -2212,9 +2228,19 @@ where
       return if comb.size > maxPaths then comb.extract 0 maxPaths else comb
     else if let some bOp := ptxBinOpOf? dop then
       if d.srcs.size ≥ 2 then
-        let lhs ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-        let rhs ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
-        return combinePaths bOp lhs rhs maxPaths
+        let lhs0 ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
+        let rhs0 ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[1]! dPc (depth + 1) maxPaths active
+        if is16BitPtxOp dop && bOp != .mulWideS16 && bOp != .mulWideU16 && bOp != .ashr16 && bOp != .shr16 && bOp != .shl16 then
+          let (lhs, rhs) :=
+            if dop.endsWith ".s16" && (bOp == .minS || bOp == .maxS) then
+              (applyUn .sext16 lhs0, applyUn .sext16 rhs0)
+            else if dop.endsWith ".u16" && (bOp == .minU || bOp == .maxU || bOp == .div || bOp == .rem) then
+              (applyUn .zext16 lhs0, applyUn .zext16 rhs0)
+            else
+              (lhs0, rhs0)
+          return applyUn .zext16 (combinePaths bOp lhs rhs maxPaths)
+        else
+          return combinePaths bOp lhs0 rhs0 maxPaths
       else return #[.var "opaque_bin"]
     else if bop == "mad" && d.srcs.size ≥ 3 then
       let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
@@ -2226,14 +2252,17 @@ where
         else if dop.startsWith "mad.hi.s" then .mulHiS
         else if dop.startsWith "mad.hi." then .mulHiU
         else .mul
-      return combinePaths .add (combinePaths mulOp a b maxPaths) c maxPaths
+      let res := combinePaths .add (combinePaths mulOp a b maxPaths) c maxPaths
+      return if dop.startsWith "mad.lo.s16" || dop.startsWith "mad.lo.u16" then applyUn .zext16 res else res
     else if let some uOp := ptxUnOpOf? dop then
       if d.srcs.size ≥ 1 then
         let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) maxPaths active
-        return a.map fun ae =>
-          match ae with
-          | .const v => .const (evalPtxUnOp uOp (UInt32.ofNat v)).toNat
-          | _ => .unOp uOp ae
+        if dop == "abs.s16" then
+          return applyUn .zext16 (applyUn .absS (applyUn .sext16 a))
+        else if dop == "neg.s16" || dop == "not.b16" then
+          return applyUn .zext16 (applyUn uOp a)
+        else
+          return applyUn uOp a
       else return #[.var "opaque_unop"]
     else if isDefaultPrmt dop && d.srcs.size ≥ 3 then
       let a ← slicePtxToken k cfg allDefs loopIvs alignedArgs constArgs siteLoopOrder d.srcs[0]! dPc (depth + 1) 1 active
@@ -2891,6 +2920,447 @@ structure PtxGlobalSiteResult where
   sourceLine         : Option Nat := none
   deriving Repr
 
+/-! ### Formal Hopper `wgmma.mma_async` 64-Bit Matrix Descriptor Model & Known-Bits Slicer -/
+
+/-- Reserved bits mask in NVIDIA Hopper `GmmaDescriptor` (`mma_sm90_desc.hpp:108-126`):
+    bits `[15:14]`, `[31:30]`, `[48:46]`, and `[61:52]` MUST be zero. -/
+def wgmmaReservedMask64 : UInt64 := 0x3FF1C000C000C000
+
+/-- Exact Hopper `SM90::GMMA::LayoutType` decoding (`bits [63:62]`):
+    `0 = INTERLEAVE`, `1 = B128`, `2 = B64`, `3 = B32`. -/
+def decodeWgmmaLayoutType (lt : Nat) : TmaSwizzleMode :=
+  match lt with
+  | 0 => .disable
+  | 1 => .b128_16B
+  | 2 => .b64
+  | 3 => .b32
+  | _ => .disable
+
+def wgmmaSwizzleModeName : TmaSwizzleMode → String
+  | .disable  => "INTERLEAVE"
+  | .b32      => "SWIZZLE_32B"
+  | .b64      => "SWIZZLE_64B"
+  | .b128_16B => "SWIZZLE_128B"
+  | .b128_32B => "SWIZZLE_128B_32B"
+  | .b128_64B => "SWIZZLE_128B_64B"
+
+/-- Decoded fields of a 64-bit Hopper `wgmma` shared-memory matrix descriptor. -/
+structure DecodedWgmmaDesc where
+  raw64            : UInt64
+  startAddrBytes   : Nat
+  lboBytes         : Nat
+  sboBytes         : Nat
+  baseOffset       : Nat
+  layoutTypeRaw    : Nat
+  swizzleMode      : TmaSwizzleMode
+  reservedBitsZero : Bool
+  deriving Repr, BEq, DecidableEq
+
+/-- Decode a 64-bit Hopper `GmmaDescriptor` word per `cute/arch/mma_sm90_desc.hpp`. -/
+def decodeWgmmaDesc64 (raw : UInt64) : DecodedWgmmaDesc :=
+  let startAddr := ((raw &&& 0x3FFF).toNat) <<< 4
+  let lbo       := (((raw >>> 16) &&& 0x3FFF).toNat) <<< 4
+  let sbo       := (((raw >>> 32) &&& 0x3FFF).toNat) <<< 4
+  let baseOff   := ((raw >>> 49) &&& 0x7).toNat
+  let ltRaw     := ((raw >>> 62) &&& 0x3).toNat
+  {
+    raw64            := raw
+    startAddrBytes   := startAddr
+    lboBytes         := lbo
+    sboBytes         := sbo
+    baseOffset       := baseOff
+    layoutTypeRaw    := ltRaw
+    swizzleMode      := decodeWgmmaLayoutType ltRaw
+    reservedBitsZero := (raw &&& wgmmaReservedMask64) == 0
+  }
+
+/-- Hopper PTX ISA §9.7.14.5.15 `base_offset` bound per swizzle mode:
+    `INTERLEAVE` / `B32` require `base_offset = 0`; `B64` requires `< 4`; `B128` requires `< 8`. -/
+def validWgmmaBaseOffset (mode : TmaSwizzleMode) (bo : Nat) : Prop :=
+  match mode with
+  | .disable  => bo = 0
+  | .b32      => bo = 0
+  | .b64      => bo < 4
+  | .b128_16B => bo < 8
+  | _         => False
+
+instance instDecidableValidWgmmaBaseOffset (mode : TmaSwizzleMode) (bo : Nat) :
+    Decidable (validWgmmaBaseOffset mode bo) := by
+  cases mode <;> unfold validWgmmaBaseOffset <;> infer_instance
+
+/-- Formal Hopper `wgmma` matrix descriptor legality predicate linking PTX 64-bit descriptor
+    fields directly to `TileCert.Hardware.DescriptorModel`. -/
+def ValidWgmmaDesc (arch : GpuArch) (d : DecodedWgmmaDesc) : Prop :=
+  arch.supportsWgmma = true ∧
+  (tmaSwizzleOfMode d.swizzleMode).Valid ∧
+  ValidTmaModeForArch arch d.swizzleMode ∧
+  d.reservedBitsZero = true ∧
+  0 < d.sboBytes ∧
+  d.startAddrBytes % 16 = 0 ∧
+  d.lboBytes % 16 = 0 ∧
+  d.sboBytes % 16 = 0 ∧
+  validWgmmaBaseOffset d.swizzleMode d.baseOffset
+
+/-- Executable Hopper `wgmma` 64-bit matrix descriptor checker. -/
+def checkWgmmaDesc64 (arch : GpuArch) (raw : UInt64) : Except String DecodedWgmmaDesc :=
+  let d := decodeWgmmaDesc64 raw
+  if !arch.supportsWgmma then
+    .error s!"wgmma descriptor unsupported on {repr arch} (requires Hopper sm_90a)"
+  else if !d.reservedBitsZero then
+    .error s!"wgmma descriptor has non-zero reserved bits (raw={raw.toNat}, mask={wgmmaReservedMask64.toNat})"
+  else if d.sboBytes == 0 then
+    .error "wgmma descriptor has stride_byte_offset (SBO) = 0 (must be > 0)"
+  else if !decide (validWgmmaBaseOffset d.swizzleMode d.baseOffset) then
+    .error s!"wgmma descriptor base_offset={d.baseOffset} invalid for {wgmmaSwizzleModeName d.swizzleMode}"
+  else if !decide (ValidTmaModeForArch arch d.swizzleMode) then
+    .error s!"wgmma descriptor swizzle mode {wgmmaSwizzleModeName d.swizzleMode} unsupported on {repr arch}"
+  else
+    .ok d
+
+private theorem decodeWgmmaLayoutType_valid (lt : Nat) :
+    (tmaSwizzleOfMode (decodeWgmmaLayoutType lt)).Valid := by
+  unfold decodeWgmmaLayoutType
+  split <;> exact tmaSwizzleOfMode_valid _
+
+private theorem shiftLeft4_mod16 (n : Nat) : (n <<< 4) % 16 = 0 := by
+  rw [Nat.shiftLeft_eq]
+  change (n * 16) % 16 = 0
+  exact Nat.mul_mod_left n 16
+
+/-- **Soundness Theorem (`checkWgmmaDesc64_sound`):**
+    If `checkWgmmaDesc64 arch raw = .ok d`, then every Hopper hardware descriptor invariant
+    (`arch.supportsWgmma`, valid involutive byte-space `Swizzle`, `ValidTmaModeForArch`,
+    zero reserved bits, positive 16B-aligned `SBO`, 16B-aligned `start_addr`/`LBO`, and valid
+    `base_offset`) holds formally. -/
+theorem checkWgmmaDesc64_sound (arch : GpuArch) (raw : UInt64) (d : DecodedWgmmaDesc)
+    (h : checkWgmmaDesc64 arch raw = .ok d) :
+    ValidWgmmaDesc arch d := by
+  unfold checkWgmmaDesc64 at h
+  dsimp only at h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  split at h
+  · cases h
+  rename_i hArch hRes hSbo hBo hMode
+  cases h
+  have hArchT : arch.supportsWgmma = true := by
+    cases hb : arch.supportsWgmma
+    · simp [hb] at hArch
+    · rfl
+  have hResT : (decodeWgmmaDesc64 raw).reservedBitsZero = true := by
+    cases hb : (decodeWgmmaDesc64 raw).reservedBitsZero
+    · simp [hb] at hRes
+    · rfl
+  have hSboPos : 0 < (decodeWgmmaDesc64 raw).sboBytes := by
+    have hNe : (decodeWgmmaDesc64 raw).sboBytes ≠ 0 := by
+      intro hz
+      simp [hz] at hSbo
+    omega
+  have hBoV : validWgmmaBaseOffset (decodeWgmmaDesc64 raw).swizzleMode (decodeWgmmaDesc64 raw).baseOffset := by
+    cases hd : decide (validWgmmaBaseOffset (decodeWgmmaDesc64 raw).swizzleMode (decodeWgmmaDesc64 raw).baseOffset)
+    · simp [hd] at hBo
+    · exact of_decide_eq_true hd
+  have hModeV : ValidTmaModeForArch arch (decodeWgmmaDesc64 raw).swizzleMode := by
+    cases hd : decide (ValidTmaModeForArch arch (decodeWgmmaDesc64 raw).swizzleMode)
+    · simp [hd] at hMode
+    · exact of_decide_eq_true hd
+  refine ⟨hArchT, decodeWgmmaLayoutType_valid _, hModeV, hResT, hSboPos,
+          shiftLeft4_mod16 _, shiftLeft4_mod16 _, shiftLeft4_mod16 _, hBoV⟩
+
+/-- 64-bit known-bits abstract domain for slicing `wgmma` descriptors even when the dynamic
+    SMEM `start_address_` (`bits [13:0]`) is symbolic.
+    Invariant: `(val &&& mask) = val`, and for every concrete word `x` matching `kb`,
+    `(x &&& kb.mask) = (kb.val &&& kb.mask)`. -/
+structure KnownBits64 where
+  mask : UInt64
+  val  : UInt64
+  deriving Repr, BEq, DecidableEq, Inhabited
+
+def KnownBits64.Matches (kb : KnownBits64) (x : UInt64) : Prop :=
+  (x &&& kb.mask) = (kb.val &&& kb.mask)
+
+def KnownBits64.top : KnownBits64 := ⟨0, 0⟩
+def KnownBits64.const (c : UInt64) : KnownBits64 := ⟨0xFFFFFFFFFFFFFFFF, c⟩
+
+def kbAnd (a b : KnownBits64) : KnownBits64 :=
+  let aZero := a.mask &&& (~~~a.val)
+  let bZero := b.mask &&& (~~~b.val)
+  let bothKnown := a.mask &&& b.mask
+  let m := aZero ||| bZero ||| bothKnown
+  let v := (a.val &&& b.val) &&& m
+  ⟨m, v⟩
+
+def kbOr (a b : KnownBits64) : KnownBits64 :=
+  let aOne := a.mask &&& a.val
+  let bOne := b.mask &&& b.val
+  let bothKnown := a.mask &&& b.mask
+  let m := aOne ||| bOne ||| bothKnown
+  let v := (aOne ||| bOne ||| (a.val ||| b.val)) &&& m
+  ⟨m, v⟩
+
+def kbXor (a b : KnownBits64) : KnownBits64 :=
+  let m := a.mask &&& b.mask
+  ⟨m, (a.val ^^^ b.val) &&& m⟩
+
+def kbShl (a : KnownBits64) (sh : Nat) : KnownBits64 :=
+  if sh ≥ 64 then ⟨0xFFFFFFFFFFFFFFFF, 0⟩
+  else if sh == 0 then a
+  else
+    let s := UInt64.ofNat sh
+    let lowOnes : UInt64 := (1 <<< s) - 1
+    let m := (a.mask <<< s) ||| lowOnes
+    let v := (a.val <<< s) &&& m
+    ⟨m, v⟩
+
+def kbShr (a : KnownBits64) (sh : Nat) : KnownBits64 :=
+  if sh ≥ 64 then ⟨0xFFFFFFFFFFFFFFFF, 0⟩
+  else if sh == 0 then a
+  else
+    let s := UInt64.ofNat sh
+    let hiOnes : UInt64 := ~~~((1 <<< UInt64.ofNat (64 - sh)) - 1)
+    let m := (a.mask >>> s) ||| hiOnes
+    let v := (a.val >>> s) &&& m
+    ⟨m, v⟩
+
+/-- **Soundness of `kbAnd`:** every concrete `x &&& y` satisfies `kbAnd a b` whenever
+    `x` matches `a` and `y` matches `b`. -/
+theorem kbAnd_sound (a b : KnownBits64) (x y : UInt64)
+    (hx : a.Matches x) (hy : b.Matches y) :
+    (kbAnd a b).Matches (x &&& y) := by
+  unfold KnownBits64.Matches kbAnd at *
+  have hx' : x.toBitVec &&& a.mask.toBitVec = a.val.toBitVec &&& a.mask.toBitVec :=
+    congrArg UInt64.toBitVec hx
+  have hy' : y.toBitVec &&& b.mask.toBitVec = b.val.toBitVec &&& b.mask.toBitVec :=
+    congrArg UInt64.toBitVec hy
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hxi := congrArg (fun bv : BitVec 64 => bv.getLsbD i) hx'
+  have hyi := congrArg (fun bv : BitVec 64 => bv.getLsbD i) hy'
+  simp only [UInt64.toBitVec_and, UInt64.toBitVec_or, UInt64.toBitVec_not,
+    BitVec.getLsbD_and, BitVec.getLsbD_or, BitVec.getLsbD_not, hi, decide_true, Bool.true_and] at hxi hyi ⊢
+  cases hx0 : x.toBitVec.getLsbD i <;> cases hy0 : y.toBitVec.getLsbD i <;>
+  cases ham : a.mask.toBitVec.getLsbD i <;> cases hbm : b.mask.toBitVec.getLsbD i <;>
+  cases hav : a.val.toBitVec.getLsbD i <;> cases hbv : b.val.toBitVec.getLsbD i <;>
+  simp_all
+
+/-- **Soundness of `kbOr`:** every concrete `x ||| y` satisfies `kbOr a b` whenever
+    `x` matches `a` and `y` matches `b`. -/
+theorem kbOr_sound (a b : KnownBits64) (x y : UInt64)
+    (hx : a.Matches x) (hy : b.Matches y) :
+    (kbOr a b).Matches (x ||| y) := by
+  unfold KnownBits64.Matches kbOr at *
+  have hx' : x.toBitVec &&& a.mask.toBitVec = a.val.toBitVec &&& a.mask.toBitVec :=
+    congrArg UInt64.toBitVec hx
+  have hy' : y.toBitVec &&& b.mask.toBitVec = b.val.toBitVec &&& b.mask.toBitVec :=
+    congrArg UInt64.toBitVec hy
+  apply UInt64.eq_of_toBitVec_eq
+  apply BitVec.eq_of_getLsbD_eq
+  intro i hi
+  have hxi := congrArg (fun bv : BitVec 64 => bv.getLsbD i) hx'
+  have hyi := congrArg (fun bv : BitVec 64 => bv.getLsbD i) hy'
+  simp only [UInt64.toBitVec_and, UInt64.toBitVec_or,
+    BitVec.getLsbD_and, BitVec.getLsbD_or] at hxi hyi ⊢
+  cases hx0 : x.toBitVec.getLsbD i <;> cases hy0 : y.toBitVec.getLsbD i <;>
+  cases ham : a.mask.toBitVec.getLsbD i <;> cases hbm : b.mask.toBitVec.getLsbD i <;>
+  cases hav : a.val.toBitVec.getLsbD i <;> cases hbv : b.val.toBitVec.getLsbD i <;>
+  simp_all
+
+/-- Per-site PTX `wgmma.mma_async` descriptor audit report. -/
+structure PtxWgmmaDescResult where
+  pc             : Nat
+  opcode         : String
+  operand        : String      -- "A" or "B"
+  swizzleMode    : String
+  lboBytes       : Option Nat := none
+  sboBytes       : Option Nat := none
+  baseOffset     : Option Nat := none
+  startAddrBytes : Option Nat := none
+  ok             : Bool := true
+  errors         : Array String := #[]
+  sourceFile     : Option String := none
+  sourceLine     : Option Nat := none
+  deriving Repr
+
+private def parseU64Const? (tok0 : String) : Option UInt64 :=
+  let t0 := trimS tok0
+  let t :=
+    if t0.endsWith "ULL" || t0.endsWith "ull" then (t0.dropEnd 3).toString
+    else if t0.endsWith "UL" || t0.endsWith "ul" || t0.endsWith "LL" || t0.endsWith "ll" then (t0.dropEnd 2).toString
+    else if t0.endsWith "U" || t0.endsWith "u" || t0.endsWith "L" || t0.endsWith "l" then (t0.dropEnd 1).toString
+    else t0
+  match parseIntConst? t with
+  | some v =>
+      if v ≥ 0 then some (UInt64.ofNat v.toNat)
+      else
+        let mod64 : Int := (1 : Int) <<< 64
+        let u := ((v % mod64) + mod64) % mod64
+        some (UInt64.ofNat u.toNat)
+  | none => none
+
+private def gpuArchFromPtxStr (arch : String) : GpuArch :=
+  let a := arch.toLower
+  if a.startsWith "sm_80" then .sm80
+  else if a.startsWith "sm_86" then .sm86
+  else if a.startsWith "sm_89" then .sm89
+  else if a.startsWith "sm_90" then .sm90
+  else if a.startsWith "sm_103" then .sm103
+  else if a.startsWith "sm_100" then .sm100
+  else if a.startsWith "sm_120" || a.startsWith "sm_121" then .sm120
+  else .sm90
+
+private partial def slicePtxKnownBits64 (k : ParsedPtxKernel) (cfg : PtxCfg)
+    (allDefs : Std.HashMap String (Array Nat)) (tok0 : String) (atPc depth : Nat)
+    (active : List String) : KnownBits64 :=
+  if depth > 48 then KnownBits64.top
+  else
+    let tok := trimS tok0
+    match parseU64Const? tok with
+    | some c => KnownBits64.const c
+    | none =>
+      if active.contains tok then KnownBits64.top
+      else
+        let rdefs := reachingDefs allDefs cfg tok atPc
+        match rdefs.toList with
+        | [dPc] =>
+            let d := k.insts[dPc]!
+            let dop := d.opcode
+            let bop := match dop.splitOn "." with | h :: _ => h | [] => dop
+            let recTok (t : String) : KnownBits64 :=
+              slicePtxKnownBits64 k cfg allDefs t dPc (depth + 1) (tok :: active)
+            if bop == "mov" && d.srcs.size > 0 then
+              match parsePtxRegTuple? d.srcs[0]! with
+              | some elems =>
+                  if elems.size == 2 && dop.endsWith "64" then
+                    let lo := kbAnd (recTok elems[0]!) (KnownBits64.const 0xFFFFFFFF)
+                    let hi := kbShl (recTok elems[1]!) 32
+                    kbOr lo hi
+                  else KnownBits64.top
+              | none => recTok d.srcs[0]!
+            else if bop == "cvt" && d.srcs.size > 0 then
+              if dop.startsWith "cvt.u64.u32" || dop.startsWith "cvt.u64.b32" then
+                kbAnd (recTok d.srcs[0]!) (KnownBits64.const 0xFFFFFFFF)
+              else if dop.startsWith "cvt.u64.u16" then
+                kbAnd (recTok d.srcs[0]!) (KnownBits64.const 0xFFFF)
+              else if dop.startsWith "cvt.u32." || dop.startsWith "cvt.s32." || dop.startsWith "cvt.b32." then
+                kbAnd (recTok d.srcs[0]!) (KnownBits64.const 0xFFFFFFFF)
+              else recTok d.srcs[0]!
+            else if bop == "cvta" && d.srcs.size > 0 then
+              if hasSub dop ".shared" then
+                kbAnd (recTok d.srcs[0]!) (KnownBits64.const 0xFFFFFFFF)
+              else KnownBits64.top
+            else if bop == "or" && d.srcs.size ≥ 2 then
+              kbOr (recTok d.srcs[0]!) (recTok d.srcs[1]!)
+            else if bop == "and" && d.srcs.size ≥ 2 then
+              kbAnd (recTok d.srcs[0]!) (recTok d.srcs[1]!)
+            else if bop == "xor" && d.srcs.size ≥ 2 then
+              kbXor (recTok d.srcs[0]!) (recTok d.srcs[1]!)
+            else if bop == "shl" && d.srcs.size ≥ 2 then
+              let a := recTok d.srcs[0]!
+              let b := recTok d.srcs[1]!
+              if b.mask == 0xFFFFFFFFFFFFFFFF then
+                let res := kbShl a b.val.toNat
+                if dop.endsWith "32" then kbAnd res (KnownBits64.const 0xFFFFFFFF) else res
+              else KnownBits64.top
+            else if bop == "shr" && d.srcs.size ≥ 2 && (hasSub dop ".u" || hasSub dop ".b") then
+              let a := recTok d.srcs[0]!
+              let b := recTok d.srcs[1]!
+              if b.mask == 0xFFFFFFFFFFFFFFFF then
+                let a' := if dop.endsWith "32" then kbAnd a (KnownBits64.const 0xFFFFFFFF) else a
+                kbShr a' b.val.toNat
+              else KnownBits64.top
+            else if bop == "add" && d.srcs.size ≥ 2 then
+              let a := recTok d.srcs[0]!
+              let b := recTok d.srcs[1]!
+              if a.mask == 0xFFFFFFFFFFFFFFFF && b.mask == 0xFFFFFFFFFFFFFFFF then
+                KnownBits64.const (a.val + b.val)
+              else
+                -- Preserve upper descriptor fields (`bits [63:16]`) when adding a small K-step
+                -- offset `< 0x4000` into `start_address_` (`bits [13:0]`) and bits `[15:14]` are known 0.
+                let (baseKb, offKb) := if b.mask == 0xFFFFFFFFFFFFFFFF then (a, b) else (b, a)
+                if offKb.mask == 0xFFFFFFFFFFFFFFFF && offKb.val < 0x4000 &&
+                   ((baseKb.mask &&& 0xC000) == 0xC000) && ((baseKb.val &&& 0xC000) == 0) then
+                  ⟨baseKb.mask &&& 0xFFFFFFFFFFFF0000, baseKb.val &&& 0xFFFFFFFFFFFF0000⟩
+                else KnownBits64.top
+            else if bop == "bfi" && d.srcs.size ≥ 4 then
+              let f := recTok d.srcs[0]!
+              let a := recTok d.srcs[1]!
+              let p := recTok d.srcs[2]!
+              let l := recTok d.srcs[3]!
+              if p.mask == 0xFFFFFFFFFFFFFFFF && l.mask == 0xFFFFFFFFFFFFFFFF then
+                let pos := p.val.toNat
+                let len := l.val.toNat
+                if pos < 64 && len > 0 && pos + len ≤ 64 then
+                  let fieldMask : UInt64 := if len == 64 then 0xFFFFFFFFFFFFFFFF else (1 <<< UInt64.ofNat len) - 1
+                  let placedMask : UInt64 := fieldMask <<< UInt64.ofNat pos
+                  let keepA := kbAnd a (KnownBits64.const (~~~placedMask))
+                  let insF := kbShl (kbAnd f (KnownBits64.const fieldMask)) pos
+                  kbOr keepA insF
+                else KnownBits64.top
+              else KnownBits64.top
+            else KnownBits64.top
+        | _ => KnownBits64.top
+
+/-- Validate all known fields of a sliced 64-bit Hopper `wgmma` matrix descriptor. -/
+private def evaluateWgmmaDescKb (arch : GpuArch) (pc : Nat) (opcode operand : String)
+    (kb : KnownBits64) (srcFile : Option String) (srcLine : Option Nat) :
+    Option PtxWgmmaDescResult :=
+  let ltMask : UInt64 := 0xC000000000000000
+  let sboMask : UInt64 := 0x00003FFF00000000
+  let lboMask : UInt64 := 0x000000003FFF0000
+  let boMask  : UInt64 := 0x000E000000000000
+  let saMask  : UInt64 := 0x0000000000003FFF
+  let ltKnown  := (kb.mask &&& ltMask) == ltMask
+  let sboKnown := (kb.mask &&& sboMask) == sboMask
+  let lboKnown := (kb.mask &&& lboMask) == lboMask
+  let boKnown  := (kb.mask &&& boMask) == boMask
+  let saKnown  := (kb.mask &&& saMask) == saMask
+  let resNonZero := ((kb.mask &&& kb.val) &&& wgmmaReservedMask64) != 0
+  if !(ltKnown || sboKnown || lboKnown || resNonZero) then none
+  else Id.run do
+    let mut errs : Array String := #[]
+    if !arch.supportsWgmma then
+      errs := errs.push s!"wgmma.mma_async ({operand} desc) unsupported on {repr arch} (requires Hopper sm_90a)"
+    if resNonZero then
+      errs := errs.push s!"wgmma {operand} descriptor has non-zero reserved bit(s) (bits [15:14]/[31:30]/[48:46]/[61:52])"
+    let modeOpt : Option TmaSwizzleMode :=
+      if ltKnown then some (decodeWgmmaLayoutType (((kb.val >>> 62) &&& 0x3).toNat))
+      else none
+    let sboOpt : Option Nat :=
+      if sboKnown then some ((((kb.val >>> 32) &&& 0x3FFF).toNat) <<< 4)
+      else none
+    let lboOpt : Option Nat :=
+      if lboKnown then some ((((kb.val >>> 16) &&& 0x3FFF).toNat) <<< 4)
+      else none
+    let boOpt : Option Nat :=
+      if boKnown then some (((kb.val >>> 49) &&& 0x7).toNat)
+      else none
+    let saOpt : Option Nat :=
+      if saKnown then some (((kb.val &&& 0x3FFF).toNat) <<< 4)
+      else none
+    if let some sbo := sboOpt then
+      if sbo == 0 then
+        errs := errs.push s!"wgmma {operand} descriptor has SBO = 0 (stride_byte_offset must be > 0)"
+    match modeOpt, boOpt with
+    | some mode, some bo =>
+        if !decide (validWgmmaBaseOffset mode bo) then
+          errs := errs.push s!"wgmma {operand} descriptor base_offset={bo} invalid for {wgmmaSwizzleModeName mode}"
+    | _, _ => pure ()
+    let modeName := match modeOpt with
+      | some m => wgmmaSwizzleModeName m
+      | none => "UNKNOWN"
+    return some {
+      pc := pc, opcode := opcode, operand := operand, swizzleMode := modeName,
+      lboBytes := lboOpt, sboBytes := sboOpt, baseOffset := boOpt, startAddrBytes := saOpt,
+      ok := errs.isEmpty, errors := errs, sourceFile := srcFile, sourceLine := srcLine
+    }
+
 structure PtxKernelResult where
   name                 : String
   arch                 : String
@@ -2900,6 +3370,9 @@ structure PtxKernelResult where
   ldmatrixOps          : Nat
   stmatrixOps          : Nat
   wgmmaOps             : Nat
+  wgmmaDescsChecked    : Nat := 0
+  wgmmaDescsInvalid    : Nat := 0
+  wgmmaDescReports     : Array PtxWgmmaDescResult := #[]
   tcgen05MmaOps        : Nat
   tmaOps               : Nat
   tmemAllocCols        : Option Nat
@@ -3286,6 +3759,8 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     errors := errors.push s!"ld/st.global 256-bit (.v8.b32 / .v4.b64) instructions are unsupported on {arch}; requires Blackwell sm_100+/sm_120 (PTX 8.8)"
   if isPreSm90 && (tmaOps > 0 || wgmmaOps > 0 || tc05MmaOps > 0 || !tmemAllocs.isEmpty) then
     errors := errors.push s!"TMA / wgmma / tcgen05 instructions are unsupported on {arch} (requires sm_90a+)"
+  if wgmmaOps > 0 && !(arch.toLower.startsWith "sm_90") && !isPreSm90 then
+    errors := errors.push s!"wgmma.mma_async instructions are Hopper-only (unsupported on {arch}; requires sm_90a)"
   if wgmmaOps > 0 || tc05MmaOps > 0 then
     if let some ma := k.minLargeAlign then
       if ma < 128 then
@@ -3768,6 +4243,39 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
       }
       break
 
+  -- Hopper `wgmma.mma_async` 64-bit matrix descriptor verification (A/B SMEM descriptors)
+  let mut wgmmaDescReports : Array PtxWgmmaDescResult := #[]
+  let mut wgmmaDescsChecked : Nat := 0
+  let mut wgmmaDescsInvalid : Nat := 0
+  if wgmmaOps > 0 then
+    let gArch := gpuArchFromPtxStr arch
+    for pcI in [0:k.insts.size] do
+      let ins := k.insts[pcI]!
+      if !ins.isLabel && ins.opcode.startsWith "wgmma.mma_async" then
+        -- Operands: `[dstTuple, opA (reg tuple or %rd_a), opB (%rd_b), ...]`
+        let checkDescOp (opName : String) (tok : String) : (Option PtxWgmmaDescResult) :=
+          let t := trimS tok
+          if t.isEmpty || t.startsWith "{" then none
+          else
+            let kb := slicePtxKnownBits64 k cfg allDefs t pcI 0 []
+            evaluateWgmmaDescKb gArch pcI ins.opcode opName kb ins.sourceFile ins.sourceLine
+        if ins.srcs.size ≥ 2 then
+          if let some rep := checkDescOp "A" ins.srcs[1]! then
+            wgmmaDescsChecked := wgmmaDescsChecked + 1
+            if !rep.ok then
+              wgmmaDescsInvalid := wgmmaDescsInvalid + 1
+              for e in rep.errors do
+                errors := errors.push s!"pc={pcI}: {e}"
+            wgmmaDescReports := wgmmaDescReports.push rep
+        if ins.srcs.size ≥ 3 then
+          if let some rep := checkDescOp "B" ins.srcs[2]! then
+            wgmmaDescsChecked := wgmmaDescsChecked + 1
+            if !rep.ok then
+              wgmmaDescsInvalid := wgmmaDescsInvalid + 1
+              for e in rep.errors do
+                errors := errors.push s!"pc={pcI}: {e}"
+            wgmmaDescReports := wgmmaDescReports.push rep
+
   let assumptions : Array String :=
     (constArgs.map (fun p => s!"{p.1}={p.2}") ++
      alignedArgs.map (fun p => s!"{p.1}%{p.2}=0")).toArray
@@ -3776,6 +4284,8 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     name := k.name, arch := arch, ptxLines := k.rawLines.size,
     staticSmemBytes := k.staticSmem, localSpillOps := localSpills,
     ldmatrixOps := ldmOps, stmatrixOps := stmOps, wgmmaOps := wgmmaOps,
+    wgmmaDescsChecked := wgmmaDescsChecked, wgmmaDescsInvalid := wgmmaDescsInvalid,
+    wgmmaDescReports := wgmmaDescReports,
     tcgen05MmaOps := tc05MmaOps, tmaOps := tmaOps, tmemAllocCols := allocCols?,
     smemSitesTotal := sitesTotal, smemSitesSliced := sitesSliced,
     smemSitesBcf := sitesBcf, smemSitesConf := sitesConf,
@@ -3878,9 +4388,33 @@ private def ptxGlobalSiteToJson (g : PtxGlobalSiteResult) : String :=
     s!"\"source_line\":{srcLineJson}"
   ] ++ "}"
 
+private def optNatJson : Option Nat → String
+  | some n => toString n
+  | none => "null"
+
+private def ptxWgmmaDescToJson (w : PtxWgmmaDescResult) : String :=
+  let srcFileJson := match w.sourceFile with | some sf => ptxJsonStr sf | none => "null"
+  let srcLineJson := match w.sourceLine with | some sl => toString sl | none => "null"
+  let errsJson := "[" ++ String.intercalate "," (w.errors.toList.map ptxJsonStr) ++ "]"
+  "{" ++ String.intercalate "," [
+    s!"\"pc\":{w.pc}",
+    s!"\"opcode\":{ptxJsonStr w.opcode}",
+    s!"\"operand\":{ptxJsonStr w.operand}",
+    s!"\"swizzle_mode\":{ptxJsonStr w.swizzleMode}",
+    s!"\"lbo_bytes\":{optNatJson w.lboBytes}",
+    s!"\"sbo_bytes\":{optNatJson w.sboBytes}",
+    s!"\"base_offset\":{optNatJson w.baseOffset}",
+    s!"\"start_addr_bytes\":{optNatJson w.startAddrBytes}",
+    s!"\"ok\":{w.ok}",
+    s!"\"errors\":{errsJson}",
+    s!"\"source_file\":{srcFileJson}",
+    s!"\"source_line\":{srcLineJson}"
+  ] ++ "}"
+
 def ptxKernelResultToJson (k : PtxKernelResult) : String :=
   let sitesJson := "[" ++ String.intercalate "," (k.sites.toList.map ptxSiteToJson) ++ "]"
   let globalSitesJson := "[" ++ String.intercalate "," (k.globalSites.toList.map ptxGlobalSiteToJson) ++ "]"
+  let wgmmaDescsJson := "[" ++ String.intercalate "," (k.wgmmaDescReports.toList.map ptxWgmmaDescToJson) ++ "]"
   let errsJson := "[" ++ String.intercalate "," (k.errors.toList.map ptxJsonStr) ++ "]"
   let warnsJson := "[" ++ String.intercalate "," (k.warnings.toList.map ptxJsonStr) ++ "]"
   let assumesJson := "[" ++ String.intercalate "," (k.assumptions.toList.map ptxJsonStr) ++ "]"
@@ -3896,6 +4430,9 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
     s!"\"ldmatrix_ops\":{k.ldmatrixOps}",
     s!"\"stmatrix_ops\":{k.stmatrixOps}",
     s!"\"wgmma_ops\":{k.wgmmaOps}",
+    s!"\"wgmma_descs_checked\":{k.wgmmaDescsChecked}",
+    s!"\"wgmma_descs_invalid\":{k.wgmmaDescsInvalid}",
+    s!"\"wgmma_desc_reports\":{wgmmaDescsJson}",
     s!"\"tcgen05_mma_ops\":{k.tcgen05MmaOps}",
     s!"\"tma_ops\":{k.tmaOps}",
     s!"\"tmem_alloc_cols\":{tmemStr}",
