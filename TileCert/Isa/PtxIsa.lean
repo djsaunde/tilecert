@@ -4206,7 +4206,7 @@ private def smemLimitForArch (arch : String) : Nat :=
 
 /-- Audit one parsed NVPTX `.entry` kernel natively in Lean 4 (zero Python). -/
 def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
-    (maxSmemSites : Nat := 64) (alignedArgs : List (String × Nat) := [])
+    (maxSmemSites : Nat := 512) (alignedArgs : List (String × Nat) := [])
     (constArgs : List (String × Nat) := []) : PtxKernelResult := Id.run do
   let smemLimit := smemLimitForArch arch
   let aLow := arch.toLower
@@ -5153,7 +5153,7 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
 
 /-- Audit an entire NVPTX module natively in Lean 4 (parallelized across kernels, with optional
     pre-audit vendor-kernel filtering to skip CUB/Thrust templates before slicing). -/
-def auditPtxTextFiltered (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 64)
+def auditPtxTextFiltered (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 512)
     (alignedArgs : List (String × Nat) := [])
     (constArgs : List (String × Nat) := [])
     (firstPartyOnly : Bool := false) :
@@ -5168,7 +5168,7 @@ def auditPtxTextFiltered (ptx : String) (arch : String := "sm_100a") (maxSmemSit
   (res, omitted)
 
 /-- Audit an entire NVPTX module natively in Lean 4 (zero Python). -/
-def auditPtxText (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 64)
+def auditPtxText (ptx : String) (arch : String := "sm_100a") (maxSmemSites : Nat := 512)
     (alignedArgs : List (String × Nat) := [])
     (constArgs : List (String × Nat) := []) :
     Array PtxKernelResult :=

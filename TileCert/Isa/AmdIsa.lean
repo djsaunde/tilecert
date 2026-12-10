@@ -1814,6 +1814,44 @@ def parseRegName? (nm : String) : Option AmdReg :=
     | none => none
   else none
 
+private def parseScalarCmp? (rawLine : String) : Option (String × AmdOperand × AmdOperand) :=
+  let ln := trimStr (stripCommentsAndObjdump rawLine)
+  if ln.isEmpty || ln.startsWith "." || ln.endsWith ":" then none
+  else
+    let (op0, rest) := splitFirstWs ln
+    let op := op0.toLower
+    if op.startsWith "s_cmp_" then
+      let ops := splitOperands rest
+      match ops[0]?, ops[1]? with
+      | some a, some b => some (op, parseOperand a, parseOperand b)
+      | _, _ => none
+    else none
+
+private def evalScalarCmp32 (op : String) (a b : UInt32) : Option Bool :=
+  let asI : Int := if a.toNat ≥ 0x80000000 then Int.ofNat a.toNat - 0x100000000 else Int.ofNat a.toNat
+  let bsI : Int := if b.toNat ≥ 0x80000000 then Int.ofNat b.toNat - 0x100000000 else Int.ofNat b.toNat
+  if op == "s_cmp_eq_u32" || op == "s_cmp_eq_i32" then some (a == b)
+  else if op == "s_cmp_lg_u32" || op == "s_cmp_lg_i32" then some (a != b)
+  else if op == "s_cmp_gt_u32" then some (a.toNat > b.toNat)
+  else if op == "s_cmp_ge_u32" then some (a.toNat ≥ b.toNat)
+  else if op == "s_cmp_lt_u32" then some (a.toNat < b.toNat)
+  else if op == "s_cmp_le_u32" then some (a.toNat ≤ b.toNat)
+  else if op == "s_cmp_gt_i32" then some (asI > bsI)
+  else if op == "s_cmp_ge_i32" then some (asI ≥ bsI)
+  else if op == "s_cmp_lt_i32" then some (asI < bsI)
+  else if op == "s_cmp_le_i32" then some (asI ≤ bsI)
+  else none
+
+private def isScalarAluClobberingScc (rawLine : String) : Bool :=
+  let ln := trimStr (stripCommentsAndObjdump rawLine)
+  let (op0, _) := splitFirstWs ln
+  let op := op0.toLower
+  op.startsWith "s_add" || op.startsWith "s_sub" || op.startsWith "s_and" ||
+  op.startsWith "s_or" || op.startsWith "s_xor" || op.startsWith "s_lsh" ||
+  op.startsWith "s_ash" || op.startsWith "s_min" || op.startsWith "s_max" ||
+  op.startsWith "s_abs" || op.startsWith "s_not" || op.startsWith "s_bitcmp" ||
+  op.startsWith "s_cmpk_"
+
 private structure AmdJoinSnap where
   vregs      : Array (Option (Array UInt32))
   sregs      : Array (Option (Array UInt32))
@@ -1827,6 +1865,7 @@ private structure AmdJoinSnap where
   sgprMasks  : Std.HashMap String Nat
   savedExec  : Std.HashMap String Nat
   laneSpills : Std.HashMap (Nat × Nat) UInt32 := {}
+  scc?       : Option Bool := none
 
 private def alistToMap (xs : List (String × Nat)) : Std.HashMap String Nat :=
   xs.foldl (fun m (k, v) => m.insert k v) {}
@@ -1960,20 +1999,24 @@ private def joinSnaps (snaps : Array AmdJoinSnap) : AmdJoinSnap :=
   let sgprM := joinMaskMaps (snaps.map (·.sgprMasks))
   let savedE := joinMaskMaps (snaps.map (·.savedExec))
   let spills := joinLaneSpills (snaps.map (·.laneSpills))
+  let sccJoined : Option Bool :=
+    if h : 0 < snaps.size then
+      let first := snaps[0].scc?
+      if snaps.all (fun s => s.scc? == first) then first else none
+    else none
   { vregs := vregs, sregs := sregs,
     vAligned := vAl, sAligned := sAl,
     vIvStrides := vIvs, sIvStrides := sIvs,
     vStage := vSt, sStage := sSt,
-    execMask := em, sgprMasks := sgprM, savedExec := savedE, laneSpills := spills }
+    execMask := em, sgprMasks := sgprM, savedExec := savedE, laneSpills := spills, scc? := sccJoined }
 
-/-- Fast array-backed runtime audit of a single AMDGPU kernel (exact parity with `stepAmdInstr`
-    and `fastMaskedAmdLdsStats`), with static LDS bounds, cross-`s_barrier` read-before-write,
-    direct-to-LDS DMA, CDNA4 transpose, multi-IV & ring-buffer periodicity, DWARF `.loc` mapping,
-    hot-loop impact ranking, and string-free `AmdCertInstr` AST capture. -/
-def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKernelMeta)
+/-- Single-wavefront array-backed runtime audit of an AMDGPU kernel (parameterized by `waveIdx`
+    so wave-specialized consumer blocks with `v0 = waveIdx * 64 + lane` are verified live). -/
+private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInfo : AmdKernelMeta)
     (lines : Array String) (fileTable : Std.HashMap Nat String := {})
     (constArgs : List (String × Nat) := [])
-    (alignedArgs : List (String × Nat) := []) : AmdKernelResult := Id.run do
+    (alignedArgs : List (String × Nat) := [])
+    (waveIdx : Nat := 0) : (AmdKernelResult × Bool) := Id.run do
   let instrs := lines.map parseAmdLine
   let loopInfo := computeLoopAnalysis instrs lines
 
@@ -1995,7 +2038,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
   let mut vStage : Array (Option (Nat × Nat)) := Array.replicate 256 none
   let mut sStage : Array (Option (Nat × Nat)) := Array.replicate 128 none
 
-  let v0Arr : Array UInt32 := (Array.range 64).map UInt32.ofNat
+  let v0Arr : Array UInt32 := (Array.range 64).map (fun l => UInt32.ofNat (waveIdx * 64 + l))
   let zeroArr : Array UInt32 := Array.replicate 64 0
   let onesArr : Array UInt32 := Array.replicate 64 0xFFFFFFFF
   vregs := vregs.set! 0 (some v0Arr)
@@ -2058,6 +2101,8 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
        (l.splitOn ", 8, v0").length > 1 || (l.splitOn ", 10, v0").length > 1 ||
        (l.splitOn ", 20, v0").length > 1))
   let mut hasDynamicBranch := false
+  let mut sawStaticWaveSkip := false
+  let mut scc? : Option Bool := none
   let mut seenLabels : Std.HashSet String := {}
   let mut pendingJoins : Std.HashMap String (Array AmdJoinSnap) := {}
   let mut deadFallthrough : Bool := false
@@ -2067,7 +2112,8 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
       (vIvs sIvs : Array (List (Nat × Nat)))
       (vSt sSt : Array (Option (Nat × Nat)))
       (em : Nat) (sm se : List (String × Nat))
-      (spills : Std.HashMap (Nat × Nat) UInt32) : AmdJoinSnap :=
+      (spills : Std.HashMap (Nat × Nat) UInt32)
+      (sc : Option Bool) : AmdJoinSnap :=
     { vregs := vrs, sregs := srs,
       vAligned := vAl, sAligned := sAl,
       vIvStrides := vIvs, sIvStrides := sIvs,
@@ -2075,7 +2121,8 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
       execMask := em,
       sgprMasks := alistToMap sm,
       savedExec := alistToMap se,
-      laneSpills := spills }
+      laneSpills := spills,
+      scc? := sc }
 
   let mut curSourceFile : Option String := none
   let mut curSourceLine : Option Nat := none
@@ -2278,6 +2325,16 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
       | none =>
           laneSpills := laneSpills.erase (vIdx, laneIdx)
 
+    if let some (cmpOp, opA, opB) := parseScalarCmp? rawLine then
+      match evalOp vregs sregs opA, evalOp vregs sregs opB with
+      | some va, some vb =>
+          if va.size > 0 && vb.size > 0 then
+            scc? := evalScalarCmp32 cmpOp va[0]! vb[0]!
+          else scc? := none
+      | _, _ => scc? := none
+    else if isScalarAluClobberingScc rawLine then
+      scc? := none
+
     match ins with
     | .label nm =>
         seenLabels := seenLabels.insert nm
@@ -2285,7 +2342,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
           if !snaps.isEmpty then
             let incoming :=
               if deadFallthrough then snaps
-              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills)
+              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc?)
             let joined := joinSnaps incoming
             vregs := joined.vregs
             sregs := joined.sregs
@@ -2299,6 +2356,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
             sgprMasks := mapToAlist joined.sgprMasks
             savedExec := mapToAlist joined.savedExec
             laneSpills := joined.laneSpills
+            scc? := joined.scc?
             certAstEligible := false
             pendingJoins := pendingJoins.erase nm
         deadFallthrough := false
@@ -2306,13 +2364,25 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
         -- Forward branches record a snapshot for sound diamond / if-else CFG join at `tgt`.
         -- Backward branches (loops) leave `pendingJoins` and `deadFallthrough` untouched.
         if !seenLabels.contains tgt then
-          let isCond := (rawLine.toLower.splitOn "s_cbranch").length > 1
-          if isCond then
-            hasDynamicBranch := true
-          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills
-          pendingJoins := pendingJoins.insert tgt ((pendingJoins.getD tgt #[]).push cur)
-          if !isCond then
-            deadFallthrough := true
+          let lowLn := rawLine.toLower
+          let isCond := (lowLn.splitOn "s_cbranch").length > 1
+          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc?
+          let staticTaken? : Option Bool :=
+            if !isCond then some true
+            else if hasSubstr lowLn "s_cbranch_scc0" then scc?.map (!·)
+            else if hasSubstr lowLn "s_cbranch_scc1" then scc?
+            else if hasSubstr lowLn "s_cbranch_execz" && execMask == 0 then some true
+            else none
+          match staticTaken? with
+          | some true =>
+              if isCond then sawStaticWaveSkip := true
+              pendingJoins := pendingJoins.insert tgt ((pendingJoins.getD tgt #[]).push cur)
+              deadFallthrough := true
+          | some false =>
+              sawStaticWaveSkip := true
+          | none =>
+              hasDynamicBranch := true
+              pendingJoins := pendingJoins.insert tgt ((pendingJoins.getD tgt #[]).push cur)
     | .nop => pure ()
     | .bufferLoadLds =>
         bufferLdsOps := bufferLdsOps + 1
@@ -3107,7 +3177,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
     (constArgs.map (fun p => s!"{p.1}={p.2}") ++
      alignedArgs.map (fun p => s!"{p.1}%{p.2}=0")).toArray
 
-  return {
+  return ({
     name := name, arch := arch, isaLines := lines.size,
     staticLdsBytes := ldsBytes, scratchBytes := metaInfo.scratch,
     vgprCount := metaInfo.vgpr, sgprCount := metaInfo.sgpr,
@@ -3131,6 +3201,88 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
     assumptions := assumptions,
     constAssumptions := constArgs,
     alignedAssumptions := alignedArgs
+  }, sawStaticWaveSkip)
+
+/-- Fast array-backed runtime audit of a single AMDGPU kernel (exact parity with `stepAmdInstr`
+    and `fastMaskedAmdLdsStats`), with wave-specialization live-wavefront probing (`waveIdx = 0..7`),
+    static LDS bounds, cross-`s_barrier` read-before-write, direct-to-LDS DMA, CDNA4 transpose,
+    multi-IV & ring-buffer periodicity, DWARF `.loc` mapping, hot-loop impact ranking, and
+    string-free `AmdCertInstr` AST capture. -/
+def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKernelMeta)
+    (lines : Array String) (fileTable : Std.HashMap Nat String := {})
+    (constArgs : List (String × Nat) := [])
+    (alignedArgs : List (String × Nat) := []) : AmdKernelResult := Id.run do
+  let (res0, sawWaveSkip) := auditAmdKernelLinesWave name arch metaInfo lines fileTable constArgs alignedArgs 0
+  let hasDeadSite := res0.sites.any (fun s => s.activeLanes == 0)
+  if !sawWaveSkip && !hasDeadSite then
+    return res0
+  -- Wave-specialization probing: re-simulate consumer wavefronts `waveIdx = 1..7` so blocks
+  -- guarded by `v0 >= 64` / `wave_id >= 1` (`s_and_saveexec_b64` + `s_cbranch_execz` or
+  -- `s_cmp_ge_u32` + `s_cbranch_scc0`) are verified on their live wavefronts instead of dead wave 0.
+  let mut siteMap : Std.HashMap (Nat × Nat) AmdSiteResult := {}
+  let mut siteKeys : Array (Nat × Nat) := #[]
+  for s in res0.sites do
+    let key := (s.pc, s.offset)
+    if !siteMap.contains key then siteKeys := siteKeys.push key
+    siteMap := siteMap.insert key s
+  let mut extraErrors : Array String := #[]
+  let mut extraTotal : Nat := 0
+  let mut extraSliced : Nat := 0
+  let mut extraDirectTotal : Nat := 0
+  let mut extraDirectSliced : Nat := 0
+  for wi in [1:8] do
+    let (rw, _) := auditAmdKernelLinesWave name arch metaInfo lines fileTable constArgs alignedArgs wi
+    for s in rw.sites do
+      if s.activeLanes == 0 then continue
+      let key := (s.pc, s.offset)
+      match siteMap[key]? with
+      | none =>
+          siteKeys := siteKeys.push key
+          siteMap := siteMap.insert key s
+          extraTotal := extraTotal + 1
+          extraSliced := extraSliced + 1
+          if s.isDirectLds then
+            extraDirectTotal := extraDirectTotal + 1
+            extraDirectSliced := extraDirectSliced + 1
+          if !s.bankConflictFree then
+            let kindLbl := match s.kind with | .store => "store" | .load => "load" | .atomic => "atomic"
+            extraErrors := extraErrors.push s!"LDS {s.maxWay}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={s.pc} `{s.opcode}` ({amdWidthStr s.width}, wave={wi})"
+          if !s.aligned then
+            extraErrors := extraErrors.push s!"Misaligned LDS `{s.opcode}` at pc={s.pc} (offset={s.offset}, wave={wi})"
+      | some prev =>
+          if prev.activeLanes == 0 then
+            siteMap := siteMap.insert key s
+            if !s.bankConflictFree then
+              let kindLbl := match s.kind with | .store => "store" | .load => "load" | .atomic => "atomic"
+              extraErrors := extraErrors.push s!"LDS {s.maxWay}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={s.pc} `{s.opcode}` ({amdWidthStr s.width}, wave={wi})"
+            if !s.aligned then
+              extraErrors := extraErrors.push s!"Misaligned LDS `{s.opcode}` at pc={s.pc} (offset={s.offset}, wave={wi})"
+  let mergedSites : Array AmdSiteResult :=
+    (siteKeys.filterMap (fun k => siteMap[k]?)).qsort (fun a b => a.pc < b.pc || (a.pc == b.pc && a.offset < b.offset))
+  let mut bcf := 0
+  let mut conf := 0
+  let mut hotConf := 0
+  let mut mis := 0
+  let mut masked := 0
+  for s in mergedSites do
+    if s.activeLanes < 64 then masked := masked + 1
+    if !s.aligned then mis := mis + 1
+    if s.bankConflictFree then bcf := bcf + 1
+    else
+      conf := conf + 1
+      if s.inLoop then hotConf := hotConf + 1
+  return { res0 with
+    ldsSitesTotal := res0.ldsSitesTotal + extraTotal,
+    ldsSitesSliced := res0.ldsSitesSliced + extraSliced,
+    ldsSitesBcf := bcf,
+    ldsSitesConf := conf,
+    ldsSitesHotConf := hotConf,
+    ldsSitesMisaligned := mis,
+    maskedSites := masked,
+    sites := mergedSites,
+    errors := res0.errors ++ extraErrors,
+    directLdsSitesTotal := res0.directLdsSitesTotal + extraDirectTotal,
+    directLdsSitesSliced := res0.directLdsSitesSliced + extraDirectSliced
   }
 
 /-- Detect CDNA3 (`gfx942`) vs CDNA4 (`gfx950`) from `.amdgcn_target` or ISA text. -/

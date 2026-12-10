@@ -693,7 +693,7 @@ def test_ptx_emit_cert_wgmma_and_umma_kernel_checked(tmp_path: Path):
 
 
 def test_ptx_real_flashinfer_blackwell_kda_umma():
-    """Real FlashInfer Blackwell tcgen05 KDA kernel decodes 20/20 UMMA descriptors cleanly."""
+    """Real FlashInfer Blackwell tcgen05 KDA kernel decodes 20/20 UMMA descriptors and slices 126/127 SMEM sites."""
     kda_ptx = ROOT / "third_party/flashinfer/csrc/kda/ptx/fixed_h64.ptx"
     if not kda_ptx.exists():
         pytest.skip("third_party/flashinfer not present")
@@ -703,5 +703,76 @@ def test_ptx_real_flashinfer_blackwell_kda_umma():
     assert k["tcgen05_mma_ops"] == 20
     assert k["umma_descs_checked"] == 20
     assert k["umma_descs_invalid"] == 0
-    assert k["smem_sites_verified_bcf"] == 64
-    assert k["smem_sites_bank_conflicts"] == 0
+    assert k["smem_sites_total"] == 127
+    assert k["smem_sites_sliced"] == 126
+    assert k["smem_sites_verified_bcf"] == 125
+    assert k["smem_sites_bank_conflicts"] == 1
+
+
+def test_amdgpu_wave_specialization_exec_and_scc_probing(tmp_path: Path):
+    """AmdIsa probes live consumer wavefronts (waveIdx=1..7) when wave 0 is excluded by either:
+    (1) EXEC-mask specialization (v_cmp_ge_u32 vcc, v0, 64 + s_and_saveexec_b64 + s_cbranch_execz),
+        catching a real 32-way LDS bank conflict in wave 1 instead of silently passing with exec=0;
+    (2) scalar SCC wave-ID specialization (v_lshrrev_b32 v1, 6, v0 + v_readfirstlane_b32 + s_cmp_ge_u32 + s_cbranch_scc0),
+        verifying wave 1's consumer LDS store using live v0=64..127 (avoiding wave 0 underflow)."""
+    # Case 1: EXEC-mask wave specialization hiding a 32-way bank conflict in wave 1 (v0 = 64..127)
+    exec_asm = """
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl wave_spec_exec_conflict
+wave_spec_exec_conflict:
+\t.amdhsa_group_segment_fixed_size 16384
+\tv_cmp_ge_u32_e64 s[0:1], v0, 64
+\ts_and_saveexec_b64 s[2:3], s[0:1]
+\ts_cbranch_execz .LBB_DONE
+\t// Consumer wave (v0 = 64..127): addr = (v0 - 64) * 128 -> all lanes hit bank 0 (32-way on CDNA4)
+\tv_sub_u32 v2, v0, 64
+\tv_lshlrev_b32 v3, 7, v2
+\tds_read_b32 v4, v3
+.LBB_DONE:
+\ts_or_b64 exec, exec, s[2:3]
+\ts_endpgm
+"""
+    p1 = tmp_path / "wave_spec_exec.s"
+    p1.write_text(exec_asm)
+    r1 = _run_lean(["audit-amdgpu", str(p1), "--arch", "cdna4", "--json"])
+    assert r1.stdout.strip().startswith("{"), f"Bad JSON: {r1.stdout}\n{r1.stderr}"
+    k1 = json.loads(r1.stdout)["kernels"][0]
+    assert k1["lds_sites_total"] == 1
+    assert k1["lds_sites_sliced"] == 1
+    assert k1["lds_sites_bank_conflicts"] == 1
+    assert k1["lds_site_reports"][0]["active_lanes"] == 64
+    assert k1["lds_site_reports"][0]["max_way"] == 32
+
+    # Case 2: Scalar SCC wave-ID specialization verifying BCF in consumer wave 1 (v0 = 64..127)
+    scc_asm = """
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl wave_spec_scc_clean
+wave_spec_scc_clean:
+\t.amdhsa_group_segment_fixed_size 16384
+\tv_lshrrev_b32 v1, 6, v0
+\tv_readfirstlane_b32 s4, v1
+\ts_cmp_ge_u32 s4, 1
+\ts_cbranch_scc0 .LBB_PROD
+\t// Consumer wave 1 (v0 = 64..127): contiguous 4B store -> 1-way BCF
+\tv_sub_u32 v2, v0, 64
+\tv_lshlrev_b32 v3, 2, v2
+\tds_write_b32 v3, v4
+\ts_branch .LBB_END
+.LBB_PROD:
+\t// Producer wave 0 (v0 = 0..63): contiguous 4B store -> 1-way BCF
+\tv_lshlrev_b32 v5, 2, v0
+\tds_write_b32 v5, v4
+.LBB_END:
+\ts_endpgm
+"""
+    p2 = tmp_path / "wave_spec_scc.s"
+    p2.write_text(scc_asm)
+    r2 = _run_lean(["audit-amdgpu", str(p2), "--arch", "cdna4", "--json"])
+    assert r2.stdout.strip().startswith("{"), f"Bad JSON: {r2.stdout}\n{r2.stderr}"
+    k2 = json.loads(r2.stdout)["kernels"][0]
+    assert k2["ok"] is True, k2["errors"]
+    assert k2["lds_sites_total"] == 2
+    assert k2["lds_sites_sliced"] == 2
+    assert k2["lds_sites_verified_bcf"] == 2
+    assert k2["lds_sites_bank_conflicts"] == 0
+    assert all(s["active_lanes"] == 64 for s in k2["lds_site_reports"])

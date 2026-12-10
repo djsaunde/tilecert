@@ -1262,7 +1262,7 @@ private def parseAssumeFlag? (spec : String) : Option CliAssume :=
 private structure AuditOpts where
   filePath       : Option String := none
   archRaw        : Option String := none
-  maxSites       : Nat := 64
+  maxSites       : Nat := 256
   jsonMode       : Bool := false
   sarifMode      : Bool := false
   hotOnly        : Bool := false
