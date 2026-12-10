@@ -790,6 +790,25 @@ private def detectModuleTarget? (text : String) : Option TtgirTarget :=
           else some .nvidiaSm80
       | none => none
 
+private def extractSsaDef? (ln : String) : Option String :=
+  let s := trimStr ln
+  if s.startsWith "%" && hasSubStr s "=" then
+    let lhs := trimStr (s.splitOn "=" |>.headD "")
+    let tok := trimStr (lhs.splitOn " " |>.headD "")
+    if tok.startsWith "%" then some tok else none
+  else none
+
+private def extractLocalDeallocArg? (ln : String) : Option String :=
+  if !hasSubStr ln "ttg.local_dealloc" then none
+  else
+    let parts := ln.splitOn "ttg.local_dealloc"
+    if parts.length < 2 then none
+    else
+      let after := trimStr (String.intercalate "ttg.local_dealloc" parts.tail!)
+      let tok := ((after.splitOn " " |>.headD "").splitOn ":" |>.headD "").splitOn "," |>.headD ""
+      let tok := trimStr tok
+      if tok.startsWith "%" then some tok else none
+
 /-- Audit an entire Triton / Gluon `.ttgir` MLIR file natively in Lean 4 (zero Python). -/
 def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleResult := Id.run do
   let target : TtgirTarget :=
@@ -811,7 +830,9 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
   let mut tcgen5Mmas := 0
   let mut totalSmemBytes := 0
   let mut curFuncSmemBytes := 0
+  let mut curFuncPeakSmemBytes := 0
   let mut maxFuncSmemBytes := 0
+  let mut liveAllocBytes : Std.HashMap String Nat := {}
   let mut totalTmemCols := 0
   let mut curFuncTmemCols := 0
   let mut maxFuncTmemCols := 0
@@ -838,14 +859,20 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
     let ln := trimStr raw
     if ln.isEmpty || ln.startsWith "//" then continue
     if let some kn := parseFuncName? ln then
-      if curFuncSmemBytes > target.smemLimitBytes then
-        errors := errors.push s!"({curKernel}): static local_alloc SMEM {curFuncSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
+      if curFuncPeakSmemBytes > target.smemLimitBytes then
+        errors := errors.push s!"({curKernel}): static local_alloc SMEM {curFuncPeakSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
       if curFuncTmemCols > SM100_MAX_TMEM_COLS then
         errors := errors.push s!"({curKernel}): TMEM allocations require {curFuncTmemCols} cols > SM100 hardware limit 512"
       curKernel := kn
       curFuncSmemBytes := 0
+      curFuncPeakSmemBytes := 0
+      liveAllocBytes := {}
       curFuncTmemCols := 0
       if !kernels.contains kn then kernels := kernels.push kn
+    if let some deallocVar := extractLocalDeallocArg? ln then
+      if let some sz := liveAllocBytes[deallocVar]? then
+        curFuncSmemBytes := curFuncSmemBytes - sz
+        liveAllocBytes := liveAllocBytes.erase deallocVar
     if hasSubStr ln "ttg.local_load" then localLoads := localLoads + 1
     if hasSubStr ln "ttg.local_store" then localStores := localStores + 1
     if hasSubStr ln "ttng.tmem_load" then tmemLoads := tmemLoads + 1
@@ -874,7 +901,10 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
             let elemBytes := max 1 (elemBits / 8)
             let bytes := ttgirSharedAllocBytes enc spCta elemBytes
             curFuncSmemBytes := curFuncSmemBytes + bytes
-            maxFuncSmemBytes := max maxFuncSmemBytes curFuncSmemBytes
+            if let some defVar := extractSsaDef? ln then
+              liveAllocBytes := liveAllocBytes.insert defVar bytes
+            curFuncPeakSmemBytes := max curFuncPeakSmemBytes curFuncSmemBytes
+            maxFuncSmemBytes := max maxFuncSmemBytes curFuncPeakSmemBytes
             totalSmemBytes := maxFuncSmemBytes
             let valid := checkTtgirSharedEncValid enc numRows numCols elemBytes
             let (bcf, stallMetric) := evalTtgirColReadConflict target enc numRows numCols elemBytes
@@ -926,8 +956,8 @@ def auditTtgirText (ttgir : String) (archOpt : String := "auto") : TtgirModuleRe
                 errors := errors.push s!"line {lineIdx} ({curKernel}): ttng.tmem_alloc unsupported on {target.toArchString} (requires sm_100a)"
 
   -- Final function capacity & 2-CTA consistency checks
-  if curFuncSmemBytes > target.smemLimitBytes then
-    errors := errors.push s!"({curKernel}): static local_alloc SMEM {curFuncSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
+  if curFuncPeakSmemBytes > target.smemLimitBytes then
+    errors := errors.push s!"({curKernel}): static local_alloc SMEM {curFuncPeakSmemBytes}B exceeds {target.toArchString} capacity {target.smemLimitBytes}B"
   if curFuncTmemCols > SM100_MAX_TMEM_COLS then
     errors := errors.push s!"({curKernel}): TMEM allocations require {curFuncTmemCols} cols > SM100 hardware limit 512"
   if !tmemAllocTwoCtas.isEmpty && !mmaTwoCtas.isEmpty then

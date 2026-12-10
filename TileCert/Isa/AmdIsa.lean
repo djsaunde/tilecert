@@ -1659,8 +1659,10 @@ private def checkWordsWritten (written : Array Bool) (execMask elemBytes : Nat)
               if !written[wi]! then return false
   return true
 
+/-- Hardware LDS alignment requirement on AMD CDNA3/CDNA4 (GCN/CDNA ISA):
+    `b8` requires 1B, `b16` requires 2B, and all 32/64/96/128-bit LDS ops require 4B (dword) alignment. -/
 private def widthAlign : AmdLdsWidth → Nat
-  | .b8 => 1 | .b16 => 2 | .b32 => 4 | .b64 => 8 | .b96 => 4 | .b128 => 16
+  | .b8 => 1 | .b16 => 2 | .b32 => 4 | .b64 => 4 | .b96 => 4 | .b128 => 4
 
 def amdWidthStr : AmdLdsWidth → String
   | .b8 => "b8" | .b16 => "b16" | .b32 => "b32" | .b64 => "b64" | .b96 => "b96" | .b128 => "b128"

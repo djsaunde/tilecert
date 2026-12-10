@@ -980,3 +980,76 @@ def test_parse_sass_smem_ops_and_sass_regression():
     assert cmp_rep["passed"] is False
     assert cmp_rep["kernels"][0]["status"] == "VECTORIZATION_REGRESSION"
     assert cmp_rep["kernels"][0]["vectorization_regression"] is True
+
+
+def test_amdgpu_b128_4byte_hardware_alignment(tmp_path: Path):
+    """AMD CDNA3/CDNA4 ds_read_b128/ds_write_b128 require 4-byte (dword) alignment,
+    not 16-byte alignment (matches LLVM base+imm splits like FB-128 offset=22)."""
+    ok_asm = """
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl cdna4_b128_4b_ok
+cdna4_b128_4b_ok:
+\t.amdhsa_group_segment_fixed_size 4096
+\tv_lshlrev_b32 v1, 4, v0
+\tv_add_u32 v2, 2, v1
+\tds_write_b128 v2, v[4:7] offset:22
+\ts_waitcnt lgkmcnt(0)
+\tds_read_b128 v[8:11], v2 offset:22
+\ts_endpgm
+"""
+    p_ok = tmp_path / "cdna4_b128_4b_ok.s"
+    p_ok.write_text(ok_asm)
+    r_ok = _run_lean(["audit-amdgpu", str(p_ok), "--arch", "cdna4", "--json"])
+    k_ok = json.loads(r_ok.stdout)["kernels"][0]
+    assert k_ok["ok"] is True, k_ok["errors"]
+    assert k_ok["lds_sites_misaligned"] == 0
+
+    bad_asm = """
+\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl cdna4_b128_2b_bad
+cdna4_b128_2b_bad:
+\t.amdhsa_group_segment_fixed_size 4096
+\tv_lshlrev_b32 v1, 4, v0
+\tds_write_b128 v1, v[4:7] offset:2
+\ts_endpgm
+"""
+    p_bad = tmp_path / "cdna4_b128_2b_bad.s"
+    p_bad.write_text(bad_asm)
+    r_bad = _run_lean(["audit-amdgpu", str(p_bad), "--arch", "cdna4", "--json"])
+    k_bad = json.loads(r_bad.stdout)["kernels"][0]
+    assert k_bad["ok"] is False
+    assert k_bad["lds_sites_misaligned"] == 1
+
+
+def test_ttgir_local_dealloc_tracks_peak_live_smem(tmp_path: Path):
+    """Ttgir.lean tracks live ttg.local_alloc SSA values and releases them on ttg.local_dealloc
+    so reused sequential allocations measure peak live SMEM rather than naive cumulative sum."""
+    reused = """
+#shared = #ttg.amd_rotating_shared<{vec = 8, perPhase = 1, maxPhase = 8, order = [1, 0]}>
+module attributes {"ttg.target" = "hip:gfx950"} {
+  tt.func public @reused_lds() {
+    %a = ttg.local_alloc : () -> !ttg.memdesc<256x256xf16, #shared, #ttg.shared_memory, mutable>
+    ttg.local_dealloc %a : !ttg.memdesc<256x256xf16, #shared, #ttg.shared_memory, mutable>
+    %b = ttg.local_alloc : () -> !ttg.memdesc<256x256xf16, #shared, #ttg.shared_memory, mutable>
+    ttg.local_dealloc %b : !ttg.memdesc<256x256xf16, #shared, #ttg.shared_memory, mutable>
+    tt.return
+  }
+}
+"""
+    p_ok = tmp_path / "reused_lds.ttgir"
+    p_ok.write_text(reused)
+    r_ok = _run_lean(["audit-ttgir", str(p_ok), "--arch", "gfx950", "--json"])
+    d_ok = json.loads(r_ok.stdout)
+    assert d_ok["ok"] is True, d_ok["errors"]
+    assert d_ok["total_smem_bytes"] == 131072
+
+    overflow = reused.replace(
+        "    ttg.local_dealloc %a : !ttg.memdesc<256x256xf16, #shared, #ttg.shared_memory, mutable>\n", ""
+    )
+    p_bad = tmp_path / "overflow_lds.ttgir"
+    p_bad.write_text(overflow)
+    r_bad = _run_lean(["audit-ttgir", str(p_bad), "--arch", "gfx950", "--json"])
+    d_bad = json.loads(r_bad.stdout)
+    assert d_bad["ok"] is False
+    assert d_bad["total_smem_bytes"] == 262144
+    assert any("exceeds gfx950 capacity" in e for e in d_bad["errors"])
