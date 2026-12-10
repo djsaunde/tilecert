@@ -3130,7 +3130,71 @@ structure PtxSiteResult where
   hasAlignedBase        : Bool := false
   certExpr?             : Option SymPtxExpr := none
   kind                  : AccessKind := .load
+  ptxasFusedWidth?      : Option AccessWidth := none
+  ptxasFusedMaxWay?     : Option Nat := none
   deriving Repr
+
+instance : Inhabited PtxSiteResult where
+  default := {
+    pc := 0, opcode := "", accessBytes := 4, isStore := false,
+    maxWay := 1, bankConflictFree := true, activeMask := 0,
+    activeLanes := 0, inLoop := false, hasLoopIv := false
+  }
+
+/-- Total shared-memory wavefronts for one warp execution of this site (`base phases + excess conflict wavefronts`). -/
+def PtxSiteResult.totalWavefronts (s : PtxSiteResult) : Nat :=
+  s.accessWidth.numPhases + s.excessWavefronts
+
+/-- Effective vector width after accounting for `ptxas` contiguous scalar fusion (`LDS.64`/`STS.128`). -/
+def PtxSiteResult.effectiveWidth (s : PtxSiteResult) : AccessWidth :=
+  s.ptxasFusedWidth?.getD s.accessWidth
+
+private theorem foldl_max_ge_init {α : Type} (f : α → Nat) (xs : List α) :
+    ∀ (m ex : Nat),
+      m ≤ (xs.foldl (fun acc x => (max acc.1 (f x), acc.2 + (f x - 1))) (m, ex)).1 := by
+  induction xs with
+  | nil => intro m _; exact Nat.le_refl m
+  | cons x xs ih =>
+      intro m ex
+      simp only [List.foldl]
+      exact Nat.le_trans (Nat.le_max_left m (f x)) (ih (max m (f x)) (ex + (f x - 1)))
+
+private theorem foldl_max_one_implies_excess_zero {α : Type} (f : α → Nat) (xs : List α) :
+    ∀ (m ex : Nat), m ≥ 1 →
+      (xs.foldl (fun acc x => (max acc.1 (f x), acc.2 + (f x - 1))) (m, ex)).1 = 1 →
+      ex = 0 →
+      (xs.foldl (fun acc x => (max acc.1 (f x), acc.2 + (f x - 1))) (m, ex)).2 = 0 := by
+  induction xs with
+  | nil => intro _ _ _ _ hex; exact hex
+  | cons x xs ih =>
+      intro m ex hm h1 hex
+      simp only [List.foldl] at h1 ⊢
+      have hge := foldl_max_ge_init f xs (max m (f x)) (ex + (f x - 1))
+      have hmax_le : max m (f x) ≤ 1 := by omega
+      have hfx : f x - 1 = 0 := by omega
+      exact ih (max m (f x)) (ex + (f x - 1)) (by omega) h1 (by omega)
+
+/-- **Optimal Wavefront Theorem (`fastMaskedBankStats_bcf_excess_zero`):**
+    Whenever a site is verified bank-conflict-free (`(fastMaskedBankStats kind w mask addr).1 = true`),
+    its excess conflict wavefronts are zero and total wavefronts equal the hardware minimum `w.numPhases`. -/
+theorem fastMaskedBankStats_bcf_excess_zero (kind : AccessKind) (w : AccessWidth)
+    (mask : Nat) (addr : Fin 32 → Nat)
+    (h : (fastMaskedBankStats kind w mask addr).1 = true) :
+    (fastMaskedBankStats kind w mask addr).2.2 = 0 := by
+  unfold fastMaskedBankStats at h ⊢
+  dsimp only at h ⊢
+  have h1 : (List.foldl (fun acc (p : Fin w.numPhases) =>
+      let pmw := match kind with
+        | .load | .store => phaseLoadMaxWay 32 (warpPhaseEntries w mask addr p)
+        | .atomic        => phaseStoreMaxWay 32 ((warpPhaseEntries w mask addr p).map Prod.fst)
+      (max acc.1 pmw, acc.2 + (pmw - 1))) (1, 0) (List.finRange w.numPhases)).1 = 1 :=
+    beq_iff_eq.mp h
+  exact foldl_max_one_implies_excess_zero
+    (fun (p : Fin w.numPhases) =>
+      match kind with
+      | .load | .store => phaseLoadMaxWay 32 (warpPhaseEntries w mask addr p)
+      | .atomic        => phaseStoreMaxWay 32 ((warpPhaseEntries w mask addr p).map Prod.fst))
+    (List.finRange w.numPhases) 1 0 (Nat.le_refl 1) h1 rfl
 
 structure PtxGlobalSiteResult where
   pc                 : Nat
@@ -4196,6 +4260,11 @@ structure PtxKernelResult where
   assumptions          : Array String := #[]
   constAssumptions     : List (String × Nat) := []
   alignedAssumptions   : List (String × Nat) := []
+  totalSmemWavefronts  : Nat := 0
+  smemOpsB32           : Nat := 0
+  smemOpsB64           : Nat := 0
+  smemOpsB128          : Nat := 0
+  ptxasFusedGroups     : Nat := 0
   deriving Repr
 
 private def smemLimitForArch (arch : String) : Nat :=
@@ -5113,6 +5182,125 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
                 errors := errors.push s!"pc={pcI}: {e}"
             ummaDescReports := ummaDescReports.push rep
 
+  -- Post-pass: detect contiguous same-BB `ld/st.shared.b32` groups that `ptxas` fuses into
+  -- `LDS.64`/`STS.64` (2-wide, 8B-aligned) or `LDS.128`/`STS.128` (4-wide, 16B-aligned),
+  -- evaluate bank conflicts at the fused vector width, and compute exact effective SMEM wavefronts.
+  let noBarrierOrAliasBetween (pcA pcB : Nat) (kind : AccessKind) : Bool := Id.run do
+    let lo := min pcA pcB
+    let hi := max pcA pcB
+    for p in [lo + 1 : hi] do
+      let pi := k.insts[p]!
+      if pi.isLabel then return false
+      if isBarrierOpcode pi.opcode then return false
+      if isExplicitSmemAtomic pi.opcode then return false
+      if kind == .load && isExplicitSmemStore pi.opcode then return false
+      if kind == .store && isExplicitSmemLoad pi.opcode then return false
+    return true
+  let addrsShiftedBy (baseA candA : Array Nat) (mask : Nat) (delta : Nat) : Bool := Id.run do
+    if baseA.size < 32 || candA.size < 32 then return false
+    for l in [0:32] do
+      if mask.testBit l then
+        if (baseA[l]! + delta) % 0x100000000 != candA[l]! % 0x100000000 then
+          return false
+    return true
+  let addrsAlignedTo (addrs : Array Nat) (mask : Nat) (al : Nat) : Bool := Id.run do
+    if addrs.size < 32 || al == 0 then return false
+    for l in [0:32] do
+      if mask.testBit l then
+        if addrs[l]! % al != 0 then return false
+    return true
+  let mut fusedMember : Array Bool := Array.replicate sites.size false
+  let mut ptxasFusedGroups : Nat := 0
+  let mut totalSmemWavefronts : Nat := 0
+  let mut smemOpsB32 : Nat := 0
+  let mut smemOpsB64 : Nat := 0
+  let mut smemOpsB128 : Nat := 0
+  for i in [0:sites.size] do
+    if fusedMember[i]! then continue
+    let si := sites[i]!
+    if si.accessWidth == .b32 && (si.kind == .load || si.kind == .store) &&
+       si.sampleAddrs.size == 32 && si.pc < cfg.pcToBb.size then
+      let bb0 := cfg.pcToBb[si.pc]!
+      let findOffsetIdx (delta : Nat) : Option Nat := Id.run do
+        for j in [i + 1 : sites.size] do
+          if fusedMember[j]! then continue
+          let sj := sites[j]!
+          if sj.pc ≥ cfg.pcToBb.size || cfg.pcToBb[sj.pc]! != bb0 then continue
+          if sj.kind != si.kind || sj.accessWidth != .b32 || sj.activeMask != si.activeMask then continue
+          if sj.sampleAddrs.size != 32 then continue
+          if addrsShiftedBy si.sampleAddrs sj.sampleAddrs si.activeMask delta &&
+             noBarrierOrAliasBetween si.pc sj.pc si.kind then
+            return some j
+        return none
+      let try4? : Option (Array Nat) :=
+        if addrsAlignedTo si.sampleAddrs si.activeMask 16 then
+          match findOffsetIdx 4, findOffsetIdx 8, findOffsetIdx 12 with
+          | some j1, some j2, some j3 => some #[i, j1, j2, j3]
+          | _, _, _ => none
+        else none
+      let try2? : Option (Array Nat) :=
+        if addrsAlignedTo si.sampleAddrs si.activeMask 8 then
+          match findOffsetIdx 4 with
+          | some j1 => some #[i, j1]
+          | none => none
+        else none
+      match try4?, try2? with
+      | some idxs, _ =>
+          let fusedW : AccessWidth := .b128
+          let (fBcf, fMw, fEx) := fastMaskedBankStats si.kind fusedW si.activeMask (fun l => si.sampleAddrs[l.val]!)
+          ptxasFusedGroups := ptxasFusedGroups + 1
+          smemOpsB128 := smemOpsB128 + 1
+          totalSmemWavefronts := totalSmemWavefronts + (fusedW.numPhases + fEx)
+          let mut anyConfScalar := false
+          for idx in idxs do
+            fusedMember := fusedMember.set! idx true
+            let sm := sites[idx]!
+            if !sm.bankConflictFree then anyConfScalar := true
+            let (newTier, newScore) :=
+              if !sm.bankConflictFree && fBcf then ("likely-ptxas-fused", 5)
+              else (sm.impactTier, sm.priorityScore)
+            sites := sites.set! idx {
+              sm with
+              ptxasFusedWidth? := some fusedW,
+              ptxasFusedMaxWay? := some fMw,
+              impactTier := newTier,
+              priorityScore := newScore
+            }
+          if anyConfScalar && fBcf then
+            warnings := warnings.push s!"4 contiguous `{si.opcode}` sites starting at pc={si.pc} are 1-way conflict-free if ptxas fuses to 128-bit (STS.128/LDS.128); verify in SASS/ncu"
+          continue
+      | none, some idxs =>
+          let fusedW : AccessWidth := .b64
+          let (fBcf, fMw, fEx) := fastMaskedBankStats si.kind fusedW si.activeMask (fun l => si.sampleAddrs[l.val]!)
+          ptxasFusedGroups := ptxasFusedGroups + 1
+          smemOpsB64 := smemOpsB64 + 1
+          totalSmemWavefronts := totalSmemWavefronts + (fusedW.numPhases + fEx)
+          let mut anyConfScalar := false
+          for idx in idxs do
+            fusedMember := fusedMember.set! idx true
+            let sm := sites[idx]!
+            if !sm.bankConflictFree then anyConfScalar := true
+            let (newTier, newScore) :=
+              if !sm.bankConflictFree && fBcf then ("likely-ptxas-fused", 5)
+              else (sm.impactTier, sm.priorityScore)
+            sites := sites.set! idx {
+              sm with
+              ptxasFusedWidth? := some fusedW,
+              ptxasFusedMaxWay? := some fMw,
+              impactTier := newTier,
+              priorityScore := newScore
+            }
+          if anyConfScalar && fBcf then
+            warnings := warnings.push s!"2 contiguous `{si.opcode}` sites starting at pc={si.pc} are 1-way conflict-free if ptxas fuses to 64-bit (STS.64/LDS.64); verify in SASS/ncu"
+          continue
+      | none, none => pure ()
+    -- Unfused site: count directly by native width
+    totalSmemWavefronts := totalSmemWavefronts + si.totalWavefronts
+    match si.accessWidth with
+    | .b8 | .b16 | .b32 => smemOpsB32 := smemOpsB32 + 1
+    | .b64 => smemOpsB64 := smemOpsB64 + 1
+    | .b128 | .b256 | .ldmatrix_x1 | .ldmatrix_x2 | .ldmatrix_x4 => smemOpsB128 := smemOpsB128 + 1
+
   let assumptions : Array String :=
     (constArgs.map (fun p => s!"{p.1}={p.2}") ++
      alignedArgs.map (fun p => s!"{p.1}%{p.2}=0")).toArray
@@ -5148,7 +5336,12 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     globalSites := globalSites,
     assumptions := assumptions,
     constAssumptions := constArgs,
-    alignedAssumptions := alignedArgs
+    alignedAssumptions := alignedArgs,
+    totalSmemWavefronts := totalSmemWavefronts,
+    smemOpsB32 := smemOpsB32,
+    smemOpsB64 := smemOpsB64,
+    smemOpsB128 := smemOpsB128,
+    ptxasFusedGroups := ptxasFusedGroups
   }
 
 /-- Audit an entire NVPTX module natively in Lean 4 (parallelized across kernels, with optional
@@ -5183,11 +5376,18 @@ private def accessKindStr : AccessKind → String
   | .store  => "store"
   | .atomic => "atomic"
 
+private def ptxWidthStr : AccessWidth → String
+  | .b8 => "b8" | .b16 => "b16" | .b32 => "b32" | .b64 => "b64"
+  | .b128 => "b128" | .b256 => "b256"
+  | .ldmatrix_x1 => "ldmatrix_x1" | .ldmatrix_x2 => "ldmatrix_x2" | .ldmatrix_x4 => "ldmatrix_x4"
+
 private def ptxSiteToJson (s : PtxSiteResult) : String :=
   let srcFileJson := match s.sourceFile with | some f => ptxJsonStr f | none => "null"
   let srcLineJson := match s.sourceLine with | some ln => toString ln | none => "null"
   let stageModJson := match s.stageMod with | some m => toString m | none => "null"
   let ivStridesJson := "[" ++ String.intercalate "," (s.ivStrides.map toString) ++ "]"
+  let fusedWJson := match s.ptxasFusedWidth? with | some w => ptxJsonStr (ptxWidthStr w) | none => "null"
+  let fusedMwJson := match s.ptxasFusedMaxWay? with | some m => toString m | none => "null"
   "{" ++ String.intercalate "," [
     s!"\"pc\":{s.pc}",
     s!"\"opcode\":{ptxJsonStr s.opcode}",
@@ -5195,7 +5395,11 @@ private def ptxSiteToJson (s : PtxSiteResult) : String :=
     s!"\"is_store\":{s.isStore}",
     s!"\"access_kind\":{ptxJsonStr (accessKindStr s.kind)}",
     s!"\"max_way\":{s.maxWay}",
+    s!"\"excess_wavefronts\":{s.excessWavefronts}",
+    s!"\"total_wavefronts\":{s.totalWavefronts}",
     s!"\"bank_conflict_free\":{s.bankConflictFree}",
+    s!"\"ptxas_fused_width\":{fusedWJson}",
+    s!"\"ptxas_fused_max_way\":{fusedMwJson}",
     s!"\"active_mask\":{s.activeMask}",
     s!"\"active_lanes\":{s.activeLanes}",
     s!"\"in_loop\":{s.inLoop}",
@@ -5310,6 +5514,11 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
     s!"\"smem_sites_hot_loop_conflicts\":{k.smemSitesHotConf}",
     s!"\"smem_layout_conflicts\":{k.smemLayoutConflicts}",
     s!"\"smem_atomic_contention\":{k.smemAtomicContention}",
+    s!"\"total_smem_wavefronts\":{k.totalSmemWavefronts}",
+    s!"\"smem_ops_b32\":{k.smemOpsB32}",
+    s!"\"smem_ops_b64\":{k.smemOpsB64}",
+    s!"\"smem_ops_b128\":{k.smemOpsB128}",
+    s!"\"ptxas_fused_groups\":{k.ptxasFusedGroups}",
     s!"\"masked_sites\":{k.maskedSites}",
     s!"\"smem_bounds_violations\":{k.smemBoundsViolations}",
     s!"\"smem_uninit_reads\":{k.smemUninitReads}",

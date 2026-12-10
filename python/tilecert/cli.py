@@ -189,6 +189,108 @@ def _detect_ptx_arch(ptx_text: str, default: str = "sm_100a") -> str:
     return m.group(1) if m else default
 
 
+def parse_sass_smem_ops(sass_text: str) -> Dict[str, Dict[str, int]]:
+    """Parse `cuobjdump --dump-sass` or `nvdisasm` output into per-kernel SMEM op histograms.
+    Distinguishes scalar (`LDS.32`/`STS.32`) vs vectorized (`LDS.64`/`LDS.128`/`STS.64`/`STS.128`)
+    and matrix (`LDSM`/`STSM`) instructions to catch `ptxas` vectorization/fusion regressions."""
+    kernels: Dict[str, Dict[str, int]] = {}
+    cur_kernel: Optional[str] = None
+
+    def ensure_kernel(name: str) -> Dict[str, int]:
+        if name not in kernels:
+            kernels[name] = {
+                "lds_8": 0, "lds_16": 0, "lds_32": 0, "lds_64": 0, "lds_128": 0,
+                "sts_8": 0, "sts_16": 0, "sts_32": 0, "sts_64": 0, "sts_128": 0,
+                "ldsm": 0, "stsm": 0, "total": 0,
+            }
+        return kernels[name]
+
+    fn_re = re.compile(r"^\s*Function\s*:\s*(\S+)")
+    glob_re = re.compile(r"^\s*\.global\s+(\S+)")
+    lbl_re = re.compile(r"^([A-Za-z_][A-Za-z0-9_.$]*):\s*$")
+    inst_re = re.compile(r"^\s*(?:/\*[0-9a-fA-F]+\*/\s*)?(?:@!?[A-Za-z0-9_]+\s+)?([A-Z][A-Z0-9_.]+)\b")
+
+    for ln in sass_text.splitlines():
+        m = fn_re.match(ln)
+        if m:
+            cur_kernel = m.group(1)
+            ensure_kernel(cur_kernel)
+            continue
+        m = glob_re.match(ln)
+        if m:
+            cur_kernel = m.group(1)
+            ensure_kernel(cur_kernel)
+            continue
+        m = lbl_re.match(ln)
+        if m and not m.group(1).startswith((".L", "BB")):
+            cur_kernel = m.group(1)
+            ensure_kernel(cur_kernel)
+            continue
+        m = inst_re.match(ln)
+        if not m:
+            continue
+        op = m.group(1)
+        parts = op.split(".")
+        base = parts[0]
+        mods = set(parts[1:])
+        key: Optional[str] = None
+        if base == "LDSM":
+            key = "ldsm"
+        elif base == "STSM":
+            key = "stsm"
+        elif base == "LDS":
+            if "128" in mods or "U128" in mods:
+                key = "lds_128"
+            elif "64" in mods or "U64" in mods:
+                key = "lds_64"
+            elif "16" in mods or "U16" in mods or "S16" in mods:
+                key = "lds_16"
+            elif "8" in mods or "U8" in mods or "S8" in mods:
+                key = "lds_8"
+            else:
+                key = "lds_32"
+        elif base == "STS":
+            if "128" in mods or "U128" in mods:
+                key = "sts_128"
+            elif "64" in mods or "U64" in mods:
+                key = "sts_64"
+            elif "16" in mods or "U16" in mods or "S16" in mods:
+                key = "sts_16"
+            elif "8" in mods or "U8" in mods or "S8" in mods:
+                key = "sts_8"
+            else:
+                key = "sts_32"
+        if key is not None:
+            kn = cur_kernel or "<sass>"
+            d = ensure_kernel(kn)
+            d[key] += 1
+            d["total"] += 1
+    return kernels
+
+
+def _extract_sass_smem_ops(fpath: str) -> Optional[Dict[str, Dict[str, int]]]:
+    """Disassemble an NVIDIA binary (`.cubin`/`.o`/`.so`) via `cuobjdump --dump-sass` or `nvdisasm`."""
+    cuobjdump = _find_tool("TILECERT_CUOBJDUMP", (
+        "cuobjdump", "/usr/local/cuda/bin/cuobjdump",
+        os.path.join(REPO_ROOT, ".venv/lib/python3.13/site-packages/nvidia/cuda_cuobjdump/bin/cuobjdump"),
+        os.path.join(REPO_ROOT, ".venv/lib/python3.12/site-packages/nvidia/cuda_cuobjdump/bin/cuobjdump"),
+    ))
+    if cuobjdump:
+        r = subprocess.run([cuobjdump, "--dump-sass", fpath], text=True, capture_output=True)
+        if r.returncode == 0 and r.stdout.strip():
+            parsed = parse_sass_smem_ops(r.stdout)
+            if parsed:
+                return parsed
+    nvdisasm = _find_tool("TILECERT_NVDISASM", ("nvdisasm", "/usr/local/cuda/bin/nvdisasm"))
+    if nvdisasm and fpath.lower().endswith(".cubin"):
+        r = subprocess.run([nvdisasm, fpath], text=True, capture_output=True)
+        if r.returncode == 0 and r.stdout.strip():
+            parsed = parse_sass_smem_ops(r.stdout)
+            if parsed:
+                return parsed
+    return None
+
+
 def _split_cuobjdump_ptx(dump_text: str) -> List[Tuple[str, str]]:
     sections: List[Tuple[str, str]] = []
     cur: List[str] = []
@@ -567,10 +669,20 @@ def _print_lean_summary(
         else:
             tag = "PASS"
         print(f"[{tag}] {source} :: {kname} ({arch}) sites={tot_s}/{tot_all} conflicts={kc} errors={len(k_errs)}", file=stream)
+        sass = k.get("sass_smem_ops")
+        if isinstance(sass, dict) and sass.get("total", 0) > 0:
+            extra_m = ""
+            if sass.get("ldsm", 0) or sass.get("stsm", 0):
+                extra_m = f" LDSM={sass.get('ldsm', 0)} STSM={sass.get('stsm', 0)}"
+            print(
+                f"  SASS SMEM: LDS.32={sass.get('lds_32', 0)} LDS.64={sass.get('lds_64', 0)} LDS.128={sass.get('lds_128', 0)} "
+                f"STS.32={sass.get('sts_32', 0)} STS.64={sass.get('sts_64', 0)} STS.128={sass.get('sts_128', 0)}{extra_m}",
+                file=stream,
+            )
         # Group repeated conflict/fix lines by (source_file, source_line, fix) (or opcode when no fix)
         grouped: Dict[Tuple[Optional[str], Optional[int], Optional[str], Optional[str]], Dict[str, Any]] = {}
         for s in sites:
-            if not s.get("bank_conflict_free", True):
+            if not s.get("bank_conflict_free", True) and s.get("impact_tier") != "likely-ptxas-fused":
                 pc = int(s.get("pc", -1))
                 op = str(s.get("opcode", "mem"))
                 mw = s.get("max_way", "?")
@@ -722,6 +834,7 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
         for idx, fpath in enumerate(files):
             low = fpath.lower()
             jobs: List[Tuple[str, str, str]] = []
+            sass_ops: Optional[Dict[str, Dict[str, int]]] = None
             if low.endswith(".cu"):
                 out_ptx = os.path.join(tmpdir, f"{idx}_{Path(fpath).stem}.ptx")
                 cc_inc, cc_def, cc_std = _load_compile_commands_flags(args.compile_commands, fpath)
@@ -755,9 +868,22 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                 jobs = [("audit-ttgir", fpath, args.arch)]
             elif low.endswith(NVIDIA_BIN_EXTS + AMD_BIN_EXTS) or ".so." in low:
                 jobs, err = _unpack_binary(fpath, tmpdir, idx, args.arch)
+                if low.endswith(NVIDIA_BIN_EXTS) or ".so." in low:
+                    sass_ops = _extract_sass_smem_ops(fpath)
                 if err:
                     print(f"[FAIL] {fpath}: {err}", file=sys.stderr)
                     compile_errors += 1
+                    continue
+                if not jobs and sass_ops:
+                    rec = {"source_file": fpath, "kernels": [], "sass_smem_ops": sass_ops}
+                    all_json.append(rec)
+                    if not args.quiet:
+                        for sk, sd in sass_ops.items():
+                            if sd.get("total", 0) > 0:
+                                print(
+                                    f"[SASS] {fpath} :: {sk} LDS.32={sd['lds_32']} LDS.64={sd['lds_64']} LDS.128={sd['lds_128']} "
+                                    f"STS.32={sd['sts_32']} STS.64={sd['sts_64']} STS.128={sd['sts_128']}"
+                                )
                     continue
             else:
                 continue
@@ -785,6 +911,11 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                     compile_errors += 1
                     continue
                 j_obj["source_file"] = fpath
+                if sass_ops:
+                    j_obj["sass_smem_ops"] = sass_ops
+                    for k in j_obj.get("kernels") or []:
+                        if isinstance(k, dict) and k.get("name") in sass_ops:
+                            k["sass_smem_ops"] = sass_ops[k["name"]]
                 all_json.append(j_obj)
                 for k in j_obj.get("kernels") or []:
                     if isinstance(k, dict):
@@ -1326,6 +1457,185 @@ def _cmd_unified_check(argv: List[str]) -> int:
     return cmd_audit(argv, prog="tilecert check", flat_json_records=True)
 
 
+def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -> Dict[str, Any]:
+    """Compare two `audit-ptx` JSON reports (before vs after a kernel patch) for total SMEM
+    wavefront improvements and `ptxas` vectorization regressions (e.g. `LDS.64` split into `2x LDS.32`)."""
+    b_kernels = list(before_doc.get("kernels") or [])
+    a_kernels = list(after_doc.get("kernels") or [])
+    a_by_name = {str(k.get("name", "")): k for k in a_kernels if isinstance(k, dict)}
+
+    pairs: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
+    matched_after: set[str] = set()
+    for bk in b_kernels:
+        if not isinstance(bk, dict):
+            continue
+        nm = str(bk.get("name", "<kernel>"))
+        if nm in a_by_name:
+            pairs.append((nm, bk, a_by_name[nm]))
+            matched_after.add(nm)
+    # Single-kernel fallback when before/after use different symbol names
+    if not pairs and len(b_kernels) == 1 and len(a_kernels) == 1:
+        nm = f"{b_kernels[0].get('name', '<before>')} -> {a_kernels[0].get('name', '<after>')}"
+        pairs.append((nm, b_kernels[0], a_kernels[0]))
+
+    results: List[Dict[str, Any]] = []
+    any_regression = False
+    for nm, bk, ak in pairs:
+        b_conf = int(bk.get("smem_sites_bank_conflicts", 0))
+        a_conf = int(ak.get("smem_sites_bank_conflicts", 0))
+        b_wf = int(bk.get("total_smem_wavefronts", 0))
+        a_wf = int(ak.get("total_smem_wavefronts", 0))
+        b_b32 = int(bk.get("smem_ops_b32", 0))
+        a_b32 = int(ak.get("smem_ops_b32", 0))
+        b_b64 = int(bk.get("smem_ops_b64", 0))
+        a_b64 = int(ak.get("smem_ops_b64", 0))
+        b_b128 = int(bk.get("smem_ops_b128", 0))
+        a_b128 = int(ak.get("smem_ops_b128", 0))
+        b_vec = b_b64 + b_b128
+        a_vec = a_b64 + a_b128
+
+        # Also check SASS histograms when available on both reports
+        b_sass = bk.get("sass_smem_ops") if isinstance(bk.get("sass_smem_ops"), dict) else None
+        a_sass = ak.get("sass_smem_ops") if isinstance(ak.get("sass_smem_ops"), dict) else None
+        sass_vec_regressed = False
+        if b_sass and a_sass:
+            b_sv = int(b_sass.get("lds_64", 0)) + int(b_sass.get("lds_128", 0)) + int(b_sass.get("sts_64", 0)) + int(b_sass.get("sts_128", 0))
+            a_sv = int(a_sass.get("lds_64", 0)) + int(a_sass.get("lds_128", 0)) + int(a_sass.get("sts_64", 0)) + int(a_sass.get("sts_128", 0))
+            b_s32 = int(b_sass.get("lds_32", 0)) + int(b_sass.get("sts_32", 0))
+            a_s32 = int(a_sass.get("lds_32", 0)) + int(a_sass.get("sts_32", 0))
+            sass_vec_regressed = (a_sv < b_sv) and (a_s32 > b_s32)
+
+        vec_regressed = sass_vec_regressed or (
+            (a_vec < b_vec) and (a_b32 > b_b32) and (a_wf >= b_wf)
+        )
+        wf_regressed = a_wf > b_wf
+        conf_regressed = a_conf > b_conf
+        if vec_regressed:
+            status = "VECTORIZATION_REGRESSION"
+            any_regression = True
+        elif wf_regressed:
+            status = "WAVEFRONT_REGRESSION"
+            any_regression = True
+        elif conf_regressed:
+            status = "CONFLICT_REGRESSION"
+            any_regression = True
+        elif a_wf < b_wf or a_conf < b_conf:
+            status = "IMPROVED"
+        else:
+            status = "UNCHANGED"
+
+        results.append({
+            "kernel": nm,
+            "status": status,
+            "before_conflicts": b_conf,
+            "after_conflicts": a_conf,
+            "before_wavefronts": b_wf,
+            "after_wavefronts": a_wf,
+            "wavefront_delta": a_wf - b_wf,
+            "before_ops": {"b32": b_b32, "b64": b_b64, "b128": b_b128},
+            "after_ops": {"b32": a_b32, "b64": a_b64, "b128": a_b128},
+            "vectorization_regression": vec_regressed,
+            "wavefront_regression": wf_regressed,
+        })
+
+    return {
+        "passed": not any_regression,
+        "kernels": results,
+    }
+
+
+def _audit_single_for_compare(
+    fpath: str, arch: str, lean_cli: str, tmpdir: str, tag: str
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    low = fpath.lower()
+    if low.endswith(".json"):
+        try:
+            doc = json.loads(Path(fpath).read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and "kernels" in doc:
+                return doc, None
+            if isinstance(doc, dict) and isinstance(doc.get("files"), list) and doc["files"]:
+                return doc["files"][0], None
+            return None, f"unrecognized JSON audit report: {fpath}"
+        except Exception as exc:
+            return None, f"failed to read JSON {fpath}: {exc}"
+    ptx_path = fpath
+    eff_arch = arch
+    sass_ops: Optional[Dict[str, Dict[str, int]]] = None
+    if low.endswith(".cu"):
+        ptx_path = os.path.join(tmpdir, f"{tag}_{Path(fpath).stem}.ptx")
+        ok, eff_arch, err = compile_cu_to_ptx(fpath, ptx_path, arch=arch)
+        if not ok:
+            return None, f"CUDA->PTX failed for {fpath}: {err}"
+    elif low.endswith(NVIDIA_BIN_EXTS) or ".so." in low:
+        jobs, err = _unpack_binary(fpath, tmpdir, 0 if tag == "before" else 1, arch)
+        sass_ops = _extract_sass_smem_ops(fpath)
+        if err or not jobs:
+            return None, err or f"no PTX found in binary {fpath}"
+        _, ptx_path, eff_arch = jobs[0]
+    elif low.endswith(".ptx"):
+        if eff_arch == "auto":
+            eff_arch = _detect_ptx_arch(Path(fpath).read_text(errors="replace"))
+    else:
+        return None, f"unsupported file type for compare: {fpath}"
+
+    rc, j_obj, _, stderr_txt = _run_lean_audit(
+        lean_cli, "audit-ptx", ptx_path,
+        arch=None if eff_arch == "auto" else eff_arch,
+        suggest_fix=False, hot_only=False, strict=False,
+        assumes=[], cert_path=None, want_sarif=False,
+    )
+    if j_obj is None:
+        return None, f"tilecert-lean exited {rc}: {stderr_txt}"
+    if sass_ops:
+        j_obj["sass_smem_ops"] = sass_ops
+        for k in j_obj.get("kernels") or []:
+            if isinstance(k, dict) and k.get("name") in sass_ops:
+                k["sass_smem_ops"] = sass_ops[k["name"]]
+    return j_obj, None
+
+
+def cmd_compare(argv: List[str]) -> int:
+    p = argparse.ArgumentParser(
+        prog="tilecert compare",
+        description="Compare before/after PTX, .cu, .cubin, or audit JSON for SMEM wavefront and vectorization regressions.",
+    )
+    p.add_argument("before", help="Baseline .ptx, .cu, .cubin, or audit JSON")
+    p.add_argument("after", help="Patched .ptx, .cu, .cubin, or audit JSON")
+    p.add_argument("--arch", default="auto", help="Target arch (auto, sm_80, sm_90a, sm_100a, sm_120)")
+    p.add_argument("--json", dest="json_out", action="store_true", help="Print comparison report as JSON")
+    args = p.parse_args(argv)
+
+    lean_cli = _find_lean_cli()
+    if not lean_cli and not (args.before.endswith(".json") and args.after.endswith(".json")):
+        print("ERROR: `tilecert-lean` binary not found. Run `LEAN_NUM_THREADS=2 lake build` first.", file=sys.stderr)
+        return 2
+
+    with tempfile.TemporaryDirectory(prefix="tilecert_cmp_") as tmpdir:
+        b_doc, b_err = _audit_single_for_compare(args.before, args.arch, lean_cli or "", tmpdir, "before")
+        if b_doc is None:
+            print(f"ERROR: {b_err}", file=sys.stderr)
+            return 2
+        a_doc, a_err = _audit_single_for_compare(args.after, args.arch, lean_cli or "", tmpdir, "after")
+        if a_doc is None:
+            print(f"ERROR: {a_err}", file=sys.stderr)
+            return 2
+
+    report = compare_ptx_reports(b_doc, a_doc)
+    if args.json_out:
+        print(json.dumps(report, indent=2))
+    else:
+        for k in report["kernels"]:
+            bo = k["before_ops"]
+            ao = k["after_ops"]
+            print(
+                f"[{k['status']}] {k['kernel']}: "
+                f"wavefronts {k['before_wavefronts']}->{k['after_wavefronts']} ({k['wavefront_delta']:+d}) "
+                f"conflicts {k['before_conflicts']}->{k['after_conflicts']} "
+                f"ops(b32/b64/b128) {bo['b32']}/{bo['b64']}/{bo['b128']} -> {ao['b32']}/{ao['b64']}/{ao['b128']}"
+            )
+    return 0 if report["passed"] else 1
+
+
 def _cmd_optimize(argv: List[str]) -> int:
     if not argv or argv[0] in ("-h", "--help"):
         print("Usage: tilecert optimize <target.ptx|.s | flags>")
@@ -1351,6 +1661,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("  tilecert audit-hip     <file.hip...>    Compile HIP .hip -> AMDGPU asm (supports --compile-commands) and audit with tilecert-lean")
         print("  tilecert audit-triton  [--dir D | --offline --file F --kernel K --sig ... | -- <cmd...>]  Audit Triton .ttgir + lowered .ptx/.amdgcn")
         print("  tilecert check         <target|flags>   Verify layouts, TMA, SF, 2D swizzles, headers, PTX/AMDGPU/binaries")
+        print("  tilecert compare       <before> <after> Compare before/after PTX/.cu/.cubin for wavefront & vectorization regressions")
         print("  tilecert optimize      <target|flags>   Synthesize & prove bank-conflict-free swizzle/padding rewrites")
         print("  tilecert export        --name N --layout \"...\" [-o out.hpp]  Export verified C++20 CuTe header")
         print("  tilecert wrap-nvcc     [--report-dir DIR] [--strict] [--] <nvcc args...>   Drop-in NVCC build interceptor")
@@ -1372,6 +1683,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_audit_triton(rest)
     if cmd == "check":
         return _cmd_unified_check(rest)
+    if cmd == "compare":
+        return cmd_compare(rest)
     if cmd == "optimize":
         return _cmd_optimize(rest)
     if cmd == "wrap-nvcc":

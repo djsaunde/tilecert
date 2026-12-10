@@ -494,10 +494,12 @@ private def suggestPtxFix? (archStr : String) (w : AccessWidth) (sampleAddrs : A
     | _ => pure ()
   if let some (a0, stride) := detectAffineStride? (by decide) addrs then
     let origMw := warpMaxWay w addrs
+    let minAlign := max 4 w.bytesPerAccess
     for pad in [4, 8, 16] do
-      let newAddr : Fin 32 → Nat := fun l => a0 + l.val * (stride + pad)
-      if checkBankConflictFree w newAddr then
-        return some (.padRowStride a0 stride pad origMw)
+      if pad % minAlign == 0 then
+        let newAddr : Fin 32 → Nat := fun l => a0 + l.val * (stride + pad)
+        if checkBankConflictFree w newAddr then
+          return some (.padRowStride a0 stride pad origMw)
   return none
 
 private def formatSuggestedPtxFix : SuggestedPtxFix → String
@@ -522,9 +524,10 @@ private def appendPtxSuggestedFixCerts (certTxt : String) (kernels : Array PtxKe
   let mut kIdx := 0
   for k in kernels do
     for s in k.sites do
-      if !s.bankConflictFree && (!hotOnly || s.inLoop) then
-        if let some fx := suggestPtxFix? k.arch s.accessWidth s.sampleAddrs then
-          let wStr := widthName s.accessWidth
+      if !s.bankConflictFree && s.impactTier != "likely-ptxas-fused" && (!hotOnly || s.inLoop) then
+        let effW := s.effectiveWidth
+        if let some fx := suggestPtxFix? k.arch effW s.sampleAddrs then
+          let wStr := widthName effW
           match fx with
           | .swizzle sw _ _ _ _ =>
               let addrList := (List.finRange 32).map (fun l => toString (s.sampleAddrs[l.val]?.getD 0))
@@ -1542,10 +1545,10 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
           findings := findings ++ [{ ruleId := "tilecert/alignment-trap", level := "error", message := s!"{k.name}: {s.opcode} misaligned shared-memory access", uri := uri, line := ln }]
         if s.writeRace then
           findings := findings ++ [{ ruleId := "tilecert/write-race", level := "error", message := s!"{k.name}: {s.opcode} concurrent shared-memory write race", uri := uri, line := ln }]
-        if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+        if !s.bankConflictFree && s.impactTier != "likely-ptxas-fused" && (!o.hotOnly || s.inLoop) then
           let fixSuffix :=
             if o.suggestFix then
-              match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
+              match suggestPtxFixStr k.arch s.effectiveWidth s.sampleAddrs with
               | some f => s!" | suggested fix: {f}"
               | none => ""
             else ""
@@ -1560,8 +1563,8 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       let mut fixes : List (String × Nat × String × String) := []
       for k in kernels do
         for s in k.sites do
-          if !s.bankConflictFree && s.kind != .atomic && (!o.hotOnly || s.inLoop) then
-            if let some f := suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs then
+          if !s.bankConflictFree && s.kind != .atomic && s.impactTier != "likely-ptxas-fused" && (!o.hotOnly || s.inLoop) then
+            if let some f := suggestPtxFixStr k.arch s.effectiveWidth s.sampleAddrs then
               fixes := fixes ++ [(k.name, s.pc, s.opcode, f)]
       IO.println (injectJsonFixes baseJson fixes)
     else
@@ -1582,15 +1585,16 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
       let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.smemSitesSliced k.smemSitesTotal 0
-      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps}(descs={k.wgmmaDescsChecked}) tcgen05={k.tcgen05MmaOps}(descs={k.ummaDescsChecked}) sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} atomic_cont={k.smemAtomicContention} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites}"
+      let fusedNote := if k.ptxasFusedGroups > 0 then s!" ptxas_fused={k.ptxasFusedGroups}" else ""
+      IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps}(descs={k.wgmmaDescsChecked}) tcgen05={k.tcgen05MmaOps}(descs={k.ummaDescsChecked}) sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} atomic_cont={k.smemAtomicContention} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites} wf={k.totalSmemWavefronts}{fusedNote}"
       for s in k.sites do
-        if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
+        if !s.bankConflictFree && s.impactTier != "likely-ptxas-fused" && (!o.hotOnly || s.inLoop) then
           dedupEntries := dedupEntries.push (k.name, s.sourceFile, s.sourceLine, s.opcode, s.maxWay, s.inLoop, s.kind == .atomic)
       if o.suggestFix then
         let mut fixEntries : Array (Option String × Option Nat × Nat × String × String) := #[]
         for s in k.sites do
-          if !s.bankConflictFree && s.kind != .atomic && (!o.hotOnly || s.inLoop) then
-            match suggestPtxFixStr k.arch s.accessWidth s.sampleAddrs with
+          if !s.bankConflictFree && s.kind != .atomic && s.impactTier != "likely-ptxas-fused" && (!o.hotOnly || s.inLoop) then
+            match suggestPtxFixStr k.arch s.effectiveWidth s.sampleAddrs with
             | some f => fixEntries := fixEntries.push (s.sourceFile, s.sourceLine, s.pc, s.opcode, f)
             | none => pure ()
         printGroupedFixes fixEntries

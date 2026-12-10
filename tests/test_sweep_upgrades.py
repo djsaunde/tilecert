@@ -776,3 +776,207 @@ wave_spec_scc_clean:
     assert k2["lds_sites_verified_bcf"] == 2
     assert k2["lds_sites_bank_conflicts"] == 0
     assert all(s["active_lanes"] == 64 for s in k2["lds_site_reports"])
+
+
+def test_ptx_ptxas_fusion_trtllm_sts128_downgraded(tmp_path: Path):
+    """Reproduces NVIDIA/TensorRT-LLM#23689: 4 contiguous 16B-aligned st.shared.f32
+    instructions have 4-way scalar bank conflicts individually, but ptxas fuses them into
+    a single 1-way conflict-free STS.128. TileCert detects the 4-wide fusion group,
+    computes fused wavefronts (4), and downgrades the scalar sites to `likely-ptxas-fused`."""
+    ptx = """
+.version 8.5
+.target sm_90a
+.address_size 64
+.shared .align 16 .b8 smem[4096];
+.visible .entry trtllm_sts128_pattern() {
+    .reg .b32 %r<8>;
+    .reg .f32 %f<4>;
+    mov.u32 %r0, %tid.x;
+    and.b32 %r1, %r0, 31;
+    shl.b32 %r2, %r1, 4;
+    mov.b32 %r3, smem;
+    add.u32 %r4, %r3, %r2;
+    st.shared.f32 [%r4], %f0;
+    st.shared.f32 [%r4+4], %f1;
+    st.shared.f32 [%r4+8], %f2;
+    st.shared.f32 [%r4+12], %f3;
+    ret;
+}
+"""
+    p = tmp_path / "trtllm_sts128.ptx"
+    p.write_text(ptx)
+    data = _run_ptx(p, "--arch", "sm_90a", "--suggest-fix")
+    k = data["kernels"][0]
+    assert k["ptxas_fused_groups"] == 1
+    assert k["smem_ops_b128"] == 1
+    assert k["smem_ops_b32"] == 0
+    assert k["total_smem_wavefronts"] == 4
+    assert len(k["smem_site_reports"]) == 4
+    for s in k["smem_site_reports"]:
+        assert s["ptxas_fused_width"] == "b128"
+        assert s["ptxas_fused_max_way"] == 1
+        assert s["impact_tier"] == "likely-ptxas-fused"
+    assert any("STS.128/LDS.128" in w for w in k["warnings"])
+    # No spurious fix suggested for a likely-ptxas-fused 1-way group
+    assert not data.get("suggested_fixes")
+
+
+def test_ptx_ptxas_fusion_fbgemm_mbase_and_compare_regression(tmp_path: Path):
+    """Reproduces pytorch/FBGEMM#6979:
+    (1) Contiguous 8B-aligned ld.shared.f32 pairs are detected as ptxas-fused b64 (LDS.64),
+        so --suggest-fix enforces M >= 3 (8B granularity) and never recommends an M=2 swizzle
+        that breaks LDS.64 vectorization;
+    (2) `tilecert compare` catches a bit-0-flipping M=2 patch as VECTORIZATION_REGRESSION (exit 1),
+        while accepting an M=3 pair-preserving swizzle as IMPROVED (exit 0)."""
+    import re as _re
+    from tilecert import cli as tc_cli
+
+    # Conflicting 8B-aligned pair load: row = lane, row stride = 32B -> 4-way fused b64 conflict (wf=8)
+    before_conf = tmp_path / "fbgemm_before_conf.ptx"
+    before_conf.write_text("""
+.version 8.5
+.target sm_90a
+.address_size 64
+.shared .align 16 .b8 smem[4096];
+.visible .entry fbgemm_tile() {
+    .reg .b32 %r<8>;
+    .reg .f32 %f<4>;
+    mov.u32 %r0, %tid.x;
+    and.b32 %r1, %r0, 31;
+    shl.b32 %r2, %r1, 5;
+    mov.b32 %r3, smem;
+    add.u32 %r4, %r3, %r2;
+    ld.shared.f32 %f0, [%r4];
+    ld.shared.f32 %f1, [%r4+4];
+    ret;
+}
+""")
+    d_conf = _run_ptx(before_conf, "--arch", "sm_90a", "--suggest-fix")
+    k_conf = d_conf["kernels"][0]
+    assert k_conf["ptxas_fused_groups"] == 1
+    assert k_conf["smem_ops_b64"] == 1
+    assert k_conf["smem_ops_b32"] == 0
+    assert k_conf["total_smem_wavefronts"] == 8
+    for s in k_conf["smem_site_reports"]:
+        assert s["ptxas_fused_width"] == "b64"
+        assert s["ptxas_fused_max_way"] == 4
+    fixes = d_conf.get("suggested_fixes") or []
+    assert len(fixes) >= 1
+    for fx in fixes:
+        m = _re.search(r"Swizzle<(\d+),(\d+),(-?\d+)>", fx["fix"])
+        if m:
+            assert int(m.group(2)) >= 3, f"Fix broke LDS.64 alignment (M<3): {fx['fix']}"
+
+    # M=3 pair-preserving swizzle: addr ^= ((row >> 2) & 3) << 3 -> still fused b64, 1-way BCF (wf=2)
+    after_m3 = tmp_path / "fbgemm_after_m3.ptx"
+    after_m3.write_text("""
+.version 8.5
+.target sm_90a
+.address_size 64
+.shared .align 16 .b8 smem[4096];
+.visible .entry fbgemm_tile() {
+    .reg .b32 %r<12>;
+    .reg .f32 %f<4>;
+    mov.u32 %r0, %tid.x;
+    and.b32 %r1, %r0, 31;
+    shl.b32 %r2, %r1, 5;
+    shr.u32 %r5, %r1, 2;
+    and.b32 %r6, %r5, 3;
+    shl.b32 %r7, %r6, 3;
+    xor.b32 %r8, %r2, %r7;
+    mov.b32 %r3, smem;
+    add.u32 %r4, %r3, %r8;
+    ld.shared.f32 %f0, [%r4];
+    ld.shared.f32 %f1, [%r4+4];
+    ret;
+}
+""")
+    rc_ok = tc_cli.main(["compare", str(before_conf), str(after_m3), "--arch", "sm_90a"])
+    assert rc_ok == 0
+
+    # Regression case: clean b64 pair (lane*8 + {0,4}, wf=2) degraded by a bit-0-flipping M=2 XOR
+    # that breaks +4 contiguity into 2x unfused b32 loads (b64: 1->0, b32: 0->2, wf: 2->2)
+    before_vec = tmp_path / "vec_before.ptx"
+    before_vec.write_text("""
+.version 8.5
+.target sm_90a
+.address_size 64
+.shared .align 16 .b8 smem[4096];
+.visible .entry vec_tile() {
+    .reg .b32 %r<8>;
+    .reg .f32 %f<4>;
+    mov.u32 %r0, %tid.x;
+    and.b32 %r1, %r0, 31;
+    shl.b32 %r2, %r1, 3;
+    mov.b32 %r3, smem;
+    add.u32 %r4, %r3, %r2;
+    ld.shared.f32 %f0, [%r4];
+    ld.shared.f32 %f1, [%r4+4];
+    ret;
+}
+""")
+    after_broken_m2 = tmp_path / "vec_after_m2.ptx"
+    after_broken_m2.write_text("""
+.version 8.5
+.target sm_90a
+.address_size 64
+.shared .align 16 .b8 smem[4096];
+.visible .entry vec_tile() {
+    .reg .b32 %r<12>;
+    .reg .f32 %f<4>;
+    mov.u32 %r0, %tid.x;
+    and.b32 %r1, %r0, 31;
+    shl.b32 %r2, %r1, 3;
+    and.b32 %r5, %r1, 1;
+    shl.b32 %r6, %r5, 2;
+    xor.b32 %r7, %r2, %r6;
+    add.u32 %r8, %r2, 4;
+    xor.b32 %r9, %r8, %r6;
+    mov.b32 %r3, smem;
+    add.u32 %r10, %r3, %r7;
+    add.u32 %r11, %r3, %r9;
+    ld.shared.f32 %f0, [%r10];
+    ld.shared.f32 %f1, [%r11];
+    ret;
+}
+""")
+    rc_reg = tc_cli.main(["compare", str(before_vec), str(after_broken_m2), "--arch", "sm_90a"])
+    assert rc_reg == 1
+
+
+def test_parse_sass_smem_ops_and_sass_regression():
+    """Verify SASS LDS/STS/LDSM/STSM histogram parsing on cuobjdump/nvdisasm output and
+    SASS-level vectorization regression detection in compare_ptx_reports."""
+    from tilecert.cli import compare_ptx_reports, parse_sass_smem_ops
+
+    sass_before = """
+\tcode for sm_90a
+\t\tFunction : _Z10fbgemm_gemmPf
+\t.headerflags\t@"EF_CUDA_TEXMODE_UNIFIED"
+        /*0040*/                   LDS.64 R4, [R2+0x10] ;
+        /*0050*/                   LDS.64 R6, [R2+0x18] ;
+        /*0060*/                   STS.U128 [R8], R12 ;
+        /*0070*/                   LDSM.16.M88.4 R16, [R2] ;
+"""
+    sass_after = """
+\tcode for sm_90a
+\t\tFunction : _Z10fbgemm_gemmPf
+        /*0040*/                   LDS R4, [R2+0x10] ;
+        /*0050*/                   LDS R5, [R2+0x14] ;
+        /*0060*/                   LDS R6, [R2+0x18] ;
+        /*0070*/                   LDS R7, [R2+0x1c] ;
+        /*0080*/                   STS.U128 [R8], R12 ;
+        /*0090*/                   LDSM.16.M88.4 R16, [R2] ;
+"""
+    hb = parse_sass_smem_ops(sass_before)["_Z10fbgemm_gemmPf"]
+    ha = parse_sass_smem_ops(sass_after)["_Z10fbgemm_gemmPf"]
+    assert hb["lds_64"] == 2 and hb["lds_32"] == 0 and hb["sts_128"] == 1 and hb["ldsm"] == 1
+    assert ha["lds_64"] == 0 and ha["lds_32"] == 4 and ha["sts_128"] == 1 and ha["ldsm"] == 1
+
+    cmp_rep = compare_ptx_reports(
+        {"kernels": [{"name": "_Z10fbgemm_gemmPf", "smem_sites_bank_conflicts": 2, "total_smem_wavefronts": 8, "sass_smem_ops": hb}]},
+        {"kernels": [{"name": "_Z10fbgemm_gemmPf", "smem_sites_bank_conflicts": 0, "total_smem_wavefronts": 4, "sass_smem_ops": ha}]},
+    )
+    assert cmp_rep["passed"] is False
+    assert cmp_rep["kernels"][0]["status"] == "VECTORIZATION_REGRESSION"
+    assert cmp_rep["kernels"][0]["vectorization_regression"] is True
