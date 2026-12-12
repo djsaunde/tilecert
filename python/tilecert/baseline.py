@@ -352,8 +352,13 @@ def diff_against_baseline(
     }
 
 
-def write_baseline(report: Any, path: Union[str, os.PathLike[str]]) -> Dict[str, Any]:
-    doc = {"schema_version": BASELINE_SCHEMA_VERSION, "findings": extract_findings(report)}
+def write_baseline(
+    report: Any,
+    path: Union[str, os.PathLike[str]],
+    *,
+    hot_only: bool = False,
+) -> Dict[str, Any]:
+    doc = {"schema_version": BASELINE_SCHEMA_VERSION, "findings": extract_findings(report, hot_only=hot_only)}
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")

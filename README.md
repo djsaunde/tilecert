@@ -4,6 +4,19 @@ Static analyzer and Lean 4 verifier for GPU shared-memory layouts, swizzles, ban
 
 A native Lean 4 binary (`tilecert-lean`, built on Lean `v4.36.0` using `Init` and `Std` only, with no Mathlib, `sorry`, or `native_decide`) audits compiled PTX (`.ptx`), AMDGPU assembly (`.s`), and Triton/Gluon `.ttgir`. It can synthesize conflict-free rewrites and emit standalone `.lean` proof certificates.
 
+## GitHub Action
+
+Drop TileCert into a workflow to audit `.ptx`, AMDGPU `.s`, `.ttgir`, `.cu`/`.hip`, or compiled GPU binaries (`.so`, `.cubin`, `.fatbin`, `.hsaco`) on plain Linux CPU runners without installing Lean:
+
+```yaml
+- uses: djsaunde/tilecert@v0
+  with:
+    files: 'build/**/*.ptx build/**/*.s build/**/*.ttgir'
+    arch: sm_90a
+```
+
+By default, the action checks first-party code and hot loops, emits inline PR annotations, and writes a job summary table. On existing repos, you can snapshot current findings with `save-baseline: tilecert-baseline.json` (and `fail-on-findings: 'false'`), then pass `baseline: tilecert-baseline.json` so CI only fails on newly introduced issues. Set `upload-sarif: 'true'` if your workflow grants `security-events: write`.
+
 ## Usage
 
 ```bash

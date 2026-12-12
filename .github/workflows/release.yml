@@ -12,7 +12,7 @@ permissions:
 jobs:
   build-and-release:
     name: Build & Release tilecert-lean (linux-x86_64)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -55,6 +55,8 @@ jobs:
             test -x ./tilecert-lean
             test -f ./LICENSE
             test -f ./README.md
+            ldd ./tilecert-lean || true
+            objdump -T ./tilecert-lean 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5 || true
             ./tilecert-lean --help
             cat <<'PTX' > "$SMOKE_DIR/smoke.ptx"
           .version 8.0

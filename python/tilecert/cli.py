@@ -372,9 +372,11 @@ def compile_cu_to_ptx(
     std: str = "c++20",
     includes: Optional[List[str]] = None,
     defines: Optional[List[str]] = None,
+    extra_flags: Optional[List[str]] = None,
 ) -> Tuple[bool, str, str]:
     inc_flags = [f"-I{d}" for d in (includes or [])]
     def_flags = [f"-D{d}" for d in (defines or [])]
+    x_flags = list(extra_flags or [])
     eff_arch = "sm_90a" if arch == "auto" else arch
 
     nvcc_bin = _find_tool("TILECERT_REAL_NVCC", _nvcc_candidates())
@@ -383,7 +385,7 @@ def compile_cu_to_ptx(
     if compiler == "nvcc" or (compiler == "auto" and nvcc_bin):
         if not nvcc_bin:
             return False, eff_arch, "nvcc not found"
-        cmd = [nvcc_bin, "-ptx", "-O2", "-lineinfo", f"-std={std}", f"-arch={eff_arch}"] + inc_flags + def_flags + [cu_path, "-o", out_ptx]
+        cmd = [nvcc_bin, "-ptx", "-O2", "-lineinfo", f"-std={std}", f"-arch={eff_arch}"] + inc_flags + def_flags + x_flags + [cu_path, "-o", out_ptx]
         res = subprocess.run(cmd, text=True, capture_output=True)
         if res.returncode == 0 and os.path.isfile(out_ptx):
             return True, eff_arch, ""
@@ -400,13 +402,14 @@ def compile_cu_to_ptx(
     for hdr in _CUDA_STUB_HEADERS:
         Path(os.path.join(shim_dir, hdr)).write_text("#pragma once\n")
     arch_cands = [clang_arch] + ([clang_arch[:-1]] if clang_arch.endswith("a") else [])
+    clang_x_flags = [f for f in x_flags if not f.startswith("--expt-")]
     last_err = ""
     try:
         for ca in arch_cands:
             base_cmd = [
                 clang_bin, "-x", "cuda", "--cuda-device-only", "-S", "-O2",
                 "-gline-tables-only", f"-std={std}", f"--cuda-gpu-arch={ca}",
-            ] + inc_flags + def_flags
+            ] + inc_flags + def_flags + clang_x_flags
             for extra in ([], ["-nocudalib", "-nocudainc", "-I", shim_dir, "-include", shim_path]):
                 res = subprocess.run(base_cmd + extra + [cu_path, "-o", out_ptx], text=True, capture_output=True)
                 if res.returncode == 0 and os.path.isfile(out_ptx):
@@ -425,9 +428,11 @@ def compile_hip_to_asm(
     std: str = "c++20",
     includes: Optional[List[str]] = None,
     defines: Optional[List[str]] = None,
+    extra_flags: Optional[List[str]] = None,
 ) -> Tuple[bool, str, str]:
     inc_flags = [f"-I{d}" for d in (includes or [])]
     def_flags = [f"-D{d}" for d in (defines or [])]
+    x_flags = list(extra_flags or [])
     eff_arch = "gfx942" if arch == "auto" else arch
     if eff_arch.lower() in ("cdna3", "mi300", "mi300x"):
         eff_arch = "gfx942"
@@ -443,7 +448,7 @@ def compile_hip_to_asm(
         cmd = [
             hipcc_bin, "-x", "hip", "--cuda-device-only", "-S", "-O2",
             "-gline-tables-only", f"-std={std}", f"--offload-arch={eff_arch}",
-        ] + inc_flags + def_flags + [hip_path, "-o", out_s]
+        ] + inc_flags + def_flags + x_flags + [hip_path, "-o", out_s]
         res = subprocess.run(cmd, text=True, capture_output=True)
         if res.returncode == 0 and os.path.isfile(out_s):
             return True, eff_arch, ""
@@ -460,7 +465,7 @@ def compile_hip_to_asm(
         base_cmd = [
             clang_bin, "-x", "hip", "--cuda-device-only", "-S", "-O2",
             "-gline-tables-only", f"-std={std}", f"--offload-arch={eff_arch}",
-        ] + inc_flags + def_flags
+        ] + inc_flags + def_flags + x_flags
         for extra in ([], ["-nogpulib", "-nogpuinc", "-include", shim_path], ["-nogpulib", "-nogpuinc"]):
             res = subprocess.run(base_cmd + extra + [hip_path, "-o", out_s], text=True, capture_output=True)
             if res.returncode == 0 and os.path.isfile(out_s):

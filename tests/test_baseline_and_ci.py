@@ -747,7 +747,7 @@ def test_release_workflow_yaml_valid_and_complete():
     text = rel_path.read_text(encoding="utf-8")
 
     # Verify required workflow elements (works with or without PyYAML)
-    assert "ubuntu-24.04" in text
+    assert "ubuntu-22.04" in text
     assert "LEAN_NUM_THREADS=2 lake build" in text
     assert "tilecert-lean-linux-x86_64.tar.gz" in text
     assert "SHA256SUMS.txt" in text
@@ -768,7 +768,7 @@ def test_release_workflow_yaml_valid_and_complete():
         jobs = parsed["jobs"]
         assert len(jobs) >= 1
         job = next(iter(jobs.values()))
-        assert job["runs-on"] == "ubuntu-24.04"
+        assert job["runs-on"] == "ubuntu-22.04"
 
 
 def test_action_yml_valid_and_complete():
@@ -781,14 +781,20 @@ def test_action_yml_valid_and_complete():
         "files:",
         "arch:",
         "baseline:",
+        "save-baseline:",
         "sarif-output:",
         "upload-sarif:",
         "version:",
         "binary-path:",
+        "compiler-flags:",
+        "first-party-only:",
+        "hot-only:",
+        "fail-on-findings:",
         "https://github.com/djsaunde/tilecert/releases/",
         "tilecert-lean-linux-x86_64.tar.gz",
         "audit-ptx",
         "audit-amdgpu",
+        "audit-ttgir",
         "github/codeql-action/upload-sarif@v3",
         "tilecert.baseline",
     ):
@@ -800,9 +806,14 @@ def test_action_yml_valid_and_complete():
         assert inputs["files"]["required"] is True
         assert inputs["arch"]["default"] == "auto"
         assert inputs["sarif-output"]["default"] == "tilecert.sarif"
-        assert inputs["upload-sarif"]["default"] == "true"
-        assert inputs["version"]["default"] == "latest"
+        assert inputs["upload-sarif"]["default"] == "false"
+        assert inputs["version"]["default"] == "v0.1.0"
+        assert inputs["first-party-only"]["default"] == "true"
+        assert inputs["hot-only"]["default"] == "true"
+        assert inputs["fail-on-findings"]["default"] == "true"
         assert "baseline" in inputs
+        assert "save-baseline" in inputs
+        assert "compiler-flags" in inputs
         assert "binary-path" in inputs
         steps = parsed["runs"]["steps"]
         assert len(steps) >= 3

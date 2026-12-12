@@ -86,3 +86,97 @@ jobs:
           tilecert check --sf nvfp4 --mn 128 --k 256
           tilecert optimize --layout "Layout<(8,128),(128,1)>" --arch sm90 --width b128
           tilecert optimize --rows 64 --cols 64 --elem-bytes 2 --arch gfx950 --width b128
+
+      - name: Create GitHub Action smoke fixtures
+        run: |
+          mkdir -p /tmp/tc_action_smoke
+          cat > /tmp/tc_action_smoke/clean.ptx <<'EOF'
+          .version 8.7
+          .target sm_90a
+          .address_size 64
+          .visible .entry clean_k(.param .u32 p0) {
+              .reg .b32 %r<4>;
+              mov.u32 %r1, %tid.x;
+              shl.b32 %r2, %r1, 2;
+              st.shared.u32 [%r2], %r1;
+              ret;
+          }
+          EOF
+          cat > /tmp/tc_action_smoke/clean.s <<'EOF'
+          	.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+          	.globl	clean_amd
+          clean_amd:
+          	v_lshlrev_b32_e32 v3, 2, v0
+          	ds_read_b32 v4, v3
+          	s_endpgm
+          .Lfunc_end0:
+          EOF
+          cat > /tmp/tc_action_smoke/clean.ttgir <<'EOF'
+          #shared = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>
+          #tmem = #ttng.tensor_memory_encoding<blockM = 128, blockN = 128, colStride = 2, twoCTAs = true>
+          #smem = #ttg.shared_memory
+          module attributes {"ttg.num-warps" = 4 : i32, "ttg.target" = "cuda:100"} {
+            tt.func public @blackwell_gemm_kernel(%a: !tt.ptr<bf16>) {
+              %smem_a = ttg.local_alloc : () -> !ttg.memdesc<64x64xbf16, #shared, #smem, mutable>
+              %acc, %tok = ttng.tmem_alloc : () -> (!ttg.memdesc<256x128xbf16, #tmem, #ttng.tensor_memory, mutable>, !ttg.async.token)
+              %tok2 = ttng.tc_gen5_mma %smem_a, %smem_a, %acc {two_ctas = true} : !ttg.async.token
+              %res = ttng.tmem_load %acc : !ttg.memdesc<256x128xbf16, #tmem, #ttng.tensor_memory, mutable> -> tensor<256x128xbf16>
+              tt.return
+            }
+          }
+          EOF
+          cat > /tmp/tc_action_smoke/conflict_loop.ptx <<'EOF'
+          .version 8.7
+          .target sm_90a
+          .address_size 64
+          .visible .entry conflict_k(.param .u32 p0) {
+              .reg .b32 %r<4>;
+              .reg .pred %p<2>;
+              mov.u32 %r1, %tid.x;
+              shl.b32 %r2, %r1, 7;
+          LOOP:
+              ld.shared.u32 %r3, [%r2];
+              setp.ne.u32 %p1, %r3, 0;
+              @%p1 bra LOOP;
+              ret;
+          }
+          EOF
+
+      - name: Smoke test GitHub Action (clean PTX + AMDGPU + TTGIR)
+        id: action-clean
+        uses: ./
+        with:
+          files: '/tmp/tc_action_smoke/clean.ptx /tmp/tc_action_smoke/clean.s /tmp/tc_action_smoke/clean.ttgir'
+          binary-path: .lake/build/bin/tilecert-lean
+          sarif-output: /tmp/tc_action_smoke/clean.sarif
+
+      - name: Smoke test GitHub Action (conflict detection + save-baseline)
+        id: action-conflict
+        uses: ./
+        with:
+          files: '/tmp/tc_action_smoke/conflict_loop.ptx'
+          binary-path: .lake/build/bin/tilecert-lean
+          save-baseline: /tmp/tc_action_smoke/baseline.json
+          sarif-output: /tmp/tc_action_smoke/conflict.sarif
+          fail-on-findings: 'false'
+
+      - name: Smoke test GitHub Action (baseline diff-only pass)
+        id: action-baseline
+        uses: ./
+        with:
+          files: '/tmp/tc_action_smoke/conflict_loop.ptx'
+          binary-path: .lake/build/bin/tilecert-lean
+          baseline: /tmp/tc_action_smoke/baseline.json
+          sarif-output: /tmp/tc_action_smoke/baseline.sarif
+
+      - name: Verify GitHub Action smoke outputs
+        run: |
+          test "${{ steps.action-clean.outputs.passed }}" = "true"
+          test "${{ steps.action-clean.outputs.new-findings }}" = "0"
+          test -s /tmp/tc_action_smoke/clean.sarif
+          test "${{ steps.action-conflict.outputs.passed }}" = "false"
+          test "${{ steps.action-conflict.outputs.new-findings }}" -ge 1
+          test -s /tmp/tc_action_smoke/baseline.json
+          test "${{ steps.action-baseline.outputs.passed }}" = "true"
+          test "${{ steps.action-baseline.outputs.new-findings }}" = "0"
+          test "${{ steps.action-baseline.outputs.unchanged-findings }}" -ge 1

@@ -7,7 +7,7 @@ branding:
 
 inputs:
   files:
-    description: 'Glob pattern(s) or whitespace-separated paths to .cu / .hip / .ptx / .s / .ttgir kernel files to audit'
+    description: 'Glob pattern(s) or whitespace-separated paths to .ptx, .s, .amdgcn, .ttgir, .cu, .hip, or compiled binaries (.so, .o, .a, .cubin, .fatbin, .hsaco)'
     required: true
   arch:
     description: 'Target GPU architecture (e.g. sm_90a, sm_100a, sm_120, cdna3, cdna4, gfx942, gfx950, or auto)'
@@ -17,24 +17,36 @@ inputs:
     description: 'Optional path to a baseline JSON report for diff-only CI gating (only newly introduced findings fail)'
     required: false
     default: ''
+  save-baseline:
+    description: 'Optional path to write a canonical baseline JSON file from the current findings'
+    required: false
+    default: ''
   sarif-output:
     description: 'Output path for the generated SARIF 2.1.0 report'
     required: false
     default: 'tilecert.sarif'
   upload-sarif:
-    description: 'Upload generated SARIF 2.1.0 report to GitHub Code Scanning via codeql-action'
+    description: 'Upload generated SARIF 2.1.0 report to GitHub Code Scanning (requires security-events: write permission)'
     required: false
-    default: 'true'
+    default: 'false'
   version:
     description: 'TileCert release version tag to download (e.g. v0.1.0 or latest)'
     required: false
-    default: 'latest'
+    default: 'v0.1.0'
   binary-path:
     description: 'Optional path to a prebuilt tilecert-lean executable (skips release download; useful for local/self-test)'
     required: false
     default: ''
+  compiler-flags:
+    description: 'Optional extra flags (e.g. -Iinclude -DFOO=1 -std=c++20) passed when compiling .cu or .hip sources'
+    required: false
+    default: ''
   suggest-fix:
     description: 'Synthesize verified swizzle/padding fixes for bank conflicts'
+    required: false
+    default: 'true'
+  first-party-only:
+    description: 'Skip third-party library headers (CUB, Thrust, CUTLASS, rocPRIM, etc.) when debug file directives are present'
     required: false
     default: 'true'
   strict:
@@ -44,7 +56,11 @@ inputs:
   hot-only:
     description: 'Only report bank conflicts inside loops'
     required: false
-    default: 'false'
+    default: 'true'
+  fail-on-findings:
+    description: 'Fail the workflow step when new findings are detected (set to false for warn-only or baseline generation)'
+    required: false
+    default: 'true'
   emit-cert-dir:
     description: 'Optional directory to write standalone kernel-checked Lean 4 proof certificates'
     required: false
@@ -120,9 +136,12 @@ runs:
         INPUT_FILES: ${{ inputs.files }}
         INPUT_ARCH: ${{ inputs.arch }}
         INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_SAVE_BASELINE: ${{ inputs.save-baseline }}
         INPUT_SARIF_OUTPUT: ${{ inputs.sarif-output }}
         INPUT_VERSION: ${{ inputs.version }}
+        INPUT_COMPILER_FLAGS: ${{ inputs.compiler-flags }}
         INPUT_SUGGEST_FIX: ${{ inputs.suggest-fix }}
+        INPUT_FIRST_PARTY_ONLY: ${{ inputs.first-party-only }}
         INPUT_STRICT: ${{ inputs.strict }}
         INPUT_HOT_ONLY: ${{ inputs.hot-only }}
         INPUT_EMIT_CERT_DIR: ${{ inputs.emit-cert-dir }}
@@ -133,6 +152,7 @@ runs:
         import json
         import os
         import re
+        import shlex
         import subprocess
         import sys
         import tempfile
@@ -143,18 +163,28 @@ runs:
             diff_against_baseline,
             findings_to_sarif,
             load_baseline,
+            write_baseline,
         )
-        from tilecert.cli import compile_cu_to_ptx, compile_hip_to_asm
+        from tilecert.cli import (
+            _find_tool,
+            _split_cuobjdump_ptx,
+            compile_cu_to_ptx,
+            compile_hip_to_asm,
+        )
 
         tilecert_bin = os.environ["TILECERT_BIN"]
         raw_files = os.environ.get("INPUT_FILES", "")
         arch_opt = os.environ.get("INPUT_ARCH", "auto").strip()
         baseline_path = os.environ.get("INPUT_BASELINE", "").strip()
+        save_baseline = os.environ.get("INPUT_SAVE_BASELINE", "").strip()
         sarif_output = os.environ.get("INPUT_SARIF_OUTPUT", "tilecert.sarif").strip() or "tilecert.sarif"
-        version_in = os.environ.get("INPUT_VERSION", "latest").strip()
+        version_in = os.environ.get("INPUT_VERSION", "v0.1.0").strip()
+        raw_compiler_flags = os.environ.get("INPUT_COMPILER_FLAGS", "").strip()
+        compiler_flags = shlex.split(raw_compiler_flags) if raw_compiler_flags else []
         suggest_fix = os.environ.get("INPUT_SUGGEST_FIX", "true").strip().lower() == "true"
+        first_party_only = os.environ.get("INPUT_FIRST_PARTY_ONLY", "true").strip().lower() == "true"
         strict_mode = os.environ.get("INPUT_STRICT", "false").strip().lower() == "true"
-        hot_only = os.environ.get("INPUT_HOT_ONLY", "false").strip().lower() == "true"
+        hot_only = os.environ.get("INPUT_HOT_ONLY", "true").strip().lower() == "true"
         emit_cert_dir = os.environ.get("INPUT_EMIT_CERT_DIR", "").strip()
         tool_ver = version_in.lstrip("v") if version_in and version_in != "latest" else DEFAULT_TOOL_VERSION
 
@@ -182,80 +212,157 @@ runs:
             m = re.search(r"^\s*\.target\s+(sm_[0-9a-zA-Z_]+)", text, flags=re.M)
             return m.group(1) if m else "sm_100a"
 
+        def run_lean_audit(subcmd: str, artifact: str, eff_arch: str, orig_fp: str, cert_suffix: str = "") -> dict:
+            cmd = [tilecert_bin, subcmd, artifact, "--json"]
+            if eff_arch and eff_arch.lower() != "auto":
+                cmd.extend(["--arch", eff_arch])
+            if suggest_fix:
+                cmd.append("--suggest-fix")
+            if first_party_only and subcmd in ("audit-ptx", "audit-amdgpu"):
+                cmd.append("--first-party-only")
+            if strict_mode and subcmd in ("audit-ptx", "audit-amdgpu"):
+                cmd.append("--strict")
+            if hot_only and subcmd in ("audit-ptx", "audit-amdgpu"):
+                cmd.append("--hot-only")
+            if emit_cert_dir:
+                os.makedirs(emit_cert_dir, exist_ok=True)
+                safe_stem = re.sub(r"[^A-Za-z0-9_]+", "_", Path(orig_fp).stem)
+                cmd.extend(["--emit-cert", os.path.join(emit_cert_dir, f"{safe_stem}{cert_suffix}_cert.lean")])
+
+            res = subprocess.run(cmd, text=True, capture_output=True)
+            if res.returncode not in (0, 1) or not res.stdout.strip().startswith("{"):
+                print(
+                    f"::error::tilecert-lean failed on {orig_fp} (rc={res.returncode}): {res.stderr.strip()}",
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+
+            rep = json.loads(res.stdout)
+            rep["source"] = orig_fp
+            for k in rep.get("kernels", []):
+                if isinstance(k, dict) and not k.get("source"):
+                    k["source"] = orig_fp
+            return rep
+
+        def rel_workspace_path(p: str) -> str:
+            if not p:
+                return ""
+            s = p.strip().replace("\\", "/")
+            ws = os.environ.get("GITHUB_WORKSPACE") or os.getcwd()
+            try:
+                ws_real = os.path.realpath(ws)
+                if os.path.isabs(s):
+                    p_real = os.path.realpath(s)
+                    if p_real == ws_real or p_real.startswith(ws_real + os.sep):
+                        s = os.path.relpath(p_real, ws_real).replace("\\", "/")
+            except OSError:
+                pass
+            while s.startswith("./"):
+                s = s[2:]
+            return s
+
+        def gh_escape_prop(s: str) -> str:
+            return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace(":", "%3A").replace(",", "%2C")
+
+        def gh_escape_msg(s: str) -> str:
+            return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
         reports = []
         with tempfile.TemporaryDirectory(prefix="tilecert_action_") as tmpdir:
             for idx, fp in enumerate(matched_files):
                 low = fp.lower()
-                artifact = fp
-                is_ptx = False
-                is_amd = False
-                is_ttgir = False
 
                 if low.endswith(".cu"):
                     out_ptx = os.path.join(tmpdir, f"{idx}_{Path(fp).stem}.ptx")
-                    ok, eff_arch, err = compile_cu_to_ptx(fp, out_ptx, arch=arch_opt or "auto")
+                    ok, eff_arch, err = compile_cu_to_ptx(
+                        fp, out_ptx, arch=arch_opt or "auto", extra_flags=compiler_flags
+                    )
                     if not ok:
-                        print(f"::error::CUDA->PTX compilation failed for {fp}: {err}", file=sys.stderr)
+                        hint = ""
+                        if "not found" in err.lower() or "no cuda compiler" in err.lower():
+                            hint = " (Tip: run inside a CUDA container, or pass pre-compiled .ptx/.ttgir/.so files on a CPU runner.)"
+                        print(f"::error::CUDA->PTX compilation failed for {fp}: {err}{hint}", file=sys.stderr)
                         sys.exit(2)
-                    artifact = out_ptx
-                    is_ptx = True
+                    reports.append(run_lean_audit("audit-ptx", out_ptx, eff_arch, fp))
+
                 elif low.endswith(".hip"):
                     out_s = os.path.join(tmpdir, f"{idx}_{Path(fp).stem}.s")
-                    ok, eff_arch, err = compile_hip_to_asm(fp, out_s, arch=arch_opt or "auto")
+                    ok, eff_arch, err = compile_hip_to_asm(
+                        fp, out_s, arch=arch_opt or "auto", extra_flags=compiler_flags
+                    )
                     if not ok:
-                        print(f"::error::HIP->AMDGPU compilation failed for {fp}: {err}", file=sys.stderr)
+                        hint = ""
+                        if "not found" in err.lower() or "no hip compiler" in err.lower():
+                            hint = " (Tip: run inside a ROCm container, or pass pre-compiled .s/.ttgir files on a CPU runner.)"
+                        print(f"::error::HIP->AMDGPU compilation failed for {fp}: {err}{hint}", file=sys.stderr)
                         sys.exit(2)
-                    artifact = out_s
-                    is_amd = True
+                    reports.append(run_lean_audit("audit-amdgpu", out_s, eff_arch, fp))
+
                 elif low.endswith(".ptx"):
                     eff_arch = detect_ptx_arch(fp) if (not arch_opt or arch_opt.lower() == "auto") else arch_opt
-                    is_ptx = True
+                    reports.append(run_lean_audit("audit-ptx", fp, eff_arch, fp))
+
                 elif low.endswith((".s", ".amdgcn")):
-                    eff_arch = arch_opt
-                    is_amd = True
+                    reports.append(run_lean_audit("audit-amdgpu", fp, arch_opt, fp))
+
                 elif low.endswith(".ttgir"):
-                    eff_arch = arch_opt
-                    is_ttgir = True
+                    reports.append(run_lean_audit("audit-ttgir", fp, arch_opt, fp))
+
+                elif low.endswith((".so", ".o", ".a", ".cubin", ".fatbin")):
+                    cuobjdump = _find_tool(
+                        "TILECERT_CUOBJDUMP",
+                        ("cuobjdump", "/usr/local/cuda/bin/cuobjdump", os.path.expanduser("~/.local/cuda/bin/cuobjdump")),
+                    )
+                    if not cuobjdump:
+                        print(
+                            f"::error::cuobjdump not found; cannot unpack compiled NVIDIA binary {fp}. "
+                            "Install CUDA toolkit / run in a CUDA container, or audit .ptx directly.",
+                            file=sys.stderr,
+                        )
+                        sys.exit(2)
+                    dump = subprocess.run([cuobjdump, "--dump-ptx", fp], text=True, capture_output=True)
+                    if dump.returncode != 0:
+                        print(f"::error::cuobjdump --dump-ptx failed on {fp}: {dump.stderr.strip()}", file=sys.stderr)
+                        sys.exit(2)
+                    sections = _split_cuobjdump_ptx(dump.stdout)
+                    if not sections:
+                        print(
+                            f"::warning::No embedded PTX sections found in {fp} "
+                            "(compile with -gencode arch=...,code=compute_... to embed PTX)."
+                        )
+                        continue
+                    for sidx, (sec_arch, ptx_txt) in enumerate(sections):
+                        sec_path = os.path.join(tmpdir, f"{idx}_{sidx}_{Path(fp).stem}.ptx")
+                        Path(sec_path).write_text(ptx_txt, encoding="utf-8")
+                        eff_arch = sec_arch if (not arch_opt or arch_opt.lower() == "auto") else arch_opt
+                        reports.append(run_lean_audit("audit-ptx", sec_path, eff_arch, fp, cert_suffix=f"_sec{sidx}"))
+
+                elif low.endswith(".hsaco"):
+                    llvm_objdump = _find_tool(
+                        "TILECERT_LLVM_OBJDUMP",
+                        ("llvm-objdump", "/opt/rocm/llvm/bin/llvm-objdump", "/opt/rocm/bin/llvm-objdump"),
+                    )
+                    if not llvm_objdump:
+                        print(
+                            f"::error::llvm-objdump not found; cannot disassemble AMDGPU binary {fp}.",
+                            file=sys.stderr,
+                        )
+                        sys.exit(2)
+                    dump = subprocess.run([llvm_objdump, "-d", fp], text=True, capture_output=True)
+                    if dump.returncode != 0:
+                        print(f"::error::llvm-objdump -d failed on {fp}: {dump.stderr.strip()}", file=sys.stderr)
+                        sys.exit(2)
+                    out_s = os.path.join(tmpdir, f"{idx}_{Path(fp).stem}.s")
+                    Path(out_s).write_text(dump.stdout, encoding="utf-8")
+                    reports.append(run_lean_audit("audit-amdgpu", out_s, arch_opt, fp))
+
                 else:
                     print(f"::warning::Skipping unsupported file extension: {fp}")
                     continue
 
-                if is_ptx:
-                    cmd = [tilecert_bin, "audit-ptx", artifact, "--arch", eff_arch, "--json"]
-                elif is_amd:
-                    cmd = [tilecert_bin, "audit-amdgpu", artifact, "--json"]
-                    if eff_arch and eff_arch.lower() != "auto":
-                        cmd.extend(["--arch", eff_arch])
-                else:
-                    cmd = [tilecert_bin, "audit-ttgir", artifact, "--json"]
-                    if eff_arch and eff_arch.lower() != "auto":
-                        cmd.extend(["--arch", eff_arch])
-
-                if suggest_fix:
-                    cmd.append("--suggest-fix")
-                if strict_mode and (is_ptx or is_amd):
-                    cmd.append("--strict")
-                if hot_only and (is_ptx or is_amd):
-                    cmd.append("--hot-only")
-                if emit_cert_dir:
-                    os.makedirs(emit_cert_dir, exist_ok=True)
-                    safe_stem = re.sub(r"[^A-Za-z0-9_]+", "_", Path(fp).stem)
-                    cmd.extend(["--emit-cert", os.path.join(emit_cert_dir, f"{safe_stem}_cert.lean")])
-
-                res = subprocess.run(cmd, text=True, capture_output=True)
-                if res.returncode not in (0, 1) or not res.stdout.strip().startswith("{"):
-                    print(
-                        f"::error::tilecert-lean failed on {fp} (rc={res.returncode}): {res.stderr.strip()}",
-                        file=sys.stderr,
-                    )
-                    sys.exit(2)
-
-                rep = json.loads(res.stdout)
-                rep["source"] = fp
-                for k in rep.get("kernels", []):
-                    if isinstance(k, dict) and not k.get("source"):
-                        k["source"] = fp
-                reports.append(rep)
+        if save_baseline:
+            saved_doc = write_baseline(reports, save_baseline, hot_only=hot_only)
+            print(f"Saved TileCert baseline ({len(saved_doc['findings'])} findings) to {save_baseline}")
 
         if baseline_path:
             if not os.path.isfile(baseline_path):
@@ -302,25 +409,33 @@ runs:
         )
         print(summary_line)
         for nf in new_findings:
-            loc = ""
-            if nf.get("source_file"):
-                loc = f"{nf['source_file']}:{nf['source_line']}" if nf.get("source_line") else nf["source_file"]
-                loc = f" ({loc})"
-            tier = f" [tier={nf['impact_tier']}]" if nf.get("impact_tier") else ""
-            print(f"  NEW [{nf['category']}]{tier}: {nf['message']}{loc}")
+            rel_file = rel_workspace_path(nf.get("source_file") or "")
+            line_num = nf.get("source_line")
+            level = "warning" if nf.get("category") == "bank_conflict" else "error"
+            props = []
+            if rel_file:
+                props.append(f"file={gh_escape_prop(rel_file)}")
+            if isinstance(line_num, int) and line_num > 0:
+                props.append(f"line={line_num}")
+            props.append(f"title={gh_escape_prop('TileCert: ' + str(nf.get('category', 'finding')))}")
+            prop_str = (" " + ",".join(props)) if props else ""
+            print(f"::{level}{prop_str}::{gh_escape_msg(str(nf.get('message') or nf.get('key', '')))}")
 
         step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if step_summary:
             with open(step_summary, "a", encoding="utf-8") as sf:
                 sf.write(f"### {summary_line}\n\n")
+                if save_baseline:
+                    sf.write(f"Wrote baseline to `{save_baseline}`.\n\n")
                 if new_findings:
                     sf.write("| Category | Kernel | Location | Message |\n")
                     sf.write("| --- | --- | --- | --- |\n")
                     for nf in new_findings:
-                        loc = nf.get("source_file") or ""
+                        loc = rel_workspace_path(nf.get("source_file") or "")
                         if loc and nf.get("source_line"):
                             loc = f"{loc}:{nf['source_line']}"
-                        sf.write(f"| `{nf['category']}` | `{nf['kernel_name']}` | `{loc}` | {nf['message']} |\n")
+                        msg_esc = str(nf.get("message", "")).replace("|", "\\|").replace("\n", " ")
+                        sf.write(f"| `{nf['category']}` | `{nf['kernel_name']}` | `{loc}` | {msg_esc} |\n")
 
         gh_out = os.environ.get("GITHUB_OUTPUT")
         if gh_out:
@@ -339,7 +454,7 @@ runs:
         sarif_file: ${{ steps.audit.outputs.sarif_file }}
 
     - name: Enforce diff-only CI gate
-      if: ${{ steps.audit.outputs.passed != 'true' }}
+      if: ${{ inputs.fail-on-findings == 'true' && steps.audit.outputs.passed != 'true' }}
       shell: bash
       env:
         NEW_COUNT: ${{ steps.audit.outputs.new_findings }}
