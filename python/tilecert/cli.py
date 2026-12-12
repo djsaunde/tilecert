@@ -1658,6 +1658,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     lean_passthrough = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu", "audit-ttgir"}
 
+    if argv and argv[0] in ("-V", "--version"):
+        from tilecert import __version__
+        print(f"tilecert {__version__}")
+        return 0
     if not argv or argv[0] in ("-h", "--help"):
         print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
         print("\nCommands:")

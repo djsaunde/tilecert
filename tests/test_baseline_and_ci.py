@@ -755,6 +755,7 @@ def test_release_workflow_yaml_valid_and_complete():
     assert "softprops/action-gh-release@v2" in text
     assert "workflow_dispatch" in text
     assert "contents: write" in text
+    assert "./tilecert-lean --version" in text
     assert "./tilecert-lean --help" in text
     assert "audit-ptx" in text
 
@@ -762,7 +763,7 @@ def test_release_workflow_yaml_valid_and_complete():
         # PyYAML parses unquoted `on:` as boolean True in YAML 1.1 (JSON key "true")
         triggers = parsed.get("on", parsed.get(True, parsed.get("true")))
         assert isinstance(triggers, dict)
-        assert "push" in triggers and "v*" in triggers["push"]["tags"]
+        assert "push" in triggers and "v*.*.*" in triggers["push"]["tags"]
         assert "workflow_dispatch" in triggers
         assert parsed["permissions"]["contents"] == "write"
         jobs = parsed["jobs"]

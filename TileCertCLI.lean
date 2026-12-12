@@ -1706,6 +1706,7 @@ def main (args : List String) : IO UInt32 := do
   | "audit-amdgpu" :: rest          => cmdAuditAmdGpu rest
   | "audit-ptx" :: rest             => cmdAuditPtx rest
   | "audit-ttgir" :: rest           => cmdAuditTtgir rest
+  | ["--version"] | ["-V"] => IO.println "tilecert-lean 0.1.0"; return 0
   | ["--help"] | ["-h"] | [] => printUsage; return 0
   | cmd :: _ =>
       IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"

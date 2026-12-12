@@ -106,6 +106,12 @@ runs:
           fi
           TILECERT_BIN="$INPUT_BINARY_PATH"
         else
+          OS_NAME="$(uname -s)"
+          ARCH_NAME="$(uname -m)"
+          if [ "$OS_NAME" != "Linux" ] || [ "$ARCH_NAME" != "x86_64" ]; then
+            echo "::error::Prebuilt tilecert-lean release binaries currently support Linux x86_64 (detected ${OS_NAME}/${ARCH_NAME}). Run on ubuntu-latest or supply a local executable via binary-path."
+            exit 2
+          fi
           INSTALL_DIR="${RUNNER_TEMP:-/tmp}/tilecert-lean-bin"
           mkdir -p "$INSTALL_DIR"
           ASSET="tilecert-lean-linux-x86_64.tar.gz"
