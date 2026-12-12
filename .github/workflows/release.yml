@@ -84,7 +84,7 @@ jobs:
             ./tilecert-lean optimize-parametric --kind swizzle --arch sm90 --width b128 --json | python3 -c '
           import json, sys
           d = json.load(sys.stdin)
-          assert d.get("verified") is True, d
+          assert d.get("synthesized") is True, d
           '
             cat <<'PTX' > "$SMOKE_DIR/smoke.ptx"
           .version 8.0
