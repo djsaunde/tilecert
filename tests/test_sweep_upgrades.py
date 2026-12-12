@@ -1053,3 +1053,88 @@ module attributes {"ttg.target" = "hip:gfx950"} {
     assert d_bad["ok"] is False
     assert d_bad["total_smem_bytes"] == 262144
     assert any("exceeds gfx950 capacity" in e for e in d_bad["errors"])
+
+
+def test_compare_load_store_trap_spills_dropped_amdgpu_and_ttgir(tmp_path: Path):
+    """Verify upgraded `tilecert compare` catches:
+      1. 2-sided buffer trap (loads improve 32w->1w while stores regress 1w->2w),
+      2. register spill regressions and dropped kernels,
+      3. AMDGPU `.s` and Triton `.ttgir` before/after comparisons."""
+    from tilecert import cli as tc_cli
+    from tilecert.cli import compare_audit_reports
+
+    # 1. 2-sided load->store trap on real PTX (net wavefronts drop 33->3, yet store regressed!)
+    ptx_tmpl = """.version 8.5
+.target sm_90a
+.address_size 64
+.shared .align 16 .b8 smem[8192];
+.visible .entry staged_k() {{
+    .reg .b32 %r<8>;
+    mov.u32 %r0, %tid.x;
+    shl.b32 %r1, %r0, {st_sh};
+    shl.b32 %r2, %r0, {ld_sh};
+    mov.b32 %r3, smem;
+    add.u32 %r4, %r3, %r1;
+    add.u32 %r5, %r3, %r2;
+    st.shared.u32 [%r4], %r0;
+    ld.shared.u32 %r6, [%r5];
+    ret;
+}}
+"""
+    p_base = tmp_path / "base.ptx"
+    p_trap = tmp_path / "trap.ptx"
+    p_good = tmp_path / "good.ptx"
+    p_base.write_text(ptx_tmpl.format(st_sh=2, ld_sh=7))  # WR 1w, RD 32w
+    p_trap.write_text(ptx_tmpl.format(st_sh=3, ld_sh=2))  # WR 2w (REGRESSION!), RD 1w
+    p_good.write_text(ptx_tmpl.format(st_sh=2, ld_sh=2))  # WR 1w, RD 1w
+
+    assert tc_cli.main(["compare", str(p_base), str(p_trap), "--arch", "sm_90a"]) == 1
+    assert tc_cli.main(["compare", str(p_base), str(p_good), "--arch", "sm_90a"]) == 0
+
+    # 2. Spill regression and dropped kernel
+    rep_spill = compare_audit_reports(
+        {"kernels": [{"name": "k1", "local_spill_ops": 0}, {"name": "k2", "local_spill_ops": 0}]},
+        {"kernels": [{"name": "k1", "local_spill_ops": 4}]},
+    )
+    assert rep_spill["passed"] is False
+    assert rep_spill["dropped_kernels"] == ["k2"]
+    assert rep_spill["kernels"][0]["status"] == "SPILL_REGRESSION"
+    assert rep_spill["kernels"][0]["spill_regression"] is True
+
+    # 3. AMDGPU `.s` before/after
+    s_bad = tmp_path / "before.s"
+    s_ok = tmp_path / "after.s"
+    s_bad.write_text(
+        '\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"\n'
+        "\t.globl lds_k\nlds_k:\n"
+        "\tv_lshlrev_b32_e32 v1, 7, v0\n"
+        "\tds_read_b32 v2, v1\n\ts_endpgm\n"
+    )
+    s_ok.write_text(
+        '\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"\n'
+        "\t.globl lds_k\nlds_k:\n"
+        "\tv_lshlrev_b32_e32 v1, 2, v0\n"
+        "\tds_read_b32 v2, v1\n\ts_endpgm\n"
+    )
+    assert tc_cli.main(["compare", str(s_bad), str(s_ok), "--arch", "gfx950"]) == 0
+    assert tc_cli.main(["compare", str(s_ok), str(s_bad), "--arch", "gfx950"]) == 1
+
+    # 4. TTGIR `.ttgir` before/after (CDNA4 Swizzle<3,4,3> -> amd_rotating_shared)
+    t_bad = tmp_path / "before.ttgir"
+    t_ok = tmp_path / "after.ttgir"
+    t_bad.write_text(
+        '#shared = #ttg.nvmma_shared<{swizzlingByteWidth = 128, transposed = false, elementBitWidth = 16}>\n'
+        'module attributes {"ttg.target" = "hip:gfx950"} {\n'
+        "  tt.func public @k() {\n"
+        "    %a = ttg.local_alloc : () -> !ttg.memdesc<64x64xbf16, #shared, #ttg.shared_memory, mutable>\n"
+        "    tt.return\n  }\n}\n"
+    )
+    t_ok.write_text(
+        '#shared = #ttg.amd_rotating_shared<{vec = 8, perPhase = 1, maxPhase = 8, order = [1, 0]}>\n'
+        'module attributes {"ttg.target" = "hip:gfx950"} {\n'
+        "  tt.func public @k() {\n"
+        "    %a = ttg.local_alloc : () -> !ttg.memdesc<64x64xbf16, #shared, #ttg.shared_memory, mutable>\n"
+        "    tt.return\n  }\n}\n"
+    )
+    assert tc_cli.main(["compare", str(t_bad), str(t_ok), "--arch", "gfx950"]) == 0
+    assert tc_cli.main(["compare", str(t_ok), str(t_bad), "--arch", "gfx950"]) == 1

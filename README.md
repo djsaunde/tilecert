@@ -28,7 +28,7 @@ uv pip install --python .venv/bin/python --no-deps -e .
 .venv/bin/tilecert audit kernels/*.cu kernels/*.hip --sarif report.sarif --emit-cert certs/
 .venv/bin/tilecert audit-triton -- python my_triton_kernel.py
 
-# Check for ptxas de-vectorization or wavefront regressions across a patch
+# Check before/after PTX, AMDGPU .s, or .ttgir for load/store conflicts, de-vectorization, or spills
 .venv/bin/tilecert compare before.ptx after.ptx --arch sm_90a
 
 # Run the Lean binary directly (no Python) and typecheck emitted proofs
