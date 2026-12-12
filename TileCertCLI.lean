@@ -1212,7 +1212,7 @@ private def ptxCurrentFindingKeys (kernels : Array PtxKernelResult) : List Strin
       if s.writeRace then
         keys := keys ++ [s!"{k.name}|write_race|{s.opcode}"]
     for ps in k.parametricSites do
-      if ps.verdict == .alwaysConflict && ps.periodicityProved then
+      if ps.verdict == .alwaysConflict && ps.periodicityProved && ps.kind != .atomic then
         keys := keys ++ [s!"{k.name}|parametric_always_conflict|{ps.opcode}"]
     for e in k.errors do
       keys := keys ++ [s!"{k.name}|error|{e}"]
@@ -1233,7 +1233,7 @@ private def amdCurrentFindingKeys (kernels : Array AmdKernelResult) : List Strin
       if s.writeCollision then
         keys := keys ++ [s!"{k.name}|write_race|{s.opcode}"]
     for ps in k.parametricSites do
-      if ps.verdict == .alwaysConflict && ps.periodicityProved then
+      if ps.verdict == .alwaysConflict && ps.periodicityProved && ps.kind != .atomic then
         keys := keys ++ [s!"{k.name}|parametric_always_conflict|{ps.opcode}"]
     for e in k.errors do
       keys := keys ++ [s!"{k.name}|error|{e}"]
@@ -1463,7 +1463,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
         if ps.verdict != .alwaysBcf then
           let uri := ps.sourceFile.getD defaultUri
           let ln := ps.sourceLine.getD 1
-          let lvl := if ps.verdict == .alwaysConflict then "warning" else "note"
+          let lvl := if ps.verdict == .alwaysConflict && ps.periodicityProved && ps.kind != .atomic then "warning" else "note"
           let pArch : ParamArch := match k.arch with | .cdna3 => .cdna3 | .cdna4 => .cdna4
           let pW : AccessWidth := match ps.width with
             | .b8 => .b8 | .b16 => .b16 | .b32 => .b32 | .b64 => .b64 | .b96 | .b128 => .b128
@@ -1500,7 +1500,7 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     for k in kernels do
       totSites := totSites + k.ldsSitesSliced
       totTotal := totTotal + k.ldsSitesTotal
-      let paramAlwaysConf := (k.parametricSites.filter fun ps => ps.verdict == .alwaysConflict && ps.periodicityProved).size
+      let paramAlwaysConf := (k.parametricSites.filter fun ps => ps.verdict == .alwaysConflict && ps.periodicityProved && ps.kind != .atomic).size
       totConf := totConf + k.ldsSitesConf + paramAlwaysConf
       totHot := totHot + k.ldsSitesHotConf
       totErr := totErr + k.errors.size
@@ -1594,7 +1594,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
         if ps.verdict != .alwaysBcf then
           let uri := ps.sourceFile.getD defaultUri
           let ln := ps.sourceLine.getD 1
-          let lvl := if ps.verdict == .alwaysConflict then "warning" else "note"
+          let lvl := if ps.verdict == .alwaysConflict && ps.periodicityProved && ps.kind != .atomic then "warning" else "note"
           let pArch : ParamArch := if (k.arch.toLower.splitOn "100").length > 1 then .sm100 else .sm90
           let fixSfx :=
             if o.suggestFix then
@@ -1630,7 +1630,7 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     for k in kernels do
       totSites := totSites + k.smemSitesSliced
       totTotal := totTotal + k.smemSitesTotal
-      let paramAlwaysConf := (k.parametricSites.filter fun ps => ps.verdict == .alwaysConflict && ps.periodicityProved).size
+      let paramAlwaysConf := (k.parametricSites.filter fun ps => ps.verdict == .alwaysConflict && ps.periodicityProved && ps.kind != .atomic).size
       totConf := totConf + k.smemSitesConf + paramAlwaysConf
       totHot := totHot + k.smemSitesHotConf
       totErr := totErr + k.errors.size

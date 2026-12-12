@@ -707,3 +707,94 @@ def test_audit_defaults_param_tag_always_conflict_and_grid_autodiscovery(tmp_pat
     assert "[FAIL]" in r_gbad.stdout and "non_bijective_swizzle" in r_gbad.stdout
     sarif = json.loads(sarif_out.read_text())
     assert any(res["ruleId"] == "tilecert/parametric-grid-failure" for res in sarif["runs"][0]["results"])
+
+
+def test_layer2_realworld_fp_and_soundness_guards(tmp_path: Path):
+    """Regression tests for real-world corpus bugs caught against FlashAttention-3 / TensorRT-LLM / AMD."""
+    # 1. Indirect register `ld.param [%rd1+16]` must NOT be treated as a uniform kernel param
+    indirect_ptx = tmp_path / "indirect_param.ptx"
+    indirect_ptx.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry indirect_k(.param .u64 p_buf) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    .reg .b64 %rd<4>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u64 %rd1, [p_buf];
+    ld.param.u32 %r2, [%rd1+16];
+    mul.lo.u32 %r3, %r1, %r2;
+    shl.b32 %r4, %r3, 2;
+    ld.shared.u32 %r5, [%r4];
+    ret;
+}
+""")
+    r_ind = _run_lean(["audit-ptx", str(indirect_ptx), "--arch", "sm_90a", "--json"])
+    assert r_ind.returncode == 0, r_ind.stderr
+    assert json.loads(r_ind.stdout)["kernels"][0]["parametric_sites"] == []
+
+    # 2. Distinct struct field offsets `[p_struct+0]` vs `[p_struct+8]` must NOT alias
+    struct_ptx = tmp_path / "struct_param.ptx"
+    struct_ptx.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry struct_k(.param .align 8 .b8 p_struct[16]) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_struct+0];
+    ld.param.u32 %r3, [p_struct+8];
+    mul.lo.u32 %r4, %r1, %r2;
+    add.u32 %r5, %r4, %r3;
+    ld.shared.u32 %r6, [%r5];
+    ret;
+}
+""")
+    r_st = _run_lean(["audit-ptx", str(struct_ptx), "--arch", "sm_90a", "--json"])
+    assert r_st.returncode == 0, r_st.stderr
+    ps_st = json.loads(r_st.stdout)["kernels"][0]["parametric_sites"]
+    assert len(ps_st) == 1
+    assert ps_st[0]["param_name"] == "p_struct"
+    assert ps_st[0]["param2_name"] == "p_struct+8"
+
+    # 3. Parametric `atom.shared` contention must NOT fail `--fail-on-conflict`
+    atom_ptx = tmp_path / "param_atom.ptx"
+    atom_ptx.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry param_atom_k(.param .u32 p_off) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    ld.param.u32 %r2, [p_off];
+    shl.b32 %r3, %r2, 2;
+    atom.shared.add.u32 %r4, [%r3], 1;
+    ret;
+}
+""")
+    r_at = _run_py_cli(["audit", str(atom_ptx), "--arch", "sm_90a", "--fail-on-conflict"])
+    assert r_at.returncode == 0, r_at.stdout + r_at.stderr
+    assert "[WARN]" not in r_at.stdout
+    r_at_j = _run_lean(["audit-ptx", str(atom_ptx), "--arch", "sm_90a", "--json"])
+    ps_at = json.loads(r_at_j.stdout)["kernels"][0]["parametric_sites"]
+    assert len(ps_at) == 1 and ps_at[0]["kind"] == "atomic"
+
+    # 4. AMD stale-register overwrite (`ds_read` overwriting a kernarg-derived reg) must clear vSym
+    amd_stale = tmp_path / "amd_stale.s"
+    amd_stale.write_text("""\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl\tamd_stale_reg
+\t.type\tamd_stale_reg,@function
+amd_stale_reg:
+\ts_load_dword s4, s[0:1], 0x10
+\ts_waitcnt lgkmcnt(0)
+\tv_mul_lo_u32 v2, v0, s4
+\tds_read_b32 v2, v2
+\ts_waitcnt lgkmcnt(0)
+\tds_read_b32 v5, v2
+\ts_endpgm
+""")
+    r_amd = _run_lean(["audit-amdgpu", str(amd_stale), "--arch", "gfx950", "--json"])
+    assert r_amd.returncode == 0, r_amd.stderr
+    ps_amd = json.loads(r_amd.stdout)["kernels"][0]["parametric_sites"]
+    # First ds_read is parametric (`v0 * kernarg_0x10`); second ds_read uses data loaded into v2 and MUST NOT inherit stale vSym!
+    assert len(ps_amd) == 1
+    assert ps_amd[0]["kind"] == "load"

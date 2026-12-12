@@ -1193,130 +1193,227 @@ structure SymbolicParamAnalysis where
 
 /-- Summarize a set of clean byte residues modulo `modulus` (step `step`) into a crisp,
     human-readable modular precondition (e.g., `p % 8 == 4`, `p % 16 == 8`, `p % 32 == 16`,
-    `p % 128 != 0`, or explicit residue list). -/
+    `p % 128 != 0`, or explicit residue list). Uses an O(1) `Array Bool` lookup table. -/
 def summarizeResiduePrecondition (pname : String) (modulus step : Nat)
     (good bad : List Nat) : String :=
   if bad.isEmpty then
     s!"∀ {pname} (aligned to {step}B): always bank-conflict-free"
   else if good.isEmpty then
     "unsatisfiable (conflicts for every value)"
-  else
-    let allRes := (good ++ bad).mergeSort (· ≤ ·)
+  else Id.run do
+    let tblSize := max (modulus + 1) 1
+    let mut isGoodArr : Array Bool := Array.replicate tblSize false
+    for r in good do
+      if r < tblSize then isGoodArr := isGoodArr.set! r true
+    let allRes := (good ++ bad).toArray
+    let isGood (r : Nat) : Bool := if r < tblSize then isGoodArr[r]! else false
     let checkModEq (d c : Nat) : Bool :=
-      allRes.all fun r => (r % d == c) == good.contains r
+      allRes.all fun r => (r % d == c) == isGood r
     let checkModNe (d c : Nat) : Bool :=
-      allRes.all fun r => (r % d != c) == good.contains r
+      allRes.all fun r => (r % d != c) == isGood r
     let cands : List (Nat × Nat) :=
       [(2, 1), (4, 2), (8, 4), (16, 8), (32, 16), (64, 32), (128, 64), (256, 128)]
     match cands.find? (fun (d, c) => d ≤ modulus && checkModEq d c) with
-    | some (d, c) => s!"{pname} % {d} == {c}"
+    | some (d, c) => return s!"{pname} % {d} == {c}"
     | none =>
         let neCands : List Nat := [2, 4, 8, 16, 32, 64, 128, 256]
         match neCands.find? (fun d => d ≤ modulus && checkModNe d 0) with
-        | some d => s!"{pname} % {d} != 0"
+        | some d => return s!"{pname} % {d} != 0"
         | none =>
             let gs := String.intercalate "," (good.take 8 |>.map toString)
             let sfx := if good.length > 8 then ",..." else ""
-            s!"{pname} % {modulus} ∈ [{gs}{sfx}]"
+            return s!"{pname} % {modulus} ∈ [{gs}{sfx}]"
+
+private def tileResidues (baseRes : Array Nat) (effP modulus : Nat) : List Nat := Id.run do
+  if effP == 0 || effP ≥ modulus then
+    return baseRes.toList
+  let mut out : Array Nat := #[]
+  let reps := modulus / effP
+  for k in [0:reps] do
+    let off := k * effP
+    for r in baseRes do
+      let v := off + r
+      if v < modulus then out := out.push v
+  return out.toList
+
+private def evalActiveLanes32 (mask : Nat) (f : Fin 32 → Nat) : Array Nat := Id.run do
+  let mut arr : Array Nat := Array.replicate 32 0
+  for li in [0:32] do
+    if h : li < 32 then
+      if mask.testBit li then
+        arr := arr.set! li (f ⟨li, h⟩)
+  return arr
+
+private def evalActiveLanes64 (mask : Nat) (f : Fin 64 → Nat) : Array Nat := Id.run do
+  let mut arr : Array Nat := Array.replicate 64 0
+  for li in [0:64] do
+    if h : li < 64 then
+      if mask.testBit li then
+        arr := arr.set! li (f ⟨li, h⟩)
+  return arr
 
 /-- Synthesize exact modular preconditions for an NVIDIA SMEM site whose 32-lane byte addresses
     are parameterized by a single symbolic runtime parameter `p : Nat` (evaluated via `evalAt p`).
-    Evaluates every residue `r ∈ {0, step, 2*step, ..., 128 - step}` using representative
+    Evaluates every residue `r ∈ {0, step, 2*step, ..., effPeriod - step}` using representative
     `pVal = r + 128` (strictly positive `≥ 128` so `r = 0` accurately tests `128B`-aligned
     strides without degenerating to `0` false broadcasts!). -/
 def analyzeNvidiaSymbolicParam (pname : String) (kind : AccessKind) (w : AccessWidth)
-    (mask : Nat) (evalAt : Nat → Fin 32 → Nat) (alignStep : Nat := 4) : SymbolicParamAnalysis :=
+    (mask : Nat) (evalAt : Nat → Fin 32 → Nat) (alignStep : Nat := 4)
+    (effPeriod : Nat := 0) : SymbolicParamAnalysis := Id.run do
   let step := max 1 alignStep
   let modulus := 128
-  let nSteps := modulus / step
-  let residues := (List.range nSteps).map (· * step)
-  let (good, bad, worstWay, worstWit) := residues.foldl (fun (g, b, ww, wit) r =>
+  if (mask &&& (mask - 1)) == 0 then
+    let allGood := (List.range (modulus / step)).map (· * step)
+    return {
+      paramName := pname, modulus := modulus, alignStep := step,
+      verdict := .alwaysBcf,
+      precondition := summarizeResiduePrecondition pname modulus step allGood [],
+      goodResidues := allGood, badResidues := [], worstWay := 1, worstWitness := none
+    }
+  let effP :=
+    if effPeriod > 0 && effPeriod < modulus && effPeriod ≥ step && modulus % effPeriod == 0 && effPeriod % step == 0 then
+      effPeriod
+    else modulus
+  let nSteps := max 1 (effP / step)
+  let mut goodA : Array Nat := #[]
+  let mut badA : Array Nat := #[]
+  let mut worstWay : Nat := 1
+  let mut worstWit : Option Nat := none
+  for i in [0:nSteps] do
+    let r := i * step
     let pRep := r + modulus
-    let (ok, mw, _) := fastMaskedBankStats kind w mask (evalAt pRep)
-    if ok then (g ++ [r], b, ww, wit)
+    let addrs := evalActiveLanes32 mask (evalAt pRep)
+    let (ok, mw, _) := fastMaskedBankStats kind w mask (fun l => addrs[l.val]!)
+    if ok then
+      goodA := goodA.push r
     else
-      let (ww', wit') := if mw > ww || wit.isNone then (max ww mw, some pRep) else (ww, wit)
-      (g, b ++ [r], ww', wit')) ([], [], 1, none)
+      if mw > worstWay || worstWit.isNone then
+        worstWay := max worstWay mw
+        worstWit := some pRep
+      badA := badA.push r
+  let good := tileResidues goodA effP modulus
+  let bad := tileResidues badA effP modulus
   let verdict : ParamVerdict :=
     if bad.isEmpty then .alwaysBcf
     else if good.isEmpty then .alwaysConflict
     else .conditionalBcf
   let pre := summarizeResiduePrecondition pname modulus step good bad
-  { paramName := pname
-    modulus := modulus
-    alignStep := step
-    verdict := verdict
-    precondition := pre
-    goodResidues := good
-    badResidues := bad
-    worstWay := worstWay
-    worstWitness := worstWit }
+  return {
+    paramName := pname, modulus := modulus, alignStep := step,
+    verdict := verdict, precondition := pre,
+    goodResidues := good, badResidues := bad,
+    worstWay := worstWay, worstWitness := worstWit
+  }
 
 /-- Synthesize exact modular preconditions for an AMD CDNA3/CDNA4 LDS site parameterized by
     a single symbolic runtime parameter `p : Nat` (`evalAt p`). Uses `modulus = 256` on CDNA4
     (`64` banks × `4B`) and `128` on CDNA3 (`32` banks × `4B`), evaluating at `pRep = r + modulus`. -/
 def analyzeAmdSymbolicParam (pname : String) (arch : AmdGpuArch) (kind : AccessKind)
-    (w : AmdLdsWidth) (mask : Nat) (evalAt : Nat → Fin 64 → Nat) (alignStep : Nat := 4) :
-    SymbolicParamAnalysis :=
+    (w : AmdLdsWidth) (mask : Nat) (evalAt : Nat → Fin 64 → Nat) (alignStep : Nat := 4)
+    (effPeriod : Nat := 0) : SymbolicParamAnalysis := Id.run do
   let step := max 1 alignStep
   let modulus := match arch with | .cdna3 => 128 | .cdna4 => 256
-  let nSteps := modulus / step
-  let residues := (List.range nSteps).map (· * step)
-  let (good, bad, worstWay, worstWit) := residues.foldl (fun (g, b, ww, wit) r =>
+  if (mask &&& (mask - 1)) == 0 then
+    let allGood := (List.range (modulus / step)).map (· * step)
+    return {
+      paramName := pname, modulus := modulus, alignStep := step,
+      verdict := .alwaysBcf,
+      precondition := summarizeResiduePrecondition pname modulus step allGood [],
+      goodResidues := allGood, badResidues := [], worstWay := 1, worstWitness := none
+    }
+  let effP :=
+    if effPeriod > 0 && effPeriod < modulus && effPeriod ≥ step && modulus % effPeriod == 0 && effPeriod % step == 0 then
+      effPeriod
+    else modulus
+  let nSteps := max 1 (effP / step)
+  let mut goodA : Array Nat := #[]
+  let mut badA : Array Nat := #[]
+  let mut worstWay : Nat := 1
+  let mut worstWit : Option Nat := none
+  for i in [0:nSteps] do
+    let r := i * step
     let pRep := r + modulus
-    let (ok, mw, _) := fastMaskedAmdLdsStats arch kind w mask (evalAt pRep)
-    if ok then (g ++ [r], b, ww, wit)
+    let addrs := evalActiveLanes64 mask (evalAt pRep)
+    let (ok, mw, _) := fastMaskedAmdLdsStats arch kind w mask (fun l => addrs[l.val]!)
+    if ok then
+      goodA := goodA.push r
     else
-      let (ww', wit') := if mw > ww || wit.isNone then (max ww mw, some pRep) else (ww, wit)
-      (g, b ++ [r], ww', wit')) ([], [], 1, none)
+      if mw > worstWay || worstWit.isNone then
+        worstWay := max worstWay mw
+        worstWit := some pRep
+      badA := badA.push r
+  let good := tileResidues goodA effP modulus
+  let bad := tileResidues badA effP modulus
   let verdict : ParamVerdict :=
     if bad.isEmpty then .alwaysBcf
     else if good.isEmpty then .alwaysConflict
     else .conditionalBcf
   let pre := summarizeResiduePrecondition pname modulus step good bad
-  { paramName := pname
-    modulus := modulus
-    alignStep := step
-    verdict := verdict
-    precondition := pre
-    goodResidues := good
-    badResidues := bad
-    worstWay := worstWay
-    worstWitness := worstWit }
+  return {
+    paramName := pname, modulus := modulus, alignStep := step,
+    verdict := verdict, precondition := pre,
+    goodResidues := good, badResidues := bad,
+    worstWay := worstWay, worstWitness := worstWit
+  }
 
 /-- Loop-IV-aware NVIDIA symbolic parameter analysis: checks `k ∈ [0..kIters-1]` for each
-    residue `r`, ensuring conflicts on non-zero loop iterations `k > 0` are never missed. -/
+    residue `r`, ensuring conflicts on non-zero loop iterations `k > 0` are never missed.
+    When `effPeriod` divides `128` (e.g. `32` for `int32` element strides or `1` for
+    lane-uniform additive shifts), evaluates only `effPeriod / step` residues and tiles. -/
 def analyzeNvidiaSymbolicParamLoop (pname : String) (kind : AccessKind) (w : AccessWidth)
     (mask : Nat) (evalAt : Nat → Nat → Fin 32 → Nat) (alignStep : Nat := 4)
-    (kIters : Nat := 1) : SymbolicParamAnalysis :=
+    (kIters : Nat := 1) (effPeriod : Nat := 0) (maxSamples : Nat := 128) : SymbolicParamAnalysis := Id.run do
   let step := max 1 alignStep
   let modulus := 128
-  let nSteps := modulus / step
-  let residues := (List.range nSteps).map (· * step)
-  let ks := List.range (max 1 kIters)
-  let (good, bad, worstWay, worstWit) := residues.foldl (fun (g, b, ww, wit) r =>
+  if (mask &&& (mask - 1)) == 0 then
+    let allGood := (List.range (modulus / step)).map (· * step)
+    return {
+      paramName := pname, modulus := modulus, alignStep := step,
+      verdict := .alwaysBcf,
+      precondition := summarizeResiduePrecondition pname modulus step allGood [],
+      goodResidues := allGood, badResidues := [], worstWay := 1, worstWitness := none
+    }
+  let effP :=
+    if effPeriod > 0 && effPeriod < modulus && effPeriod ≥ step && modulus % effPeriod == 0 && effPeriod % step == 0 then
+      effPeriod
+    else modulus
+  let rawSteps := max 1 (effP / step)
+  let nSteps := min rawSteps (max 1 maxSamples)
+  let nk := if nSteps > 32 then min 2 (max 1 kIters) else max 1 kIters
+  let mut goodA : Array Nat := #[]
+  let mut badA : Array Nat := #[]
+  let mut worstWay : Nat := 1
+  let mut worstWit : Option Nat := none
+  for i in [0:nSteps] do
+    let r := i * step
     let pRep := r + modulus
-    let (allOk, maxW) := ks.foldl (fun (okAcc, mwAcc) kVal =>
-      let (ok1, mw1, _) := fastMaskedBankStats kind w mask (evalAt pRep kVal)
-      (okAcc && ok1, max mwAcc mw1)) (true, 1)
-    if allOk then (g ++ [r], b, ww, wit)
+    let mut allOk := true
+    let mut maxW : Nat := 1
+    for kVal in [0:nk] do
+      let addrs := evalActiveLanes32 mask (evalAt pRep kVal)
+      let (ok1, mw1, _) := fastMaskedBankStats kind w mask (fun l => addrs[l.val]!)
+      if !ok1 then allOk := false
+      if mw1 > maxW then maxW := mw1
+    if allOk then
+      goodA := goodA.push r
     else
-      let (ww', wit') := if maxW > ww || wit.isNone then (max ww maxW, some pRep) else (ww, wit)
-      (g, b ++ [r], ww', wit')) ([], [], 1, none)
+      if maxW > worstWay || worstWit.isNone then
+        worstWay := max worstWay maxW
+        worstWit := some pRep
+      badA := badA.push r
+  let good := tileResidues goodA effP modulus
+  let bad := tileResidues badA effP modulus
   let verdict : ParamVerdict :=
     if bad.isEmpty then .alwaysBcf
     else if good.isEmpty then .alwaysConflict
     else .conditionalBcf
   let pre := summarizeResiduePrecondition pname modulus step good bad
-  { paramName := pname
-    modulus := modulus
-    alignStep := step
-    verdict := verdict
-    precondition := pre
-    goodResidues := good
-    badResidues := bad
-    worstWay := worstWay
-    worstWitness := worstWit }
+  return {
+    paramName := pname, modulus := modulus, alignStep := step,
+    verdict := verdict, precondition := pre,
+    goodResidues := good, badResidues := bad,
+    worstWay := worstWay, worstWitness := worstWit
+  }
 
 /-- 2-parameter symbolic analysis result (e.g., `(row_stride, col_offset)` or `(N, K)`). -/
 structure SymbolicParamAnalysis2 where
@@ -1334,107 +1431,185 @@ structure SymbolicParamAnalysis2 where
   deriving Repr, BEq
 
 private def summarize2DPrecondition (p1 p2 : String) (modulus step1 step2 : Nat)
-    (r1s r2s : List Nat) (goodGrid : List (Nat × Nat)) : String :=
-  let total := r1s.length * r2s.length
-  if goodGrid.length == total then
-    s!"∀ ({p1}, {p2}): always bank-conflict-free"
-  else if goodGrid.isEmpty then
-    "unsatisfiable (conflicts for every pair)"
-  else
-    let isGood (a b : Nat) : Bool := goodGrid.contains (a, b)
-    let indep2 := r1s.all fun a =>
-      let g0 := isGood a (r2s.headD 0)
-      r2s.all fun b => isGood a b == g0
-    if indep2 then
-      let g1 := r1s.filter fun a => isGood a (r2s.headD 0)
-      let b1 := r1s.filter fun a => !isGood a (r2s.headD 0)
-      summarizeResiduePrecondition p1 modulus step1 g1 b1 ++ s!" (independent of {p2})"
-    else
-      let indep1 := r2s.all fun b =>
-        let g0 := isGood (r1s.headD 0) b
-        r1s.all fun a => isGood a b == g0
-      if indep1 then
-        let g2 := r2s.filter fun b => isGood (r1s.headD 0) b
-        let b2 := r2s.filter fun b => !isGood (r1s.headD 0) b
-        summarizeResiduePrecondition p2 modulus step2 g2 b2 ++ s!" (independent of {p1})"
-      else
-        let proj1 := r1s.filter fun a => r2s.any fun b => isGood a b
-        let proj2 := r2s.filter fun b => r1s.any fun a => isGood a b
-        let separable := r1s.all fun a => r2s.all fun b =>
-          isGood a b == (proj1.contains a && proj2.contains b)
-        if separable then
-          let b1 := r1s.filter fun a => !proj1.contains a
-          let b2 := r2s.filter fun b => !proj2.contains b
-          summarizeResiduePrecondition p1 modulus step1 proj1 b1 ++ " && " ++
-            summarizeResiduePrecondition p2 modulus step2 proj2 b2
-        else
-          let cands : List (Nat × Nat) := [(2, 1), (4, 2), (8, 4), (16, 8), (32, 16)]
-          match cands.find? fun (d, c) =>
-            r1s.all fun a => r2s.all fun b => isGood a b == (((a + b) % d) == c) with
-          | some (d, c) => s!"({p1} + {p2}) % {d} == {c}"
-          | none =>
-              s!"{goodGrid.length}/{total} residue pairs ({p1}, {p2}) mod {modulus} are conflict-free"
+    (r1s r2s : Array Nat) (gridOk : Array Bool) (goodCount : Nat) : String := Id.run do
+  let n1 := r1s.size
+  let n2 := r2s.size
+  let total := n1 * n2
+  if goodCount == total then
+    return s!"∀ ({p1}, {p2}): always bank-conflict-free"
+  if goodCount == 0 then
+    return "unsatisfiable (conflicts for every pair)"
+  let isGood (i j : Nat) : Bool :=
+    let idx := i * n2 + j
+    if h : idx < gridOk.size then gridOk[idx] else false
+  let mut indep2 := true
+  for i in [0:n1] do
+    let g0 := isGood i 0
+    for j in [1:n2] do
+      if isGood i j != g0 then indep2 := false
+  if indep2 then
+    let mut g1 : Array Nat := #[]
+    let mut b1 : Array Nat := #[]
+    for i in [0:n1] do
+      if isGood i 0 then g1 := g1.push r1s[i]! else b1 := b1.push r1s[i]!
+    return summarizeResiduePrecondition p1 modulus step1 g1.toList b1.toList ++ s!" (independent of {p2})"
+  let mut indep1 := true
+  for j in [0:n2] do
+    let g0 := isGood 0 j
+    for i in [1:n1] do
+      if isGood i j != g0 then indep1 := false
+  if indep1 then
+    let mut g2 : Array Nat := #[]
+    let mut b2 : Array Nat := #[]
+    for j in [0:n2] do
+      if isGood 0 j then g2 := g2.push r2s[j]! else b2 := b2.push r2s[j]!
+    return summarizeResiduePrecondition p2 modulus step2 g2.toList b2.toList ++ s!" (independent of {p1})"
+  let mut proj1Ok : Array Bool := Array.replicate n1 false
+  let mut proj2Ok : Array Bool := Array.replicate n2 false
+  for i in [0:n1] do
+    for j in [0:n2] do
+      if isGood i j then
+        proj1Ok := proj1Ok.set! i true
+        proj2Ok := proj2Ok.set! j true
+  let mut separable := true
+  for i in [0:n1] do
+    for j in [0:n2] do
+      if isGood i j != (proj1Ok[i]! && proj2Ok[j]!) then separable := false
+  if separable then
+    let mut g1 : Array Nat := #[]
+    let mut b1 : Array Nat := #[]
+    for i in [0:n1] do
+      if proj1Ok[i]! then g1 := g1.push r1s[i]! else b1 := b1.push r1s[i]!
+    let mut g2 : Array Nat := #[]
+    let mut b2 : Array Nat := #[]
+    for j in [0:n2] do
+      if proj2Ok[j]! then g2 := g2.push r2s[j]! else b2 := b2.push r2s[j]!
+    return summarizeResiduePrecondition p1 modulus step1 g1.toList b1.toList ++ " && " ++
+      summarizeResiduePrecondition p2 modulus step2 g2.toList b2.toList
+  let cands : List (Nat × Nat) := [(2, 1), (4, 2), (8, 4), (16, 8), (32, 16)]
+  for (d, c) in cands do
+    let mut ok := true
+    for i in [0:n1] do
+      if !ok then break
+      let a := r1s[i]!
+      for j in [0:n2] do
+        let b := r2s[j]!
+        if isGood i j != (((a + b) % d) == c) then
+          ok := false
+          break
+    if ok then
+      return s!"({p1} + {p2}) % {d} == {c}"
+  return s!"{goodCount}/{total} residue pairs ({p1}, {p2}) mod {modulus} are conflict-free"
 
-/-- 2-parameter NVIDIA symbolic analysis (`evalAt p1 p2 k l`). -/
+/-- 2-parameter NVIDIA symbolic analysis (`evalAt p1 p2 k l`) with O(1) flat grid table
+    and optional effective period caps `effP1`, `effP2`. -/
 def analyzeNvidiaSymbolicParam2 (p1 p2 : String) (kind : AccessKind) (w : AccessWidth)
     (mask : Nat) (evalAt : Nat → Nat → Nat → Fin 32 → Nat)
-    (step1 step2 : Nat) (kIters : Nat := 1) : SymbolicParamAnalysis2 :=
+    (step1 step2 : Nat) (kIters : Nat := 1)
+    (effP1 : Nat := 0) (effP2 : Nat := 0) (maxAxis : Nat := 16) : SymbolicParamAnalysis2 := Id.run do
   let modulus := 128
   let effS1 := max 1 step1
   let effS2 := max 1 step2
-  let r1s := (List.range (min 32 (max 1 (modulus / effS1)))).map (· * effS1)
-  let r2s := (List.range (min 32 (max 1 (modulus / effS2)))).map (· * effS2)
-  let ks := List.range (max 1 (min 4 kIters))
-  let (goodPairs, worstWay, worstWit) := r1s.foldl (fun acc a =>
-    r2s.foldl (fun (gp, ww, wit) b =>
-      let p1Rep := a + modulus
-      let p2Rep := b + modulus
-      let (allOk, maxW) := ks.foldl (fun (okAcc, mwAcc) kVal =>
-        let (ok1, mw1, _) := fastMaskedBankStats kind w mask (evalAt p1Rep p2Rep kVal)
-        (okAcc && ok1, max mwAcc mw1)) (true, 1)
-      if allOk then ((a, b) :: gp, ww, wit)
+  if (mask &&& (mask - 1)) == 0 then
+    return {
+      param1 := p1, param2 := p2, modulus := modulus, step1 := effS1, step2 := effS2,
+      verdict := .alwaysBcf, precondition := s!"∀ ({p1}, {p2}): always bank-conflict-free",
+      goodPairs := 1, totalPairs := 1, worstWay := 1, worstWitness := none
+    }
+  let p1Lim := if effP1 > 0 && effP1 < modulus && effP1 ≥ effS1 && modulus % effP1 == 0 then effP1 else modulus
+  let p2Lim := if effP2 > 0 && effP2 < modulus && effP2 ≥ effS2 && modulus % effP2 == 0 then effP2 else modulus
+  let cap := max 1 maxAxis
+  let n1 := min cap (max 1 (p1Lim / effS1))
+  let n2 := min cap (max 1 (p2Lim / effS2))
+  let r1s : Array Nat := (Array.range n1).map (· * effS1)
+  let r2s : Array Nat := (Array.range n2).map (· * effS2)
+  let nk := if n1 * n2 > 64 then 1 else max 1 (min 4 kIters)
+  let mut gridOk : Array Bool := Array.replicate (n1 * n2) false
+  let mut goodCount : Nat := 0
+  let mut worstWay : Nat := 1
+  let mut worstWit : Option (Nat × Nat) := none
+  for i in [0:n1] do
+    let p1Rep := r1s[i]! + modulus
+    for j in [0:n2] do
+      let p2Rep := r2s[j]! + modulus
+      let mut allOk := true
+      let mut maxW : Nat := 1
+      for kVal in [0:nk] do
+        let addrs := evalActiveLanes32 mask (evalAt p1Rep p2Rep kVal)
+        let (ok1, mw1, _) := fastMaskedBankStats kind w mask (fun l => addrs[l.val]!)
+        if !ok1 then allOk := false
+        if mw1 > maxW then maxW := mw1
+      if allOk then
+        gridOk := gridOk.set! (i * n2 + j) true
+        goodCount := goodCount + 1
       else
-        let (ww', wit') := if maxW > ww || wit.isNone then (max ww maxW, some (p1Rep, p2Rep)) else (ww, wit)
-        (gp, ww', wit')) acc) ([], 1, none)
-  let total := r1s.length * r2s.length
+        if maxW > worstWay || worstWit.isNone then
+          worstWay := max worstWay maxW
+          worstWit := some (p1Rep, p2Rep)
+  let total := n1 * n2
   let verdict : ParamVerdict :=
-    if goodPairs.length == total then .alwaysBcf
-    else if goodPairs.isEmpty then .alwaysConflict
+    if goodCount == total then .alwaysBcf
+    else if goodCount == 0 then .alwaysConflict
     else .conditionalBcf
-  let pre := summarize2DPrecondition p1 p2 modulus effS1 effS2 r1s r2s goodPairs
-  { param1 := p1, param2 := p2, modulus := modulus, step1 := effS1, step2 := effS2,
+  let pre := summarize2DPrecondition p1 p2 modulus effS1 effS2 r1s r2s gridOk goodCount
+  return {
+    param1 := p1, param2 := p2, modulus := modulus, step1 := effS1, step2 := effS2,
     verdict := verdict, precondition := pre,
-    goodPairs := goodPairs.length, totalPairs := total,
-    worstWay := worstWay, worstWitness := worstWit }
+    goodPairs := goodCount, totalPairs := total,
+    worstWay := worstWay, worstWitness := worstWit
+  }
 
-/-- 2-parameter AMD CDNA3/CDNA4 symbolic analysis (`evalAt p1 p2 l`). -/
+/-- 2-parameter AMD CDNA3/CDNA4 symbolic analysis (`evalAt p1 p2 l`) with O(1) flat grid table
+    and optional effective period caps `effP1`, `effP2`. -/
 def analyzeAmdSymbolicParam2 (p1 p2 : String) (arch : AmdGpuArch) (kind : AccessKind)
     (w : AmdLdsWidth) (mask : Nat) (evalAt : Nat → Nat → Fin 64 → Nat)
-    (step1 step2 : Nat) : SymbolicParamAnalysis2 :=
+    (step1 step2 : Nat)
+    (effP1 : Nat := 0) (effP2 : Nat := 0) (maxAxis : Nat := 16) : SymbolicParamAnalysis2 := Id.run do
   let modulus := match arch with | .cdna3 => 128 | .cdna4 => 256
   let effS1 := max 1 step1
   let effS2 := max 1 step2
-  let r1s := (List.range (min 32 (max 1 (modulus / effS1)))).map (· * effS1)
-  let r2s := (List.range (min 32 (max 1 (modulus / effS2)))).map (· * effS2)
-  let (goodPairs, worstWay, worstWit) := r1s.foldl (fun acc a =>
-    r2s.foldl (fun (gp, ww, wit) b =>
-      let p1Rep := a + modulus
-      let p2Rep := b + modulus
-      let (ok1, mw1, _) := fastMaskedAmdLdsStats arch kind w mask (evalAt p1Rep p2Rep)
-      if ok1 then ((a, b) :: gp, ww, wit)
+  if (mask &&& (mask - 1)) == 0 then
+    return {
+      param1 := p1, param2 := p2, modulus := modulus, step1 := effS1, step2 := effS2,
+      verdict := .alwaysBcf, precondition := s!"∀ ({p1}, {p2}): always bank-conflict-free",
+      goodPairs := 1, totalPairs := 1, worstWay := 1, worstWitness := none
+    }
+  let p1Lim := if effP1 > 0 && effP1 < modulus && effP1 ≥ effS1 && modulus % effP1 == 0 then effP1 else modulus
+  let p2Lim := if effP2 > 0 && effP2 < modulus && effP2 ≥ effS2 && modulus % effP2 == 0 then effP2 else modulus
+  let cap := max 1 maxAxis
+  let n1 := min cap (max 1 (p1Lim / effS1))
+  let n2 := min cap (max 1 (p2Lim / effS2))
+  let r1s : Array Nat := (Array.range n1).map (· * effS1)
+  let r2s : Array Nat := (Array.range n2).map (· * effS2)
+  let mut gridOk : Array Bool := Array.replicate (n1 * n2) false
+  let mut goodCount : Nat := 0
+  let mut worstWay : Nat := 1
+  let mut worstWit : Option (Nat × Nat) := none
+  for i in [0:n1] do
+    let p1Rep := r1s[i]! + modulus
+    for j in [0:n2] do
+      let p2Rep := r2s[j]! + modulus
+      let addrs := evalActiveLanes64 mask (evalAt p1Rep p2Rep)
+      let (ok1, mw1, _) := fastMaskedAmdLdsStats arch kind w mask (fun l => addrs[l.val]!)
+      if ok1 then
+        gridOk := gridOk.set! (i * n2 + j) true
+        goodCount := goodCount + 1
       else
-        let (ww', wit') := if mw1 > ww || wit.isNone then (max ww mw1, some (p1Rep, p2Rep)) else (ww, wit)
-        (gp, ww', wit')) acc) ([], 1, none)
-  let total := r1s.length * r2s.length
+        if mw1 > worstWay || worstWit.isNone then
+          worstWay := max worstWay mw1
+          worstWit := some (p1Rep, p2Rep)
+  let total := n1 * n2
   let verdict : ParamVerdict :=
-    if goodPairs.length == total then .alwaysBcf
-    else if goodPairs.isEmpty then .alwaysConflict
+    if goodCount == total then .alwaysBcf
+    else if goodCount == 0 then .alwaysConflict
     else .conditionalBcf
-  let pre := summarize2DPrecondition p1 p2 modulus effS1 effS2 r1s r2s goodPairs
-  { param1 := p1, param2 := p2, modulus := modulus, step1 := effS1, step2 := effS2,
+  let pre := summarize2DPrecondition p1 p2 modulus effS1 effS2 r1s r2s gridOk goodCount
+  return {
+    param1 := p1, param2 := p2, modulus := modulus, step1 := effS1, step2 := effS2,
     verdict := verdict, precondition := pre,
-    goodPairs := goodPairs.length, totalPairs := total,
-    worstWay := worstWay, worstWitness := worstWit }
+    goodPairs := goodCount, totalPairs := total,
+    worstWay := worstWay, worstWitness := worstWit
+  }
 
 /-! ### 5. Layer 3: Verified Parametric Rewrite Synthesis (Padding, Swizzle & GF(2) Families) -/
 

@@ -665,7 +665,9 @@ def _print_lean_summary(
         param_always_conf = sum(
             1
             for ps in psites
-            if ps.get("verdict") == "ALWAYS_CONFLICT" and ps.get("periodicity_proved", True)
+            if ps.get("verdict") == "ALWAYS_CONFLICT"
+            and ps.get("periodicity_proved", True)
+            and ps.get("kind") != "atomic"
         )
         kc += param_always_conf
         n_err += len(k_errs)
@@ -984,7 +986,9 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                         + sum(
                             1
                             for ps in (k.get("parametric_sites") or [])
-                            if ps.get("verdict") == "ALWAYS_CONFLICT" and ps.get("periodicity_proved", True)
+                            if ps.get("verdict") == "ALWAYS_CONFLICT"
+                            and ps.get("periodicity_proved", True)
+                            and ps.get("kind") != "atomic"
                         )
                         for k in (j_obj.get("kernels") or [])
                         if isinstance(k, dict)
@@ -1784,8 +1788,20 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
 
         b_psites = bk.get("parametric_sites") or []
         a_psites = ak.get("parametric_sites") or []
-        b_param_always_conf = sum(1 for p in b_psites if p.get("verdict") == "ALWAYS_CONFLICT")
-        a_param_always_conf = sum(1 for p in a_psites if p.get("verdict") == "ALWAYS_CONFLICT")
+        b_param_always_conf = sum(
+            1
+            for p in b_psites
+            if p.get("verdict") == "ALWAYS_CONFLICT"
+            and p.get("periodicity_proved", True)
+            and p.get("kind") != "atomic"
+        )
+        a_param_always_conf = sum(
+            1
+            for p in a_psites
+            if p.get("verdict") == "ALWAYS_CONFLICT"
+            and p.get("periodicity_proved", True)
+            and p.get("kind") != "atomic"
+        )
         b_param_worst_way = max((int(p.get("worst_way", 1)) for p in b_psites), default=1)
         a_param_worst_way = max((int(p.get("worst_way", 1)) for p in a_psites), default=1)
         param_reg = (a_param_always_conf > b_param_always_conf) or (

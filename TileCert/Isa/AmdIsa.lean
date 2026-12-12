@@ -1378,50 +1378,159 @@ private def stripInlineComment (s : String) : String :=
   let s := match s.splitOn "#" with | h :: _ => h | [] => s
   trimStr s
 
+private def isUniform64 (arr : Array UInt32) : Bool := Id.run do
+  if arr.size == 0 then return true
+  let v0 := arr[0]!
+  for i in [1:arr.size] do
+    if arr[i]! != v0 then return false
+  return true
+
 private inductive AmdSymExpr where
   | const (v : Nat)
   | lane (waveOff : Nat)
+  | concrete (vals : Array UInt32)
   | param (name : String)
   | bin (op : AmdBinOp) (a b : AmdSymExpr)
   | tri (op : AmdTriOp) (a b c : AmdSymExpr)
   deriving Repr, BEq
 
-private def AmdSymExpr.depth : AmdSymExpr → Nat
-  | .const _ | .lane _ | .param _ => 0
-  | .bin _ a b => 1 + max a.depth b.depth
-  | .tri _ a b c => 1 + max a.depth (max b.depth c.depth)
-
 private def AmdSymExpr.usesParam : AmdSymExpr → Bool
-  | .const _ | .lane _ => false
+  | .const _ | .lane _ | .concrete _ => false
   | .param _ => true
   | .bin _ a b => a.usesParam || b.usesParam
   | .tri _ a b c => a.usesParam || b.usesParam || c.usesParam
 
+private def AmdSymExpr.paramPeriodicity : AmdSymExpr → Bool × Bool
+  | .const _ | .lane _ | .concrete _ => (false, true)
+  | .param _ => (true, true)
+  | .bin op a b =>
+      let (ua, pa) := a.paramPeriodicity
+      let (ub, pb) := b.paramPeriodicity
+      let u := ua || ub
+      if !u then (false, true)
+      else
+        let p := match op with
+          | .add | .sub | .subrev | .mul | .band | .bor | .bxor => pa && pb
+          | .lshl => pa && !ub
+          | .lshlrev => pb && !ua
+          | .bnot => pa
+          | .lshr | .lshrrev | .ashr | .ashrrev | .minU | .minS | .maxU | .maxS
+          | .mulHiU | .mulHiS | .bcnt | .bfrev | .clz | .ctz | .absS => false
+        (true, p)
+  | .tri op a b c =>
+      let (ua, pa) := a.paramPeriodicity
+      let (ub, pb) := b.paramPeriodicity
+      let (uc, pc) := c.paramPeriodicity
+      let u := ua || ub || uc
+      if !u then (false, true)
+      else
+        let p := match op with
+          | .lshlAdd | .lshlOr => pa && !ub && pc
+          | .addLshl => pa && pb && !uc
+          | .andOr | .or3 | .add3 | .mad | .addc => pa && pb && pc
+          | .bfi | .bfe | .alignbit | .perm | .med3U | .med3S => false
+        (true, p)
+
 private def AmdSymExpr.isPeriodicMod256 (e : AmdSymExpr) : Bool :=
-  if !e.usesParam then true
-  else match e with
-  | .const _ | .lane _ | .param _ => true
+  e.paramPeriodicity.2
+
+private def amdPow2Factor256 (c : Nat) : Nat :=
+  if c == 0 then 256
+  else if c % 256 == 0 then 256
+  else if c % 128 == 0 then 128
+  else if c % 64 == 0 then 64
+  else if c % 32 == 0 then 32
+  else if c % 16 == 0 then 16
+  else if c % 8 == 0 then 8
+  else if c % 4 == 0 then 4
+  else if c % 2 == 0 then 2
+  else 1
+
+private def AmdSymExpr.constVal? : AmdSymExpr → Option Nat
+  | .const v => some v
+  | .concrete arr =>
+      if arr.size > 0 && isUniform64 arr then some arr[0]!.toNat else none
+  | _ => none
+
+private def AmdSymExpr.paramMulPow2 (pv : String) : AmdSymExpr → Nat
+  | .const _ | .lane _ | .concrete _ => 256
+  | .param nm => if nm == pv then 1 else 256
   | .bin op a b =>
       match op with
-      | .add | .sub | .subrev | .mul | .band | .bor | .bxor =>
-          a.isPeriodicMod256 && b.isPeriodicMod256
-      | .lshl => a.isPeriodicMod256 && !b.usesParam
-      | .lshlrev => b.isPeriodicMod256 && !a.usesParam
-      | .bnot => a.isPeriodicMod256
-      | .lshr | .lshrrev | .ashr | .ashrrev | .minU | .minS | .maxU | .maxS
-      | .mulHiU | .mulHiS | .bcnt | .bfrev | .clz | .ctz | .absS => false
+      | .add | .sub | .subrev | .band | .bor | .bxor => min (a.paramMulPow2 pv) (b.paramMulPow2 pv)
+      | .mul =>
+          match a.constVal?, b.constVal? with
+          | _, some c => min 256 (a.paramMulPow2 pv * amdPow2Factor256 c)
+          | some c, _ => min 256 (b.paramMulPow2 pv * amdPow2Factor256 c)
+          | _, _ => min (a.paramMulPow2 pv) (b.paramMulPow2 pv)
+      | .lshl =>
+          match b.constVal? with
+          | some s => min 256 (a.paramMulPow2 pv * (1 <<< min 8 (s &&& 31)))
+          | none => 1
+      | .lshlrev =>
+          match a.constVal? with
+          | some s => min 256 (b.paramMulPow2 pv * (1 <<< min 8 (s &&& 31)))
+          | none => 1
+      | .bnot => a.paramMulPow2 pv
+      | _ => 1
   | .tri op a b c =>
       match op with
-      | .lshlAdd | .lshlOr => a.isPeriodicMod256 && !b.usesParam && c.isPeriodicMod256
-      | .addLshl => a.isPeriodicMod256 && b.isPeriodicMod256 && !c.usesParam
-      | .andOr | .or3 | .add3 | .mad | .addc =>
-          a.isPeriodicMod256 && b.isPeriodicMod256 && c.isPeriodicMod256
-      | .bfi | .bfe | .alignbit | .perm | .med3U | .med3S => false
+      | .lshlAdd | .lshlOr =>
+          let ga := match b.constVal? with
+            | some s => min 256 (a.paramMulPow2 pv * (1 <<< min 8 (s &&& 31)))
+            | none => 1
+          min ga (c.paramMulPow2 pv)
+      | .addLshl =>
+          match c.constVal? with
+          | some s => min 256 (min (a.paramMulPow2 pv) (b.paramMulPow2 pv) * (1 <<< min 8 (s &&& 31)))
+          | none => 1
+      | .add3 | .or3 | .andOr | .addc =>
+          min (a.paramMulPow2 pv) (min (b.paramMulPow2 pv) (c.paramMulPow2 pv))
+      | .mad =>
+          let gab := match a.constVal?, b.constVal? with
+            | _, some k => min 256 (a.paramMulPow2 pv * amdPow2Factor256 k)
+            | some k, _ => min 256 (b.paramMulPow2 pv * amdPow2Factor256 k)
+            | _, _ => min (a.paramMulPow2 pv) (b.paramMulPow2 pv)
+          min gab (c.paramMulPow2 pv)
+      | _ => 1
+
+private def AmdSymExpr.additiveUniformInfo (pv : String) : AmdSymExpr → Bool × Bool × Bool
+  | .const _ => (false, false, true)
+  | .lane _ => (false, true, true)
+  | .concrete arr => (false, !isUniform64 arr, true)
+  | .param nm => (nm == pv, false, true)
+  | .bin op a b =>
+      let (ua, la, okA) := a.additiveUniformInfo pv
+      let (ub, lb, okB) := b.additiveUniformInfo pv
+      let u := ua || ub
+      let l := la || lb
+      let ok :=
+        if !u || !l then true
+        else match op with
+          | .add | .sub | .subrev => okA && okB
+          | _ => false
+      (u, l, ok)
+  | .tri op a b c =>
+      let (ua, la, okA) := a.additiveUniformInfo pv
+      let (ub, lb, okB) := b.additiveUniformInfo pv
+      let (uc, lc, okC) := c.additiveUniformInfo pv
+      let u := ua || ub || uc
+      let l := la || lb || lc
+      let ok :=
+        if !u || !l then true
+        else match op with
+          | .add3 => okA && okB && okC
+          | .lshlAdd => (!ub) && ((!(ua && la)) || (!ua)) && okC && (if ua then !la else true)
+          | _ => false
+      (u, l, ok)
+
+private def AmdSymExpr.isAdditiveUniformInParam (pv : String) (e : AmdSymExpr) : Bool :=
+  (e.additiveUniformInfo pv).2.2
 
 private def AmdSymExpr.paramVars? (e : AmdSymExpr) : Option (List String) :=
   let rec go (x : AmdSymExpr) (acc : List String) : Option (List String) :=
     match x with
-    | .const _ | .lane _ => some acc
+    | .const _ | .lane _ | .concrete _ => some acc
     | .param nm =>
         if acc.contains nm then some acc
         else if acc.length < 2 then some (acc ++ [nm])
@@ -1436,6 +1545,7 @@ private def AmdSymExpr.evalWithParam2 (e : AmdSymExpr) (pv1 pv2 : String) (p1Val
   match e with
   | .const v => UInt32.ofNat v
   | .lane wOff => UInt32.ofNat (wOff + lane)
+  | .concrete arr => if h : lane < arr.size then arr[lane] else 0
   | .param nm =>
       if nm == pv1 then UInt32.ofNat p1Val
       else if nm == pv2 then UInt32.ofNat p2Val
@@ -1451,6 +1561,7 @@ private def AmdSymExpr.evalWithParam (e : AmdSymExpr) (pVal lane : Nat) : UInt32
   match e with
   | .const v => UInt32.ofNat v
   | .lane wOff => UInt32.ofNat (wOff + lane)
+  | .concrete arr => if h : lane < arr.size then arr[lane] else 0
   | .param _ => UInt32.ofNat pVal
   | .bin op a b => evalAmdBinOp op (a.evalWithParam pVal lane) (b.evalWithParam pVal lane)
   | .tri op a b c =>
@@ -1794,13 +1905,6 @@ def amdWidthStr : AmdLdsWidth → String
 def amdArchStr : AmdGpuArch → String
   | .cdna3 => "cdna3" | .cdna4 => "cdna4"
 
-private def isUniform64 (arr : Array UInt32) : Bool := Id.run do
-  if arr.size == 0 then return true
-  let v0 := arr[0]!
-  for i in [1:arr.size] do
-    if arr[i]! != v0 then return false
-  return true
-
 private def fastDistinctCacheLines (lineBytes : Nat) (addrs : Array Nat) (elemBytes : Nat) : Nat := Id.run do
   let lb := max 1 lineBytes
   let eb := max 1 elemBytes
@@ -1992,15 +2096,15 @@ private structure AmdJoinSnap where
   savedExec  : Std.HashMap String Nat
   laneSpills : Std.HashMap (Nat × Nat) UInt32 := {}
   scc?       : Option Bool := none
-  vSym       : Array (Option AmdSymExpr) := #[]
-  sSym       : Array (Option AmdSymExpr) := #[]
+  vSym       : Array (Option (AmdSymExpr × Nat)) := #[]
+  sSym       : Array (Option (AmdSymExpr × Nat)) := #[]
 
-private def joinSymArrays (snaps : Array (Array (Option AmdSymExpr))) (sz : Nat) :
-    Array (Option AmdSymExpr) := Id.run do
-  let mut out : Array (Option AmdSymExpr) := Array.replicate sz none
-  if snaps.isEmpty then return out
+private def joinSymArrays (snaps : Array (Array (Option (AmdSymExpr × Nat)))) (sz : Nat) :
+    Array (Option (AmdSymExpr × Nat)) := Id.run do
+  if snaps.isEmpty || snaps.all (·.isEmpty) then return #[]
+  let mut out : Array (Option (AmdSymExpr × Nat)) := Array.replicate sz none
   for i in [0:sz] do
-    let first? : Option AmdSymExpr :=
+    let first? : Option (AmdSymExpr × Nat) :=
       if i < snaps[0]!.size then snaps[0]![i]! else none
     match first? with
     | none => pure ()
@@ -2182,8 +2286,9 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
   let mut sIvStrides : Array (List (Nat × Nat)) := Array.replicate 128 []
   let mut vStage : Array (Option (Nat × Nat)) := Array.replicate 256 none
   let mut sStage : Array (Option (Nat × Nat)) := Array.replicate 128 none
-  let mut vSym : Array (Option AmdSymExpr) := Array.replicate 256 none
-  let mut sSym : Array (Option AmdSymExpr) := Array.replicate 128 none
+  let mut vSym : Array (Option (AmdSymExpr × Nat)) := Array.replicate 256 none
+  let mut sSym : Array (Option (AmdSymExpr × Nat)) := Array.replicate 128 none
+  let mut anyParamSym : Bool := false
   let mut parametricSites : Array AmdParamSiteResult := #[]
 
   let v0Arr : Array UInt32 := (Array.range 64).map (fun l => UInt32.ofNat (waveIdx * 64 + l))
@@ -2192,9 +2297,6 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
   vregs := vregs.set! 0 (some v0Arr)
   vregs := vregs.set! 1 (some zeroArr)
   vregs := vregs.set! 2 (some zeroArr)
-  vSym := vSym.set! 0 (some (.lane (waveIdx * 64)))
-  vSym := vSym.set! 1 (some (.const 0))
-  vSym := vSym.set! 2 (some (.const 0))
 
   let reqCycle := arch.bankCycleBytes
   for (nm, val) in constArgs do
@@ -2265,7 +2367,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
       (em : Nat) (sm se : List (String × Nat))
       (spills : Std.HashMap (Nat × Nat) UInt32)
       (sc : Option Bool)
-      (vS sS : Array (Option AmdSymExpr)) : AmdJoinSnap :=
+      (vS sS : Array (Option (AmdSymExpr × Nat))) (hasSym : Bool) : AmdJoinSnap :=
     { vregs := vrs, sregs := srs,
       vAligned := vAl, sAligned := sAl,
       vIvStrides := vIvs, sIvStrides := sIvs,
@@ -2275,8 +2377,8 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
       savedExec := alistToMap se,
       laneSpills := spills,
       scc? := sc,
-      vSym := vS,
-      sSym := sS }
+      vSym := if hasSym then vS else #[],
+      sSym := if hasSym then sS else #[] }
 
   let mut curSourceFile : Option String := none
   let mut curSourceLine : Option Nat := none
@@ -2290,14 +2392,27 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
     | .execHalf => some onesArr
     | .unknown  => none
 
-  let evalSymOp (vS sS : Array (Option AmdSymExpr)) : AmdOperand → Option AmdSymExpr
+  let evalParamSymOp (vS sS : Array (Option (AmdSymExpr × Nat))) : AmdOperand → Option (AmdSymExpr × Nat)
     | .reg r =>
         match r.kind with
         | .vgpr => if h : r.idx < vS.size then vS[r.idx] else none
         | .sgpr => if h : r.idx < sS.size then sS[r.idx] else none
-    | .lit v    => some (.const v.toNat)
-    | .execHalf => none
-    | .unknown  => none
+    | _ => none
+
+  let evalSymOrConcrete (vrs srs : Array (Option (Array UInt32)))
+      (vS sS : Array (Option (AmdSymExpr × Nat))) (op : AmdOperand) : Option (AmdSymExpr × Nat) :=
+    match evalParamSymOp vS sS op with
+    | some se => some se
+    | none =>
+        match op with
+        | .lit v => some (.const v.toNat, 1)
+        | .reg r =>
+            match evalOp vrs srs (.reg r) with
+            | some arr =>
+                if isUniform64 arr && arr.size > 0 then some (.const arr[0]!.toNat, 1)
+                else some (.concrete arr, 1)
+            | none => none
+        | _ => none
 
   let evalScalarTok (vrs srs : Array (Option (Array UInt32))) (m0S : Option (Option UInt32))
       (tok : String) : Option UInt32 :=
@@ -2505,7 +2620,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
           if !snaps.isEmpty then
             let incoming :=
               if deadFallthrough then snaps
-              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym)
+              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym anyParamSym)
             let joined := joinSnaps incoming
             vregs := joined.vregs
             sregs := joined.sregs
@@ -2520,8 +2635,10 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
             savedExec := mapToAlist joined.savedExec
             laneSpills := joined.laneSpills
             scc? := joined.scc?
-            vSym := joined.vSym
-            sSym := joined.sSym
+            if !joined.vSym.isEmpty then vSym := joined.vSym
+            else if anyParamSym then vSym := Array.replicate 256 none
+            if !joined.sSym.isEmpty then sSym := joined.sSym
+            else if anyParamSym then sSym := Array.replicate 128 none
             certAstEligible := false
             pendingJoins := pendingJoins.erase nm
         deadFallthrough := false
@@ -2531,7 +2648,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
         if !seenLabels.contains tgt then
           let lowLn := rawLine.toLower
           let isCond := (lowLn.splitOn "s_cbranch").length > 1
-          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym
+          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym anyParamSym
           let staticTaken? : Option Bool :=
             if !isCond then some true
             else if hasSubstr lowLn "s_cbranch_scc0" then scc?.map (!·)
@@ -2645,11 +2762,13 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                   vAligned := vAligned.set! i false
                   vIvStrides := vIvStrides.set! i []
                   vStage := vStage.set! i none
+                  if anyParamSym then vSym := vSym.set! i none
               | .sgpr =>
                   sregs := sregs.set! i none
                   sAligned := sAligned.set! i false
                   sIvStrides := sIvStrides.set! i []
                   sStage := sStage.set! i none
+                  if anyParamSym then sSym := sSym.set! i none
     | .mbcntLo dst =>
         let arr := (Array.range 64).map (fun i => UInt32.ofNat (min i 32))
         if regInArrayBounds dst then
@@ -2664,12 +2783,14 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx false
               vIvStrides := vIvStrides.set! dst.idx []
               vStage := vStage.set! dst.idx none
+              if anyParamSym then vSym := vSym.set! dst.idx none
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx (some arr)
               sAligned := sAligned.set! dst.idx false
               sIvStrides := sIvStrides.set! dst.idx []
               sStage := sStage.set! dst.idx none
+              if anyParamSym then sSym := sSym.set! dst.idx none
     | .mbcntHi dst src2 =>
         let srcVal := evalOp vregs sregs src2
         let arr := match srcVal with
@@ -2687,15 +2808,17 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx false
               vIvStrides := vIvStrides.set! dst.idx []
               vStage := vStage.set! dst.idx none
+              if anyParamSym then vSym := vSym.set! dst.idx none
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx (some arr)
               sAligned := sAligned.set! dst.idx false
               sIvStrides := sIvStrides.set! dst.idx []
               sStage := sStage.set! dst.idx none
+              if anyParamSym then sSym := sSym.set! dst.idx none
     | .mov dst src =>
         let v := evalOp vregs sregs src
-        let symV := evalSymOp vSym sSym src
+        let symV := if anyParamSym then evalParamSymOp vSym sSym src else none
         let al := v.isSome && opIsAligned vAligned sAligned src
         let ivs := getOpIvs pc vIvStrides sIvStrides src
         let stg := getOpStage vStage sStage src
@@ -2711,17 +2834,17 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx al
               vIvStrides := vIvStrides.set! dst.idx ivs
               vStage := vStage.set! dst.idx stg
-              vSym := vSym.set! dst.idx symV
+              if anyParamSym then vSym := vSym.set! dst.idx symV
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx v
               sAligned := sAligned.set! dst.idx al
               sIvStrides := sIvStrides.set! dst.idx ivs
               sStage := sStage.set! dst.idx stg
-              sSym := sSym.set! dst.idx symV
+              if anyParamSym then sSym := sSym.set! dst.idx symV
     | .readfirstlane dst src =>
         let v := (evalOp vregs sregs src).map (fun a => Array.replicate 64 a[0]!)
-        let symV := evalSymOp vSym sSym src
+        let symV := if anyParamSym then evalParamSymOp vSym sSym src else none
         let al := v.isSome && opIsAligned vAligned sAligned src
         let ivs := getOpIvs pc vIvStrides sIvStrides src
         let stg := getOpStage vStage sStage src
@@ -2737,14 +2860,14 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx al
               vIvStrides := vIvStrides.set! dst.idx ivs
               vStage := vStage.set! dst.idx stg
-              vSym := vSym.set! dst.idx symV
+              if anyParamSym then vSym := vSym.set! dst.idx symV
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx v
               sAligned := sAligned.set! dst.idx al
               sIvStrides := sIvStrides.set! dst.idx ivs
               sStage := sStage.set! dst.idx stg
-              sSym := sSym.set! dst.idx symV
+              if anyParamSym then sSym := sSym.set! dst.idx symV
     | .laneShuffle op dst src idx idx2 =>
         let v := match evalOp vregs sregs src with
           | some vs => evalAmdShuffleArr op vs (evalOp vregs sregs idx) (evalOp vregs sregs idx2)
@@ -2763,6 +2886,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx false
               vIvStrides := vIvStrides.set! dst.idx ivs
               vStage := vStage.set! dst.idx stg
+              if anyParamSym then vSym := vSym.set! dst.idx none
               laneSpills := eraseVgprLaneSpills laneSpills dst.idx
         | .sgpr =>
             if dst.idx < sregs.size then
@@ -2770,6 +2894,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               sAligned := sAligned.set! dst.idx false
               sIvStrides := sIvStrides.set! dst.idx ivs
               sStage := sStage.set! dst.idx stg
+              if anyParamSym then sSym := sSym.set! dst.idx none
               sgprMasks := eraseSgprPairMasks sgprMasks dst.idx
               savedExec := eraseSgprPairMasks savedExec dst.idx
     | .permlaneSwap is32 dst src =>
@@ -2786,24 +2911,31 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
           vAligned := vAligned.set! dst.idx false
           vIvStrides := vIvStrides.set! dst.idx ivs
           vStage := vStage.set! dst.idx none
+          if anyParamSym then vSym := vSym.set! dst.idx none
           laneSpills := eraseVgprLaneSpills laneSpills dst.idx
         if src.kind == .vgpr && src.idx < vregs.size then
           vregs := vregs.set! src.idx vs'
           vAligned := vAligned.set! src.idx false
           vIvStrides := vIvStrides.set! src.idx ivs
           vStage := vStage.set! src.idx none
+          if anyParamSym then vSym := vSym.set! src.idx none
           laneSpills := eraseVgprLaneSpills laneSpills src.idx
     | .binOp op dst a b =>
         let v := match evalOp vregs sregs a, evalOp vregs sregs b with
           | some va, some vb =>
               some ((Array.range 64).map (fun i => evalAmdBinOp op va[i]! vb[i]!))
           | _, _ => none
-        let symV : Option AmdSymExpr :=
-          match evalSymOp vSym sSym a, evalSymOp vSym sSym b with
-          | some sa, some sb =>
-              let e := AmdSymExpr.bin op sa sb
-              if e.depth ≤ 16 then some e else none
-          | _, _ => none
+        let symV : Option (AmdSymExpr × Nat) :=
+          if !anyParamSym then none
+          else
+            let pa := evalParamSymOp vSym sSym a
+            let pb := evalParamSymOp vSym sSym b
+            if pa.isNone && pb.isNone then none
+            else match evalSymOrConcrete vregs sregs vSym sSym a, evalSymOrConcrete vregs sregs vSym sSym b with
+              | some (sa, nA), some (sb, nB) =>
+                  let sz := 1 + nA + nB
+                  if sz ≤ 48 then some (.bin op sa sb, sz) else none
+              | _, _ => none
         let ivA := getOpIvs pc vIvStrides sIvStrides a
         let ivB := getOpIvs pc vIvStrides sIvStrides b
         let stA := getOpStage vStage sStage a
@@ -2856,25 +2988,33 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx newAl
               vIvStrides := vIvStrides.set! dst.idx newIvs
               vStage := vStage.set! dst.idx newStg
-              vSym := vSym.set! dst.idx symV
+              if anyParamSym then vSym := vSym.set! dst.idx symV
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx v
               sAligned := sAligned.set! dst.idx newAl
               sIvStrides := sIvStrides.set! dst.idx newIvs
               sStage := sStage.set! dst.idx newStg
-              sSym := sSym.set! dst.idx symV
+              if anyParamSym then sSym := sSym.set! dst.idx symV
     | .triOp op dst a b c =>
         let v := match evalOp vregs sregs a, evalOp vregs sregs b, evalOp vregs sregs c with
           | some va, some vb, some vc =>
               some ((Array.range 64).map (fun i => evalAmdTriOp op va[i]! vb[i]! vc[i]!))
           | _, _, _ => none
-        let symV : Option AmdSymExpr :=
-          match evalSymOp vSym sSym a, evalSymOp vSym sSym b, evalSymOp vSym sSym c with
-          | some sa, some sb, some sc =>
-              let e := AmdSymExpr.tri op sa sb sc
-              if e.depth ≤ 16 then some e else none
-          | _, _, _ => none
+        let symV : Option (AmdSymExpr × Nat) :=
+          if !anyParamSym then none
+          else
+            let pa := evalParamSymOp vSym sSym a
+            let pb := evalParamSymOp vSym sSym b
+            let pcSym := evalParamSymOp vSym sSym c
+            if pa.isNone && pb.isNone && pcSym.isNone then none
+            else match evalSymOrConcrete vregs sregs vSym sSym a,
+                       evalSymOrConcrete vregs sregs vSym sSym b,
+                       evalSymOrConcrete vregs sregs vSym sSym c with
+              | some (sa, nA), some (sb, nB), some (sc, nC) =>
+                  let sz := 1 + nA + nB + nC
+                  if sz ≤ 48 then some (.tri op sa sb sc, sz) else none
+              | _, _, _ => none
         let ivA := getOpIvs pc vIvStrides sIvStrides a
         let ivB := getOpIvs pc vIvStrides sIvStrides b
         let ivC := getOpIvs pc vIvStrides sIvStrides c
@@ -2938,14 +3078,14 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               vAligned := vAligned.set! dst.idx newAl
               vIvStrides := vIvStrides.set! dst.idx newIvs
               vStage := vStage.set! dst.idx newStg
-              vSym := vSym.set! dst.idx symV
+              if anyParamSym then vSym := vSym.set! dst.idx symV
         | .sgpr =>
             if dst.idx < sregs.size then
               sregs := sregs.set! dst.idx v
               sAligned := sAligned.set! dst.idx newAl
               sIvStrides := sIvStrides.set! dst.idx newIvs
               sStage := sStage.set! dst.idx newStg
-              sSym := sSym.set! dst.idx symV
+              if anyParamSym then sSym := sSym.set! dst.idx symV
     | .cmp isCmpx op signed dstMask a b =>
         match evalOp vregs sregs a, evalOp vregs sregs b with
         | some va, some vb =>
@@ -3044,8 +3184,8 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
         | none =>
             sitesTotal := sitesTotal + 1
             if kind == .store || kind == .atomic then hasUnknownLdsWrite := true
-            if parametricSites.size < 64 then
-              if let some symE := evalSymOp vSym sSym addrOp then
+            if anyParamSym && parametricSites.size < 64 then
+              if let some (symE, _) := evalParamSymOp vSym sSym addrOp then
                 let o0 := offs.headD 0
                 let alignReq := max 1 w.bytesPerAccess
                 let modCyc := arch.bankCycleBytes
@@ -3054,12 +3194,22 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                 | some [pname] =>
                     let evalLaneAt (pVal : Nat) (l : Fin 64) : Nat :=
                       ((symE.evalWithParam pVal l.val).toNat + o0) % 0x100000000
-                    let allAlignedAt (pVal : Nat) : Bool :=
-                      (List.finRange 64).all fun l =>
-                        !execMask.testBit l.val || (evalLaneAt pVal l % alignReq == 0)
+                    let allAlignedAt (pVal : Nat) : Bool := Id.run do
+                      for li in [0:64] do
+                        if execMask.testBit li then
+                          if (((symE.evalWithParam pVal li).toNat + o0) % alignReq) != 0 then return false
+                      return true
                     let paramStep :=
                       (([1, 2, 4, 8, 16] : List Nat).find? (fun s => allAlignedAt (modCyc + s))).getD (max 4 alignReq)
-                    let analysis := analyzeAmdSymbolicParam pname arch kind w execMask evalLaneAt paramStep
+                    let effPeriod : Nat :=
+                      if !isPer then modCyc
+                      else
+                        let mulG := min modCyc (symE.paramMulPow2 pname)
+                        let baseP := max paramStep (modCyc / max 1 mulG)
+                        if symE.isAdditiveUniformInParam pname then
+                          if mulG ≥ 4 then paramStep else min baseP (max paramStep 4)
+                        else baseP
+                    let analysis := analyzeAmdSymbolicParam pname arch kind w execMask evalLaneAt paramStep effPeriod
                     let preStr :=
                       if isPer then analysis.precondition
                       else analysis.precondition ++ " (bounded sample — non-periodic op on param)"
@@ -3070,9 +3220,12 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                         let v1 := evalLaneAt (modCyc + 1) ⟨1, by decide⟩
                         if v1 > v0 then
                           let sc := v1 - v0
-                          let ok := ([modCyc, modCyc + 1, modCyc + 4, modCyc + 8] : List Nat).all fun pvTest =>
-                            (List.finRange 64).all fun l =>
-                              evalLaneAt pvTest l == (base0 + l.val * (pvTest * sc)) % 0x100000000
+                          let ok := Id.run do
+                            for pvTest in ([modCyc, modCyc + 1, modCyc + 4, modCyc + 8] : List Nat) do
+                              for li in [0:64] do
+                                if ((symE.evalWithParam pvTest li).toNat + o0) % 0x100000000 != (base0 + li * (pvTest * sc)) % 0x100000000 then
+                                  return false
+                            return true
                           if ok then some (base0, sc) else none
                         else none
                       else none
@@ -3097,13 +3250,34 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                 | some [p1, p2] =>
                     let eval2 (v1 v2 : Nat) (l : Fin 64) : Nat :=
                       ((symE.evalWithParam2 p1 p2 v1 v2 l.val).toNat + o0) % 0x100000000
-                    let al1 (v : Nat) : Bool :=
-                      (List.finRange 64).all fun l => !execMask.testBit l.val || (eval2 v modCyc l % alignReq == 0)
-                    let al2 (v : Nat) : Bool :=
-                      (List.finRange 64).all fun l => !execMask.testBit l.val || (eval2 modCyc v l % alignReq == 0)
+                    let al1 (v : Nat) : Bool := Id.run do
+                      for li in [0:64] do
+                        if execMask.testBit li then
+                          if (((symE.evalWithParam2 p1 p2 v modCyc li).toNat + o0) % alignReq) != 0 then return false
+                      return true
+                    let al2 (v : Nat) : Bool := Id.run do
+                      for li in [0:64] do
+                        if execMask.testBit li then
+                          if (((symE.evalWithParam2 p1 p2 modCyc v li).toNat + o0) % alignReq) != 0 then return false
+                      return true
                     let step1 := (([1, 2, 4, 8, 16] : List Nat).find? (fun s => al1 (modCyc + s))).getD (max 4 alignReq)
                     let step2 := (([1, 2, 4, 8, 16] : List Nat).find? (fun s => al2 (modCyc + s))).getD (max 4 alignReq)
-                    let a2 := analyzeAmdSymbolicParam2 p1 p2 arch kind w execMask eval2 step1 step2
+                    let effP1 : Nat :=
+                      if !isPer then modCyc
+                      else
+                        let g1 := min modCyc (symE.paramMulPow2 p1)
+                        let bp := max step1 (modCyc / max 1 g1)
+                        if symE.isAdditiveUniformInParam p1 then (if g1 ≥ 4 then step1 else min bp (max step1 4))
+                        else bp
+                    let effP2 : Nat :=
+                      if !isPer then modCyc
+                      else
+                        let g2 := min modCyc (symE.paramMulPow2 p2)
+                        let bp := max step2 (modCyc / max 1 g2)
+                        if symE.isAdditiveUniformInParam p2 then (if g2 ≥ 4 then step2 else min bp (max step2 4))
+                        else bp
+                    let maxAx := if isPer then 16 else 4
+                    let a2 := analyzeAmdSymbolicParam2 p1 p2 arch kind w execMask eval2 step1 step2 effP1 effP2 maxAx
                     let preStr :=
                       if isPer then a2.precondition
                       else a2.precondition ++ " (bounded sample — non-periodic op on param)"
@@ -3327,11 +3501,13 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                   vAligned := vAligned.set! i false
                   vIvStrides := vIvStrides.set! i []
                   vStage := vStage.set! i none
+                  if anyParamSym then vSym := vSym.set! i none
               | .sgpr =>
                   sregs := sregs.set! i none
                   sAligned := sAligned.set! i false
                   sIvStrides := sIvStrides.set! i []
                   sStage := sStage.set! i none
+                  if anyParamSym then sSym := sSym.set! i none
     | .globalMem opcode eb isStore addrOp off dstInv? =>
         globalMemOps := globalMemOps + 1
         if let some va := evalOp vregs sregs addrOp then
@@ -3360,11 +3536,13 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                   vAligned := vAligned.set! i false
                   vIvStrides := vIvStrides.set! i []
                   vStage := vStage.set! i none
+                  if anyParamSym then vSym := vSym.set! i none
               | .sgpr =>
                   sregs := sregs.set! i none
                   sAligned := sAligned.set! i false
                   sIvStrides := sIvStrides.set! i []
                   sStage := sStage.set! i none
+                  if anyParamSym then sSym := sSym.set! i none
     | .invalidate rng =>
         if certAstEligible && certAstOps.size < 40 then
           certAstOps := certAstOps.push s!".invalidate {fmtCertRange rng}"
@@ -3379,7 +3557,6 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               | some val =>
                   vregs := vregs.set! i (some (Array.replicate 64 (UInt32.ofNat val)))
                   vAligned := vAligned.set! i false
-                  vSym := vSym.set! i (some (.const val))
               | none =>
                   if restoredAlign then
                     vregs := vregs.set! i (some zeroArr)
@@ -3387,7 +3564,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                   else
                     vregs := vregs.set! i none
                     vAligned := vAligned.set! i false
-                  vSym := vSym.set! i none
+              if anyParamSym then vSym := vSym.set! i none
               vIvStrides := vIvStrides.set! i []
               vStage := vStage.set! i none
               if writelaneHit?.isNone then
@@ -3397,21 +3574,22 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
               | some val =>
                   sregs := sregs.set! i (some (Array.replicate 64 (UInt32.ofNat val)))
                   sAligned := sAligned.set! i false
-                  sSym := sSym.set! i (some (.const val))
+                  if anyParamSym then sSym := sSym.set! i none
               | none =>
                   if restoredAlign then
                     sregs := sregs.set! i (some zeroArr)
                     sAligned := sAligned.set! i true
-                    sSym := sSym.set! i none
+                    if anyParamSym then sSym := sSym.set! i none
                   else
                     sregs := sregs.set! i none
                     sAligned := sAligned.set! i false
                     match kernLoad? with
                     | some (_, kName) =>
+                        anyParamSym := true
                         let nm := if i == rng.lo then kName else s!"{kName}_w{i - rng.lo}"
-                        sSym := sSym.set! i (some (.param nm))
+                        sSym := sSym.set! i (some (.param nm, 1))
                     | none =>
-                        sSym := sSym.set! i none
+                        if anyParamSym then sSym := sSym.set! i none
               sIvStrides := sIvStrides.set! i []
               sStage := sStage.set! i none
               sgprMasks := eraseSgprPairMasks sgprMasks i
@@ -3855,9 +4033,11 @@ private def amdGlobalSiteToJson (g : AmdGlobalSiteResult) : String :=
   ] ++ "}"
 
 private def amdParamSiteToJson (p : AmdParamSiteResult) : String :=
+  let kindStr := match p.kind with | .load => "load" | .store => "store" | .atomic => "atomic"
   "{" ++ String.intercalate "," [
     s!"\"pc\":{p.pc}",
     s!"\"opcode\":{jsonStr p.opcode}",
+    s!"\"kind\":{jsonStr kindStr}",
     s!"\"width\":{jsonStr (amdWidthStr p.width)}",
     s!"\"is_store\":{p.isStore}",
     s!"\"offset\":{p.offset}",
