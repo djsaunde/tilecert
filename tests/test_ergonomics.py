@@ -252,7 +252,7 @@ def _run_action_audit_step(tmp_path: Path, env_overrides: dict) -> tuple[subproc
         "INPUT_ARCH": "auto",
         "INPUT_BASELINE": "",
         "INPUT_SARIF_OUTPUT": str(tmp_path / "action.sarif"),
-        "INPUT_VERSION": "v0.1.0",
+        "INPUT_VERSION": "v0.2.0",
         "INPUT_SUGGEST_FIX": "true",
         "INPUT_STRICT": "false",
         "INPUT_HOT_ONLY": "false",
@@ -374,6 +374,8 @@ def test_compiler_discovery_respects_sdk_env_vars(tmp_path: Path, monkeypatch) -
     hipcc_bin = fake_rocm / "bin" / "hipcc"
     nvcc_bin.write_text("#!/bin/sh\n")
     hipcc_bin.write_text("#!/bin/sh\n")
+    nvcc_bin.chmod(0o755)
+    hipcc_bin.chmod(0o755)
 
     monkeypatch.setenv("CUDA_HOME", str(fake_cuda))
     monkeypatch.setenv("ROCM_PATH", str(fake_rocm))

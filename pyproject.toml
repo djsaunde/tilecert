@@ -4,25 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tilecert"
-version = "0.1.0"
-description = "Lean 4 verifier and layout auto-rewriter for GPU memory layouts, swizzles, bank conflicts, NVPTX, and AMDGPU kernels"
+version = "0.2.0"
+description = "Lean 4 verifier and layout auto-rewriter for GPU memory layouts, swizzles, bank conflicts, NVPTX, AMDGPU, and Triton/Gluon TTGIR kernels"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.11"
+requires-python = ">=3.10"
 dependencies = []
-keywords = ["lean4", "gpu", "cuda", "rocm", "cute", "ptx", "amdgpu", "formal-verification"]
+keywords = ["lean4", "gpu", "cuda", "rocm", "cute", "ptx", "amdgpu", "triton", "formal-verification"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
+    "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Topic :: Software Development :: Compilers",
     "Topic :: Scientific/Engineering",
 ]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff==0.11.4", "pyyaml"]
 
 [project.urls]
 Homepage = "https://github.com/djsaunde/tilecert"

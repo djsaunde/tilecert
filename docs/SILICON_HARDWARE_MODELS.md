@@ -46,7 +46,7 @@ High-level CDNA4 summaries state that LDS doubled from 32 to 64 banks (`(addr / 
 
 ### Model Calibration: Shared-Memory / LDS Stores Count Distinct 32-Bit Words Per Bank
 
-Online CUDA guides and naive static checkers often claim only loads broadcast while same-word stores serialize. Live `ncu` and `rocprofv3` counters confirm all four GPUs count hardware bank conflicts strictly as distinct 32-bit words per bank for both loads and stores:
+Online CUDA guides and naive static checkers often claim only loads broadcast while same-word stores serialize. Live `ncu` and `rocprofv3` counters confirm all eight counter-profiled GPUs count hardware bank conflicts strictly as distinct 32-bit words per bank for both loads and stores:
 
 - `st.shared.u32 [0]` (all 32 lanes write word 0): **0 conflicts / 1 wavefront** on H100 & B200; `ds_write_b32 [0]`: **0 stall cycles** on MI300X & MI350X.
 - `st.shared.u8 [lane]` (4 lanes write distinct bytes of word 0) and `st.shared.u16 [lane * 2]` (2 lanes write distinct halves of word 0): **0 conflicts / 1 wavefront** on H100 & B200 (hardware byte-enable write-combining).
@@ -58,15 +58,15 @@ TileCert separates **hardware bank-conflict stalls** (`MaskedBankConflictFree` /
 
 As specified in the PTX ISA manual (and verified on H100 and B200), `ldmatrix.x1` and `stmatrix.x1` read pointer operands only from lanes `0..7` (1 phase), and `ldmatrix.x2` reads only from lanes `0..15` (2 phases). Passing worst-case conflicting addresses in unused lanes `8..31` (or `16..31`) produces **0 bank conflicts and 1 (or 2) wavefronts**, which static 32-lane checkers must respect to avoid false positives.
 
-### Calibration Finding: Blackwell Family (`B200 sm_100a`, `B300 sm_103a`, `RTX 5090 sm_120`) TMA Direction Matrix & PTX 8.8 256-Bit Global-Only Rule
+### Calibration Finding: Blackwell Family (`B200 sm_100a`, `B300 sm_103a`, `RTX PRO 6000 sm_120a`, `RTX 5090 sm_120`, `GB10 sm_121a`) TMA Direction Matrix & PTX 8.8 256-Bit Global-Only Rule
 
-Live execution across all three Blackwell silicon variants — **B200** (`cc 10.0`, 148 SMs, 228 KiB SMEM), **B300 SXM6 AC** (`cc 10.3`, 148 SMs, 228 KiB SMEM), and **GeForce RTX 5090** (`cc 12.0`, 170 SMs, 100 KiB SMEM) — established three architectural ground truths:
+Live execution across all five Blackwell silicon variants — **B200** (`cc 10.0`, 148 SMs, 228 KiB SMEM), **B300 SXM6 AC** (`cc 10.3`, 148 SMs, 228 KiB SMEM), **RTX PRO 6000** (`cc 12.0`, 188 SMs, 100 KiB SMEM), **GeForce RTX 5090** (`cc 12.0`, 170 SMs, 100 KiB SMEM), and **GB10** (`cc 12.1`, 48 SMs, 100 KiB SMEM) — established three architectural ground truths:
 
-- **Complete 7-mode `CUtensorMapSwizzle` Load vs. Store matrix (identical on B200, B300, and RTX 5090):**
+- **Complete 7-mode `CUtensorMapSwizzle` Load vs. Store matrix (identical across all five Blackwell SKUs):**
   - `NONE` (`0`), `32B` (`1`), `64B` (`2`), `128B` (`3`): **Load & Store**, `Swizzle<0..3, 4, 3>` (`0 / 256` word mismatches).
   - `128B_ATOM_32B` (`4`): **Load & Store**, `Swizzle<2, 5, 2>` (`0 / 256` word mismatches).
   - **`128B_ATOM_32B_FLIP_8B` (`5`)**: **Load-only!** TMA Load succeeds with `0 / 256` mismatches (`Swizzle<2, 5, 2>(x) ^ (((x >> 7) & 1) << 3)`), while TMA Store traps with `cudaErrorIllegalInstruction (715)` on B200 and B300.
-  - **`128B_ATOM_64B` (`6`)**: **Store-only!** TMA Store succeeds with **`0 / 256` mismatches vs. `Swizzle<1, 6, 1>`** (and `192 / 256` mismatches vs. `Swizzle<2, 6, 2>`, leading to upstream fix [NVIDIA/cutlass#3996](https://github.com/NVIDIA/cutlass/pull/3996)), while TMA Load traps with `cudaErrorIllegalInstruction (715)` on all three Blackwell GPUs.
+  - **`128B_ATOM_64B` (`6`)**: **Store-only!** TMA Store succeeds with **`0 / 256` mismatches vs. `Swizzle<1, 6, 1>`** (and `192 / 256` mismatches vs. `Swizzle<2, 6, 2>`, leading to upstream fix [NVIDIA/cutlass#3996](https://github.com/NVIDIA/cutlass/pull/3996)), while TMA Load traps with `cudaErrorIllegalInstruction (715)` on all five Blackwell GPUs.
   - Formalized in `TmaHwSwizzle`, `ValidTmaHwDirection`, `ValidTmaDirection`, `sm100Sw128_64BBytes := ⟨1, 6, 1⟩`, `sm103_arch_invariants`, and `sm120_arch_invariants` ([Swizzle.lean](../TileCert/Swizzle.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean)).
 - **PTX 8.8 256-bit vector load/store (`.v8.u32` / `.v4.b64`) is `.global`-only across all Blackwell targets:**
   - `ptxas` (CUDA 12.9.1) accepts `ld.global.v8.u32` and `ld.global.v4.b64` on `sm_100a`, `sm_103a`, and `sm_120` (and rejects them on `sm_80`, `sm_86`, `sm_89`).
@@ -84,7 +84,7 @@ Matching documented CDNA cache hierarchy on both MI300X and MI350X, `TCP_TCC_REA
 
 ---
 
-## Complete 88-Kernel Silicon Concordance Tables
+## Reference Silicon Concordance Tables (H100 / B200 / MI300X / MI350X — 88 Kernels)
 
 ### NVIDIA Hopper H100 (`sm_90a`) & Blackwell B200 (`sm_100a`) — 44 / 44 Exact
 
@@ -147,7 +147,7 @@ Matching documented CDNA cache hierarchy on both MI300X and MI350X, `TCP_TCC_REA
 ## Reproducing Locally & on Live GPUs
 
 ```bash
-# Replay all 88 captured silicon kernels against compiled Lean 4 `tilecert-oracle` on CPU
+# Replay all 170 captured silicon kernel checks against compiled Lean 4 `tilecert-oracle` on CPU
 .venv/bin/pytest -v -k silicon_concordance_exact
 
 # Re-run live NVIDIA H100 / B200 capture via Modal + Nsight Compute

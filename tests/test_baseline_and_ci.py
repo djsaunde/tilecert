@@ -765,11 +765,11 @@ def test_release_workflow_yaml_valid_and_complete():
         assert isinstance(triggers, dict)
         assert "push" in triggers and "v*.*.*" in triggers["push"]["tags"]
         assert "workflow_dispatch" in triggers
-        assert parsed["permissions"]["contents"] == "write"
+        assert parsed["permissions"]["contents"] == "read"
         jobs = parsed["jobs"]
-        assert len(jobs) >= 1
-        job = next(iter(jobs.values()))
-        assert job["runs-on"] == "ubuntu-22.04"
+        assert "build" in jobs and "publish" in jobs
+        assert jobs["build"]["runs-on"] == "ubuntu-22.04"
+        assert jobs["publish"]["permissions"]["contents"] == "write"
 
 
 def test_action_yml_valid_and_complete():
@@ -808,7 +808,7 @@ def test_action_yml_valid_and_complete():
         assert inputs["arch"]["default"] == "auto"
         assert inputs["sarif-output"]["default"] == "tilecert.sarif"
         assert inputs["upload-sarif"]["default"] == "false"
-        assert inputs["version"]["default"] == "v0.1.0"
+        assert inputs["version"]["default"] == "v0.2.0"
         assert inputs["first-party-only"]["default"] == "true"
         assert inputs["hot-only"]["default"] == "true"
         assert inputs["fail-on-findings"]["default"] == "true"

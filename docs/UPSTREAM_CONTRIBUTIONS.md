@@ -1,6 +1,6 @@
 # Upstream Contributions
 
-Pull requests and issues filed from TileCert audits across CUDA, HIP, CuTe, and Triton codebases. Status is current as of 2026-12-11.
+Pull requests and issues filed from TileCert audits across CUDA, HIP, CuTe, and Triton codebases. Status is current as of 2026-12-12.
 
 | Repo | PR / Issue | Status | What it fixes |
 |---|---|---|---|
@@ -49,5 +49,5 @@ Pull requests and issues filed from TileCert audits across CUDA, HIP, CuTe, and 
 | `HazyResearch/HipKittens` | [#103](https://github.com/HazyResearch/HipKittens/pull/103) | Open | Use 2D indexing for `st_subtile` in CDNA3 shared tile maps to prevent sibling subtile clobbers |
 | `NVlabs/CuTe` | [#8](https://github.com/NVlabs/CuTe/pull/8) | Open | Reject non-integer `F2` gaps before `_coalesce_z` in `left_inverse` |
 | `NVlabs/CuTe` | [#9](https://github.com/NVlabs/CuTe/issues/9) | Open (issue) | Spec edge case in `F2` layout composition and inverse |
-| `NVIDIA/cutlass` | [#3988](https://github.com/NVIDIA/cutlass/pull/3988) | Closed | PyCuTe `shiftr`/`shiftl` infinite recursion when `shift == 0` |
+| `NVIDIA/cutlass` | [#3988](https://github.com/NVIDIA/cutlass/pull/3988) | Closed | Fix PyCuTe `shiftr`/`shiftl` infinite recursion when `shift == 0` |
 | `NVIDIA/TensorRT-LLM` | [#23689](https://github.com/NVIDIA/TensorRT-LLM/pull/23689) | Closed | Vectorize SMEM reduction store in `dsv3RouterGemm` |

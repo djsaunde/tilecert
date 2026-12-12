@@ -15,7 +15,10 @@ on:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
 
 jobs:
   verify:
@@ -27,7 +30,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq clang llvm shellcheck
-          python3 -m pip install --break-system-packages pytest ruff
+          python3 -m pip install --break-system-packages pytest 'ruff==0.11.4' pyyaml
 
       - name: Lint Python, Lean hygiene & shell wrappers
         run: |
@@ -52,9 +55,9 @@ jobs:
         uses: actions/cache@v5
         with:
           path: .lake/build
-          key: lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean', 'TileCert/**/*.lean', 'TileCertCLI.lean', 'Main.lean') }}
+          key: lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'lake-manifest.json', 'TileCert.lean', 'TileCert/**/*.lean', 'TileCertCLI.lean', 'Main.lean') }}
           restore-keys: |
-            lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.lean') }}
+            lake-build-${{ runner.os }}-${{ hashFiles('lean-toolchain', 'lakefile.toml', 'lake-manifest.json') }}
 
       - name: Build Lean 4 library & native CLIs (zero warnings)
         run: |
@@ -170,13 +173,21 @@ jobs:
           sarif-output: /tmp/tc_action_smoke/baseline.sarif
 
       - name: Verify GitHub Action smoke outputs
+        env:
+          CLEAN_PASSED: ${{ steps.action-clean.outputs.passed }}
+          CLEAN_NEW: ${{ steps.action-clean.outputs.new-findings }}
+          CONFLICT_PASSED: ${{ steps.action-conflict.outputs.passed }}
+          CONFLICT_NEW: ${{ steps.action-conflict.outputs.new-findings }}
+          BASELINE_PASSED: ${{ steps.action-baseline.outputs.passed }}
+          BASELINE_NEW: ${{ steps.action-baseline.outputs.new-findings }}
+          BASELINE_UNCHANGED: ${{ steps.action-baseline.outputs.unchanged-findings }}
         run: |
-          test "${{ steps.action-clean.outputs.passed }}" = "true"
-          test "${{ steps.action-clean.outputs.new-findings }}" = "0"
+          test "$CLEAN_PASSED" = "true"
+          test "$CLEAN_NEW" = "0"
           test -s /tmp/tc_action_smoke/clean.sarif
-          test "${{ steps.action-conflict.outputs.passed }}" = "false"
-          test "${{ steps.action-conflict.outputs.new-findings }}" -ge 1
+          test "$CONFLICT_PASSED" = "false"
+          test "$CONFLICT_NEW" -ge 1
           test -s /tmp/tc_action_smoke/baseline.json
-          test "${{ steps.action-baseline.outputs.passed }}" = "true"
-          test "${{ steps.action-baseline.outputs.new-findings }}" = "0"
-          test "${{ steps.action-baseline.outputs.unchanged-findings }}" -ge 1
+          test "$BASELINE_PASSED" = "true"
+          test "$BASELINE_NEW" = "0"
+          test "$BASELINE_UNCHANGED" -ge 1

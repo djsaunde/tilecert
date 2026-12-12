@@ -7,24 +7,29 @@ import argparse
 import json
 import os
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
+from tilecert import __version__
+
 BASELINE_SCHEMA_VERSION = 1
-DEFAULT_TOOL_VERSION = "0.1.0"
+DEFAULT_TOOL_VERSION = __version__
 
 _RULES: Dict[str, Tuple[str, str, str]] = {
-    "bank_conflict":    ("tilecert/bank-conflict",    "warning", "Shared-memory / LDS bank conflict"),
-    "bounds_violation": ("tilecert/bounds-violation", "error",   "Shared-memory / LDS out-of-bounds access"),
-    "uninit_read":      ("tilecert/uninit-read",      "error",   "Read from uninitialized shared memory / LDS"),
-    "alignment_trap":   ("tilecert/alignment-trap",   "error",   "Misaligned shared-memory / LDS vector access"),
-    "write_race":       ("tilecert/write-race",       "error",   "Intra-warp / wavefront write-write data race"),
-    "tmem_error":       ("tilecert/tmem-error",       "error",   "Blackwell tcgen05 TMEM packing or column-bounds error"),
-    "invalid_swizzle":  ("tilecert/invalid-swizzle",  "error",   "Invalid shared-memory swizzle or layout encoding"),
-    "smem_limit":       ("tilecert/smem-limit",       "error",   "Static shared-memory / LDS exceeds hardware capacity"),
-    "arch_error":       ("tilecert/arch-error",       "error",   "Instruction unsupported on target GPU architecture"),
-    "kernel_error":     ("tilecert/kernel-error",     "error",   "TileCert kernel memory-layout error"),
+    "bank_conflict":            ("tilecert/bank-conflict",            "warning", "Shared-memory / LDS bank conflict"),
+    "parametric_bank_conflict": ("tilecert/parametric-bank-conflict", "warning", "Parametric shared-memory / LDS bank conflict across symbolic parameter values"),
+    "parametric_grid_failure":  ("tilecert/parametric-grid-failure",  "error",   "Parametric swizzle grid verification failure"),
+    "bounds_violation":         ("tilecert/bounds-violation",         "error",   "Shared-memory / LDS out-of-bounds access"),
+    "uninit_read":              ("tilecert/uninit-read",              "error",   "Read from uninitialized shared memory / LDS"),
+    "alignment_trap":           ("tilecert/alignment-trap",           "error",   "Misaligned shared-memory / LDS vector access"),
+    "write_race":               ("tilecert/write-race",               "error",   "Intra-warp / wavefront write-write data race"),
+    "tmem_error":               ("tilecert/tmem-error",               "error",   "Blackwell tcgen05 TMEM packing or column-bounds error"),
+    "invalid_swizzle":          ("tilecert/invalid-swizzle",          "error",   "Invalid shared-memory swizzle or layout encoding"),
+    "smem_limit":               ("tilecert/smem-limit",               "error",   "Static shared-memory / LDS exceeds hardware capacity"),
+    "arch_error":               ("tilecert/arch-error",               "error",   "Instruction unsupported on target GPU architecture"),
+    "kernel_error":             ("tilecert/kernel-error",             "error",   "TileCert kernel memory-layout error"),
 }
 
 
@@ -87,6 +92,10 @@ def _site_sig(site: Dict[str, Any]) -> str:
     return ":".join(parts) or "site"
 
 
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
 def _finding(
     kernel: str,
     category: str,
@@ -108,10 +117,10 @@ def _finding(
         "site_sig": sig,
         "message": msg,
         "source_file": _norm_path(source_file),
-        "source_line": int(source_line) if isinstance(source_line, int) and source_line > 0 else None,
+        "source_line": int(source_line) if _is_int(source_line) and source_line > 0 else None,
         "impact_tier": impact_tier or None,
     }
-    if isinstance(pc, int):
+    if _is_int(pc):
         out["pc"] = pc
     return out
 
@@ -138,7 +147,7 @@ def _extract_kernel(
         sf = s.get("source_file") or src
         sl = s.get("source_line")
         tier = s.get("impact_tier")
-        pc = s.get("pc") if isinstance(s.get("pc"), int) else None
+        pc = s.get("pc") if _is_int(s.get("pc")) else None
 
         mw = _to_int(s.get("max_way"), 1)
         stalls = max(
@@ -147,9 +156,9 @@ def _extract_kernel(
             _to_int(s.get("excess_wavefronts")),
             _to_int(s.get("excess_stall_cycles")),
         )
-        if mw > 1 or stalls > 0 or s.get("bank_conflict_free") is False:
+        if (mw > 1 or stalls > 0 or s.get("bank_conflict_free") is False) and tier != "likely-ptxas-fused":
             if not (hot_only and s.get("in_loop") is False):
-                fix_txt = fixes_map.get((kname, pc, op)) or fixes_map.get((kname, None, op))
+                fix_txt = fixes_map.get((kname, pc, op)) if pc is not None else fixes_map.get((kname, None, op))
                 fix_sfx = f" | suggested fix: {fix_txt}" if fix_txt else ""
                 out.append(_finding(kname, "bank_conflict", op, sig,
                     f"[{kname}] {mw}-way bank conflict at `{op}` (stalls={stalls}){fix_sfx}",
@@ -185,6 +194,42 @@ def _extract_kernel(
             if pc is not None:
                 emitted_pcs.add(("write_race", pc))
 
+    for ps in k.get("parametric_sites") or []:
+        if not isinstance(ps, dict):
+            continue
+        if (
+            ps.get("verdict") == "ALWAYS_CONFLICT"
+            and ps.get("periodicity_proved", True)
+            and ps.get("kind") != "atomic"
+        ):
+            if hot_only and ps.get("in_loop") is False:
+                continue
+            op = str(ps.get("opcode") or "")
+            p_lbl = str(ps.get("param_name") or "param")
+            if ps.get("param2_name"):
+                p_lbl = f"{p_lbl},{ps['param2_name']}"
+            sf = ps.get("source_file") or src
+            sl = ps.get("source_line")
+            pc = ps.get("pc") if _is_int(ps.get("pc")) else None
+            ww = _to_int(ps.get("worst_way"), 2)
+            ab = ps.get("access_bytes")
+            sig_parts = [_norm_path(sf)] if _norm_path(sf) else []
+            sig_parts.append(f"param={p_lbl}")
+            if ab:
+                sig_parts.append(f"b={ab}")
+            psig = ":".join(sig_parts)
+            precond = str(ps.get("precondition") or "ALWAYS_CONFLICT")
+            out.append(_finding(
+                kname,
+                "parametric_bank_conflict",
+                op,
+                psig,
+                f"[{kname}] parametric {ww}-way ALWAYS_CONFLICT at `{op}` (param={p_lbl}, {precond})",
+                source_file=sf,
+                source_line=sl,
+                pc=pc,
+            ))
+
     if k.get("tmem_bounds_ok") is False:
         out.append(_finding(kname, "tmem_error", "tcgen05", "tmem_bounds",
             f"[{kname}] TMEM column bounds violation", source_file=src))
@@ -211,6 +256,8 @@ def _extract_kernel(
 def _extract_ttgir(report: Dict[str, Any], default_src: Optional[str]) -> List[Dict[str, Any]]:
     src = _norm_path(report.get("source") or default_src)
     out: List[Dict[str, Any]] = []
+    emitted_invalid_encs: set[str] = set()
+    emitted_invalid_lines: set[int] = set()
     for a in report.get("shared_allocs") or []:
         if not isinstance(a, dict):
             continue
@@ -218,11 +265,14 @@ def _extract_ttgir(report: Dict[str, Any], default_src: Optional[str]) -> List[D
         enc = str(a.get("encoding_name") or a.get("encoding_kind") or "shared_alloc")
         shape = a.get("shape_per_cta") or a.get("shape") or []
         sig = f"{enc}:shape={shape}"
-        ln = a.get("line") if isinstance(a.get("line"), int) else None
+        ln = a.get("line") if _is_int(a.get("line")) else None
         if a.get("valid") is False:
             out.append(_finding(kname, "invalid_swizzle", enc, sig,
                 f"[{kname}] invalid TTGIR shared encoding `{enc}` (shape={shape})",
                 source_file=src, source_line=ln))
+            emitted_invalid_encs.add(enc)
+            if ln is not None:
+                emitted_invalid_lines.add(ln)
         elif a.get("bank_conflict_free") is False:
             stalls = _to_int(a.get("stall_metric"))
             out.append(_finding(kname, "bank_conflict", enc, sig,
@@ -235,12 +285,20 @@ def _extract_ttgir(report: Dict[str, Any], default_src: Optional[str]) -> List[D
             kname = str(t.get("kernel") or "<ttgir>")
             enc = str(t.get("encoding_name") or "tmem_alloc")
             shape = t.get("shape") or []
-            ln = t.get("line") if isinstance(t.get("line"), int) else None
+            ln = t.get("line") if _is_int(t.get("line")) else None
             out.append(_finding(kname, "tmem_error", enc, f"{enc}:shape={shape}",
                 f"[{kname}] invalid TTGIR TMEM allocation `{enc}` (shape={shape})",
                 source_file=src, source_line=ln))
+            emitted_invalid_encs.add(enc)
+            if ln is not None:
+                emitted_invalid_lines.add(ln)
     for err in report.get("errors") or []:
         msg = str(err)
+        m_ln = re.search(r"\bline (\d+)\b", msg)
+        if m_ln and int(m_ln.group(1)) in emitted_invalid_lines:
+            continue
+        if any(enc and enc in msg for enc in emitted_invalid_encs):
+            continue
         cat = _classify_err(msg)
         sig = re.sub(r"\bline \d+\b", "line *", msg).strip()
         out.append(_finding("<ttgir>", cat, "ttgir", sig, msg, source_file=src))
@@ -255,7 +313,7 @@ def _index_suggested_fixes(report: Dict[str, Any]) -> Dict[Tuple[str, Optional[i
         kn = str(fx.get("kernel") or "")
         op = str(fx.get("opcode") or "")
         fix_str = str(fx.get("fix") or "")
-        pc = fx.get("pc") if isinstance(fx.get("pc"), int) else None
+        pc = fx.get("pc") if _is_int(fx.get("pc")) else None
         if kn and fix_str:
             fixes[(kn, pc, op)] = fix_str
             fixes.setdefault((kn, None, op), fix_str)
@@ -306,6 +364,21 @@ def extract_findings(
         ]
     if report.get("isa") == "ttgir" or "shared_allocs" in report or "tmem_allocs" in report:
         return _extract_ttgir(report, report.get("source") or report.get("source_file"))
+    if "verified" in report and ("mode" in report or "counterexample" in report or "points_checked" in report):
+        if report.get("verified") is False:
+            src = report.get("source") or report.get("source_file") or "tilecert-grid.json"
+            ce = report.get("counterexample")
+            if isinstance(ce, dict):
+                sig = f"n={ce.get('param_n')}:{ce.get('swizzle')}:row={ce.get('row_bytes')}"
+                msg = (
+                    f"parametric grid counterexample at param_n={ce.get('param_n')} "
+                    f"{ce.get('swizzle')} (row={ce.get('row_bytes')}B): {ce.get('reason')}"
+                )
+            else:
+                msg = str(report.get("error") or "parametric grid verification failed")
+                sig = msg.strip()
+            return [_finding("<parametric-grid>", "parametric_grid_failure", "swizzle-grid", sig, msg, source_file=src, source_line=1)]
+        return []
     if isinstance(report.get("kernels"), list):
         src = report.get("source") or report.get("source_file")
         fixes_map = _index_suggested_fixes(report)
@@ -313,6 +386,10 @@ def extract_findings(
         for k in report["kernels"]:
             if isinstance(k, dict):
                 out.extend(_extract_kernel(k, src, hot_only=hot_only, fixes_by_site=fixes_map))
+        for err in report.get("errors") or []:
+            msg = str(err)
+            cat = _classify_err(msg)
+            out.append(_finding("<file>", cat, "", msg.strip(), msg, source_file=src))
         return out
     if "name" in report or "smem_site_reports" in report or "lds_site_reports" in report:
         return _extract_kernel(report, report.get("source") or report.get("source_file"), hot_only=hot_only, fixes_by_site=_index_suggested_fixes(report))
@@ -369,13 +446,24 @@ def load_baseline(path: Union[str, os.PathLike[str]]) -> Any:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _sanitize_sarif_uri(raw: Optional[str]) -> str:
+    if not raw:
+        return "unknown"
+    cleaned = re.sub(r"[<>]", "", str(raw)).strip()
+    return cleaned or "unknown"
+
+
 def findings_to_sarif(findings: Sequence[Dict[str, Any]], tool_version: str = DEFAULT_TOOL_VERSION) -> Dict[str, Any]:
-    rules = [{"id": rid, "shortDescription": {"text": desc}} for rid, _, desc in _RULES.values()]
+    rules = [
+        {"id": rid, "shortDescription": {"text": desc}, "defaultConfiguration": {"level": level}}
+        for rid, level, desc in _RULES.values()
+    ]
     results: List[Dict[str, Any]] = []
     for f in findings:
         rid, level, _ = _RULES.get(f.get("category", "kernel_error"), _RULES["kernel_error"])
-        phys: Dict[str, Any] = {"artifactLocation": {"uri": f.get("source_file") or f.get("kernel_name") or "unknown"}}
-        if isinstance(f.get("source_line"), int) and f["source_line"] > 0:
+        uri = _sanitize_sarif_uri(f.get("source_file") or f.get("kernel_name"))
+        phys: Dict[str, Any] = {"artifactLocation": {"uri": uri}}
+        if _is_int(f.get("source_line")) and f["source_line"] > 0:
             phys["region"] = {"startLine": f["source_line"]}
         res: Dict[str, Any] = {
             "ruleId": rid,
@@ -409,25 +497,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p.add_argument("--sarif", default=None, help="Write SARIF 2.1.0 output for new findings")
     p.add_argument("--json", dest="json_out", default=None, help="Write diff summary JSON")
     p.add_argument("--write-baseline", default=None, help="Write canonical baseline JSON and exit 0")
+    p.add_argument("--hot-only", action="store_true", help="Only include loop-hot bank conflicts")
     p.add_argument("--tool-version", default=DEFAULT_TOOL_VERSION)
     args = p.parse_args(argv)
 
-    cur_data = [load_baseline(fp) for fp in args.current]
-    if args.write_baseline:
-        doc = write_baseline(cur_data, args.write_baseline)
-        print(f"Wrote baseline ({len(doc['findings'])} findings) to {args.write_baseline}")
-        return 0
+    try:
+        cur_data = [load_baseline(fp) for fp in args.current]
+        if args.write_baseline:
+            doc = write_baseline(cur_data, args.write_baseline, hot_only=args.hot_only)
+            print(f"Wrote baseline ({len(doc['findings'])} findings) to {args.write_baseline}")
+            return 0
 
-    base_data = load_baseline(args.baseline) if args.baseline else {"findings": []}
-    diff = diff_against_baseline(cur_data, base_data)
-    if args.sarif:
-        sp = Path(args.sarif)
-        sp.parent.mkdir(parents=True, exist_ok=True)
-        sp.write_text(json.dumps(findings_to_sarif(diff["new_findings"], args.tool_version), indent=2) + "\n", encoding="utf-8")
-    if args.json_out:
-        jp = Path(args.json_out)
-        jp.parent.mkdir(parents=True, exist_ok=True)
-        jp.write_text(json.dumps(diff, indent=2) + "\n", encoding="utf-8")
+        base_data = load_baseline(args.baseline) if args.baseline else {"findings": []}
+        diff = diff_against_baseline(cur_data, base_data, hot_only=args.hot_only)
+        if args.sarif:
+            sp = Path(args.sarif)
+            sp.parent.mkdir(parents=True, exist_ok=True)
+            sp.write_text(json.dumps(findings_to_sarif(diff["new_findings"], args.tool_version), indent=2) + "\n", encoding="utf-8")
+        if args.json_out:
+            jp = Path(args.json_out)
+            jp.parent.mkdir(parents=True, exist_ok=True)
+            jp.write_text(json.dumps(diff, indent=2) + "\n", encoding="utf-8")
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
 
     status = "PASS" if diff["passed"] else "FAIL"
     print(f"BASELINE {status}: new={len(diff['new_findings'])} resolved={len(diff['resolved_findings'])} unchanged={diff['unchanged_count']}")

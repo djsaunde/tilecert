@@ -8,19 +8,19 @@ A native Lean 4 binary (`tilecert-lean`, built on Lean `v4.36.0` using `Init` an
 
 ### CLI
 
-Download the prebuilt Linux x86_64 binary from the [v0.1.0 release](https://github.com/djsaunde/tilecert/releases/tag/v0.1.0):
+Download the prebuilt Linux x86_64 binary from the [v0.2.0 release](https://github.com/djsaunde/tilecert/releases/tag/v0.2.0):
 
 ```bash
-curl -fsSLO https://github.com/djsaunde/tilecert/releases/download/v0.1.0/tilecert-lean-linux-x86_64.tar.gz
+curl -fsSLO https://github.com/djsaunde/tilecert/releases/download/v0.2.0/tilecert-lean-linux-x86_64.tar.gz
 tar -xzf tilecert-lean-linux-x86_64.tar.gz
 ./tilecert-lean audit-ptx kernel.ptx --arch sm_90a --suggest-fix --emit-cert Cert.lean
 ```
 
-Or build from source (requires Lean 4) and install the optional Python wrapper:
+Or build from source (requires Lean 4 via `elan`) and install the optional Python CLI wrapper:
 
 ```bash
 LEAN_NUM_THREADS=2 lake build
-uv pip install --python .venv/bin/python --no-deps -e .
+python3 -m venv .venv && .venv/bin/pip install --no-deps -e .
 ```
 
 ```bash
@@ -47,7 +47,19 @@ lake env lean Cert.lean
 .venv/bin/tilecert optimize-parametric --kind gf2 --arch cdna3And4 --width b128 --min-log-row 8 --max-log-row 10 --out-hpp gf2.hpp
 ```
 
-During `tilecert audit`, runtime-parameterized sites (`ld.param` in PTX, `s_load_dword*` kernargs in AMDGPU) are analyzed automatically: `CONDITIONAL_BCF` prints the exact conflict-free precondition (e.g. `stride % 8 == 4`), while proved `ALWAYS_CONFLICT` sites count toward conflicts and fail `--fail-on-conflict`. Any `.tilecert-grid.json` (or `tilecert-grid.json`) in the audited directory is also verified automatically.
+During `tilecert audit`, runtime-parameterized sites (`ld.param` in PTX, `s_load_dword*` kernargs in AMDGPU) are analyzed automatically: `CONDITIONAL_BCF` prints the exact conflict-free precondition (e.g. `stride % 8 == 4`), while proved `ALWAYS_CONFLICT` sites count toward conflicts and fail `--fail-on-conflict`. Pass `--assume name=val` or `--assume name%mod=0` to supply known runtime constraints.
+
+```text
+[WARN] kernel.ptx :: tile_load (sm_90a) sites=2/2 param=1 conflicts=1 errors=0
+  CONFLICT pc=14 ld.shared.v4.b32 (kernel.cu:42) maxWay=8 -> FIX: Swizzle<3, 4, 3> (0 conflicts, proved)
+  PARAM pc=28 ld.shared.b32 param=stride verdict=CONDITIONAL_BCF precondition: stride % 32 != 0 (worst=32-way @ stride=0)
+```
+
+Any `.tilecert-grid.json` (or `tilecert-grid.json`) in the audited directory is also verified automatically:
+
+```json
+{ "mode": "swizzle-grid", "arch": "sm90", "width": "b128", "elem_bytes": 2, "min_log_row": 7, "max_log_row": 11 }
+```
 
 ### GitHub Action
 
@@ -57,10 +69,9 @@ Drop TileCert into a workflow to audit `.ptx`, AMDGPU `.s`, `.ttgir`, `.cu`/`.hi
 - uses: djsaunde/tilecert@v0
   with:
     files: 'build/**/*.ptx build/**/*.s build/**/*.ttgir'
-    arch: sm_90a
 ```
 
-By default, the action checks first-party code and hot loops, emits inline PR annotations, and writes a job summary table. On existing repos, you can snapshot current findings with `save-baseline: tilecert-baseline.json` (and `fail-on-findings: 'false'`), then pass `baseline: tilecert-baseline.json` so CI only fails on newly introduced issues. Set `upload-sarif: 'true'` if your workflow grants `security-events: write`.
+By default, `arch` is `auto` (detects `.target` in PTX, defaults to `gfx950` for `.s`, or pass e.g. `arch: sm_90a` when auditing a single architecture). The action checks first-party code and hot loops, emits inline PR annotations, and writes a job summary table. On existing repos, you can snapshot current findings with `save-baseline: tilecert-baseline.json` (and `fail-on-findings: 'false'`), then pass `baseline: tilecert-baseline.json` so CI only fails on newly introduced issues. Set `upload-sarif: 'true'` if your workflow grants `security-events: write`.
 
 ## Modules
 
@@ -82,7 +93,7 @@ The unproved TCB consists of the text parsers and CFG slicers (`PtxIsa`, `AmdIsa
 
 ## Validation
 
-Hardware models are checked against `ncu` and `rocprofv3` counter captures on A100, A10G, L40S, H100, B200, B300, MI300X, MI350X, RTX 5090 (`sm_120`), and GB10 (`sm_121a`) ([docs/SILICON_HARDWARE_MODELS.md](docs/SILICON_HARDWARE_MODELS.md)), and differential-tested against PyCuTe, host C++20 CUTLASS, and Triton C++. Upstream bug reports and fixes are listed in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
+Hardware models are checked against `ncu` and `rocprofv3` counter captures on A100, A10G, L40S, H100, B200, B300, RTX PRO 6000 (`sm_120a`), RTX 5090 (`sm_120`), GB10 (`sm_121a`), MI300X, and MI350X ([docs/SILICON_HARDWARE_MODELS.md](docs/SILICON_HARDWARE_MODELS.md)), and differential-tested against PyCuTe, host C++20 CUTLASS, and Triton C++. Upstream bug reports and fixes are listed in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Build and test
 
@@ -93,7 +104,7 @@ make build && make test && make oracles
 ## References
 
 - Cris Cecka (NVIDIA), [*CuTe Layout Representation and Algebra* (`arXiv:2603.02298v2`)](https://arxiv.org/abs/2603.02298)
-- Luk Koska, Tom Koska, and Ben Koska, [*Formalizing PTX in Lean to Prove GPU Kernel Correctness* (`arXiv:2611.04447v1`)](https://arxiv.org/html/2611.04447v1)
+- Luk Koska, Tom Koska, and Ben Koska, [*Formalizing PTX in Lean to Prove GPU Kernel Correctness* (`arXiv:2611.04447v1`)](https://arxiv.org/abs/2611.04447v1)
 - Tacit Research, [*Optimizing beyond the compiler with kernel-checked equivalence proofs*](https://tacitresearch.com/blog/proved-faster-machine-code/)
 - Gregory Blike et al., [*A Modular Static Cost Analysis for GPU Warp-Level Parallelism* (Pico, POPL 2026)](https://doi.org/10.1145/3776693)
 - TensorLean (Columbia and CertiK), [*TensorLean: Formal Verification of Production GPU Kernels* (`arXiv:2612.05654`)](https://arxiv.org/abs/2612.05654) ([GitHub](https://github.com/TensorLean/TensorLean))

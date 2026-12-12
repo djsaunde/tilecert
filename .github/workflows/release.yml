@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build-and-release:
-    name: Build & Release tilecert-lean (linux-x86_64)
+  build:
+    name: Build & Verify tilecert-lean (linux-x86_64)
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout repository
@@ -19,11 +19,20 @@ jobs:
 
       - name: Install elan & Lean toolchain
         run: |
-          curl -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
+          curl --proto '=https' --tlsv1.2 -sSf https://elan.lean-lang.org/elan-init.sh | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Build native Lean 4 binaries
-        run: LEAN_NUM_THREADS=2 lake build
+      - name: Build native Lean 4 binaries (zero warnings)
+        run: |
+          set -euo pipefail
+          LEAN_NUM_THREADS=2 lake build 2>&1 | tee /tmp/lake_build.log
+          if grep -E '(^| )warning:' /tmp/lake_build.log; then
+            echo "FAIL: lake build emitted warnings"
+            exit 1
+          fi
+
+      - name: Audit zero sorry / admit / axiom / native_decide & standard axioms
+        run: python3 scripts/check_lean_hygiene.py --axioms
 
       - name: Package tilecert-lean-linux-x86_64.tar.gz and SHA256SUMS.txt
         run: |
@@ -42,7 +51,10 @@ jobs:
           ls -lh dist/release
           cat dist/release/SHA256SUMS.txt
 
-      - name: Smoke-test packaged binary
+      - name: Smoke-test packaged binary & version consistency
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
         run: |
           set -euo pipefail
           SMOKE_DIR="$(mktemp -d)"
@@ -57,8 +69,23 @@ jobs:
             test -f ./README.md
             ldd ./tilecert-lean || true
             objdump -T ./tilecert-lean 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sort -Vu | tail -n 5 || true
-            ./tilecert-lean --version
-            ./tilecert-lean --help
+            VER_OUT="$(./tilecert-lean --version)"
+            echo "$VER_OUT"
+            if [[ "$REF_FULL" =~ ^refs/tags/v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+              TAG_VER="${REF_NAME#v}"
+              test "$VER_OUT" = "tilecert-lean ${TAG_VER}"
+            fi
+            ./tilecert-lean --help >/dev/null
+            ./tilecert-lean check-parametric --swizzle-grid --arch sm90 --width b128 --b-cap 3 --min-log-row 7 --max-log-row 10 --json | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("verified") is True, d
+          '
+            ./tilecert-lean optimize-parametric --kind swizzle --arch sm90 --width b128 --json | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)
+          assert d.get("verified") is True, d
+          '
             cat <<'PTX' > "$SMOKE_DIR/smoke.ptx"
           .version 8.0
           .target sm_90a
@@ -83,6 +110,22 @@ jobs:
           assert data["kernels"][0]["ok"] is True, data
           print("Smoke-test audit-ptx JSON OK:", data["kernels"][0]["name"])
           '
+            cat <<'AMD' > "$SMOKE_DIR/smoke.s"
+            .amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+            .globl smoke_amd
+          smoke_amd:
+            v_lshlrev_b32_e32 v3, 2, v0
+            ds_read_b32 v4, v3
+            s_endpgm
+          .Lfunc_end0:
+          AMD
+            ./tilecert-lean audit-amdgpu "$SMOKE_DIR/smoke.s" --json | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          assert data.get("isa") == "amdgpu", data
+          assert len(data.get("kernels", [])) == 1 and data["kernels"][0]["ok"] is True, data
+          print("Smoke-test audit-amdgpu JSON OK:", data["kernels"][0]["name"])
+          '
           )
 
       - name: Upload release bundle as workflow artifact
@@ -93,11 +136,25 @@ jobs:
             dist/release/tilecert-lean-linux-x86_64.tar.gz
             dist/release/SHA256SUMS.txt
 
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '.')
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: tilecert-lean-linux-x86_64
+          path: dist/release
+
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/release/tilecert-lean-linux-x86_64.tar.gz
             dist/release/SHA256SUMS.txt

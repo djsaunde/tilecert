@@ -25,7 +25,7 @@ repos:
         name: Lean 4 hygiene (no sorry / admit / native_decide / custom axiom)
         entry: python3 scripts/check_lean_hygiene.py
         language: system
-        files: ^(TileCert/.*|TileCertCLI|Main)\.lean$
+        files: ^(TileCert/.*|TileCert|TileCertCLI|Main)\.lean$
       - id: shell-syntax
         name: Shell wrapper syntax check (bash -n)
         entry: bash -n

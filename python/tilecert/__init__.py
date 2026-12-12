@@ -1,3 +1,4 @@
-"""TileCert: Formal GPU tile-layout, swizzle, bank-conflict, and NVPTX verifier."""
+"""TileCert: Formal GPU tile-layout, swizzle, bank-conflict, NVPTX, AMDGPU, and Triton TTGIR verifier."""
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
+__all__ = ["__version__"]

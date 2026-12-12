@@ -1,6 +1,7 @@
 LEAN_NUM_THREADS ?= 2
 PYTHON ?= $(shell if [ -x .venv/bin/python ]; then echo .venv/bin/python; else echo python3; fi)
 PYTEST ?= $(shell if [ -x .venv/bin/pytest ]; then echo .venv/bin/pytest; else echo pytest; fi)
+RUFF ?= $(shell if [ -x .venv/bin/ruff ]; then echo .venv/bin/ruff; else echo ruff; fi)
 
 .PHONY: build test test-fast lint oracles check clean
 
@@ -14,7 +15,7 @@ test-fast:
 	$(PYTEST) -q --no-lean-certs tests
 
 lint:
-	ruff check python/tilecert tests scripts
+	$(RUFF) check python/tilecert tests scripts
 	$(PYTHON) scripts/check_lean_hygiene.py
 	bash -n scripts/tilecert-nvcc scripts/tilecert-hipcc
 
@@ -40,7 +41,8 @@ oracles:
 		echo "Skipping oracle_triton_cpp.py (Triton toolkit not installed)"; \
 	fi
 
-check: build test oracles
+check: build lint test oracles
+	$(PYTHON) scripts/check_lean_hygiene.py --axioms
 
 clean:
 	lake clean

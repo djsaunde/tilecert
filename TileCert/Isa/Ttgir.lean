@@ -489,12 +489,22 @@ private def hasSubStr (s sub : String) : Bool :=
     `cuda:100`, `hip:gfx950`, `cdna3`, `cdna4`, etc.). -/
 def parseTtgirTarget? (s : String) : Option TtgirTarget :=
   let low := s.toLower
-  if hasSubStr low "950" || hasSubStr low "cdna4" || hasSubStr low "mi350" || hasSubStr low "mi355" then some .amdCdna4
-  else if hasSubStr low "942" || hasSubStr low "cdna3" || hasSubStr low "mi300" || hasSubStr low "hip" then some .amdCdna3
-  else if hasSubStr low "120" || hasSubStr low "121" || hasSubStr low "gb10" then some .nvidiaSm120
-  else if hasSubStr low "100" || hasSubStr low "103" || hasSubStr low "blackwell" then some .nvidiaSm100
-  else if hasSubStr low "90" || hasSubStr low "hopper" then some .nvidiaSm90
-  else if hasSubStr low "80" || hasSubStr low "86" || hasSubStr low "89" || hasSubStr low "cuda" then some .nvidiaSm80
+  if hasSubStr low "gfx950" || hasSubStr low "cdna4" || hasSubStr low "mi350" || hasSubStr low "mi355" then some .amdCdna4
+  else if hasSubStr low "gfx942" || hasSubStr low "gfx940" || hasSubStr low "gfx941" || hasSubStr low "gfx90a" ||
+          hasSubStr low "cdna3" || hasSubStr low "mi300" || low == "hip" || low.startsWith "hip:" then some .amdCdna3
+  else if hasSubStr low "sm_120" || hasSubStr low "sm120" || hasSubStr low "cuda:120" ||
+          hasSubStr low "sm_121" || hasSubStr low "sm121" || hasSubStr low "cuda:121" ||
+          hasSubStr low "rtx5090" || hasSubStr low "gb10" then some .nvidiaSm120
+  else if hasSubStr low "sm_100" || hasSubStr low "sm100" || hasSubStr low "cuda:100" ||
+          hasSubStr low "sm_103" || hasSubStr low "sm103" || hasSubStr low "cuda:103" ||
+          hasSubStr low "b200" || hasSubStr low "b300" || hasSubStr low "blackwell" then some .nvidiaSm100
+  else if hasSubStr low "sm_90" || hasSubStr low "sm90" || hasSubStr low "cuda:90" ||
+          hasSubStr low "h100" || hasSubStr low "h200" || hasSubStr low "hopper" then some .nvidiaSm90
+  else if hasSubStr low "sm_80" || hasSubStr low "sm80" || hasSubStr low "cuda:80" ||
+          hasSubStr low "sm_86" || hasSubStr low "sm86" || hasSubStr low "cuda:86" ||
+          hasSubStr low "sm_89" || hasSubStr low "sm89" || hasSubStr low "cuda:89" ||
+          hasSubStr low "a100" || hasSubStr low "ampere" || hasSubStr low "ada" ||
+          low == "cuda" || low.startsWith "cuda:" then some .nvidiaSm80
   else none
 
 /-- Extract the integer value immediately following `key` (e.g. `vec = 8` or `blockM = 128`). -/
@@ -525,17 +535,19 @@ private def extractKeyBool? (text key : String) : Option Bool := Id.run do
 private def extractKeyNatList (text key : String) : List Nat := Id.run do
   let parts := text.splitOn key
   if parts.length < 2 then return []
-  let tail := trimStr parts[1]!
-  let t1 := if tail.startsWith "=" then trimStr (tail.drop 1).toString else tail
-  if !t1.startsWith "[" then return []
-  let inside := ((t1.drop 1).toString.splitOn "]").headD ""
-  let mut out : Array Nat := #[]
-  for tok in inside.splitOn "," do
-    let d := (trimStr tok).toList.takeWhile Char.isDigit
-    if !d.isEmpty then
-      if let some n := (String.ofList d).toNat? then
-        out := out.push n
-  return out.toList
+  for rawTail in parts.tail! do
+    let tail := trimStr rawTail
+    let t1 := if tail.startsWith "=" then trimStr (tail.drop 1).toString else tail
+    if t1.startsWith "[" then
+      let inside := ((t1.drop 1).toString.splitOn "]").headD ""
+      let mut out : Array Nat := #[]
+      for tok in inside.splitOn "," do
+        let d := (trimStr tok).toList.takeWhile Char.isDigit
+        if !d.isEmpty then
+          if let some n := (String.ofList d).toNat? then
+            out := out.push n
+      if !out.isEmpty then return out.toList
+  return []
 
 /-- Extract all integers inside nested brackets `[[1, 0], [0, 1], ...]` for `#ttg.shared_linear` / `#ttg.linear`. -/
 private def extractLinearBases (text : String) : List Nat := Id.run do
@@ -627,7 +639,10 @@ def parseTtgirAttr? (raw : String) : Option ParsedTtgirAttr :=
     let swizW := (extractKeyNat? s "swizzlingByteWidth").getD 0
     let trans := (extractKeyBool? s "transposed").getD false
     let elemW := (extractKeyNat? s "elementBitWidth").getD 16
-    let fp4 := (extractKeyBool? s "fp4Padded").getD false || hasSubStr s "fp4Padded"
+    let fp4 :=
+      match extractKeyBool? s "fp4Padded" with
+      | some b => b
+      | none   => hasSubStr s "fp4Padded"
     some (.shared (.nvmmaShared swizW trans elemW fp4 ctaSplit))
   else if hasSubStr s "padded_shared" then
     -- Syntax: `#ttg.padded_shared<[32:+4] {order = [1, 0], shape = [64, 64]}>`
@@ -1158,7 +1173,7 @@ private def targetToLeanExpr : TtgirTarget → String
 def emitTtgirCertLean (r : TtgirModuleResult) (sourceName : String := "module.ttgir") : String := Id.run do
   let mut lines : Array String := #[
     "/-",
-    s!"  TileCert Standalone Triton TTGIR Certificate ({sourceName})",
+    s!"  TileCert Standalone Triton TTGIR Certificate ({sanitizeCommentStr sourceName})",
     s!"  Target: {r.arch} | Shared Allocs: {r.sharedAllocs.size} | TMEM Allocs: {r.tmemAllocs.size}",
     "  Check independently via: lake env lean <this_file.lean>",
     "-/",

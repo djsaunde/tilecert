@@ -11,7 +11,7 @@
   bank conflicts.
 
   Also provides an executable verified synthesizer (`optimizeWarpSwizzle`, `optimizeTile2D`)
-  and Lean 4 certificate emitter (`emitOptimizedLeanCert`).
+  and Lean 4 certificate emitters (`emitOptimizedSwizzleLeanCert`, `emitAmdOptimizedLeanCert`).
 
   Zero external dependencies (Lean 4 core Init/Std only).
   All theorems are kernel-checked with zero `sorry`, zero `native_decide`,

@@ -596,7 +596,7 @@ private def stripPtxComments (ptx : String) : String := Id.run do
         i := i + 1
   if !inBlock && !inLine && n > spanStart then
     out := ByteArray.copySlice bytes spanStart out out.size (n - spanStart) false
-  return String.fromUTF8! out
+  return (String.fromUTF8? out).getD ""
 
 private def ptxTypeBytes (t : String) : Nat :=
   let s := if t.startsWith "." then (t.drop 1).toString else t
@@ -1079,7 +1079,16 @@ private def scanPtxRawEntries (ptx : String) :
         match hLine.splitOn "{" with
         | _ :: restParts =>
             let after := String.intercalate "{" restParts
-            if !(trimS after).isEmpty && depth > 0 then body := body.push after
+            if depth > 0 then
+              if !(trimS after).isEmpty then body := body.push after
+            else
+              -- Single-line `.entry k() { ... }` body: extract up to matching `}`
+              let trimmed :=
+                let partsR := after.splitOn "}"
+                if partsR.length > 1 then
+                  String.intercalate "}" (partsR.take (partsR.length - 1))
+                else after
+              if !(trimS trimmed).isEmpty then body := body.push trimmed
         | _ => pure ()
         let mut j := hdrIdx + 1
         while j < lines.size && depth > 0 do
@@ -5978,6 +5987,8 @@ private def ptxSiteToJson (s : PtxSiteResult) : String :=
     s!"\"priority_score\":{s.priorityScore}",
     s!"\"bounds_ok\":{s.boundsOk}",
     s!"\"uninit_read\":{s.uninitRead}",
+    s!"\"misaligned\":{s.misaligned}",
+    s!"\"write_race\":{s.writeRace}",
     s!"\"iv_strides\":{ivStridesJson}",
     s!"\"stage_mod\":{stageModJson}",
     "\"lean_verified\":true"
@@ -6396,6 +6407,9 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
     for ps in k.parametricSites do
       if paramEmitted ≥ maxCertSites then break
       let pTag := sanitizeIdent ps.paramName
+      let pVar := s!"p_{pTag}"
+      let pDoc := sanitizeCommentStr ps.paramName
+      let preDoc := sanitizeCommentStr ps.precondition
       let thmName := s!"k{kIdx}_{kTag}_pc{ps.pc}_param_{pTag}_bcf"
       let kindCtor := match ps.kind with | .atomic => ".atomic" | .store => ".store" | .load => ".load"
       let wCtor := accessWidthLeanCtor ps.accessWidth
@@ -6404,24 +6418,24 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
           if sc > 0 && ps.activeMask == fullWarpMask32 && ps.kind != .atomic then
             match ps.accessWidth with
             | .b32 =>
-                lines := lines.push s!"/-- Universally verified runtime parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 8 = 4) :"
-                lines := lines.push s!"    BankConflictFree .b32 (fun l : Fin 32 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  (nvidia_col_stride_b32_bcf_iff {base} ({pTag} * {sc}) (by omega) (by omega)).mpr (by omega)"
+                lines := lines.push s!"/-- Universally verified runtime parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 8 = 4) :"
+                lines := lines.push s!"    BankConflictFree .b32 (fun l : Fin 32 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  (nvidia_col_stride_b32_bcf_iff {base} ({pVar} * {sc}) (by omega) (by omega)).mpr (by omega)"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .b64 =>
-                lines := lines.push s!"/-- Universally verified runtime parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 16 = 8) :"
-                lines := lines.push s!"    BankConflictFree .b64 (fun l : Fin 32 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  nvidia_col_stride_b64_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified runtime parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 16 = 8) :"
+                lines := lines.push s!"    BankConflictFree .b64 (fun l : Fin 32 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  nvidia_col_stride_b64_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .b128 =>
-                lines := lines.push s!"/-- Universally verified runtime parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 32 = 16) :"
-                lines := lines.push s!"    BankConflictFree .b128 (fun l : Fin 32 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  nvidia_col_stride_b128_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified runtime parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 32 = 16) :"
+                lines := lines.push s!"    BankConflictFree .b128 (fun l : Fin 32 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  nvidia_col_stride_b128_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | _ => pure ()
@@ -6430,7 +6444,7 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
           | some (p0, addrs) =>
               if addrs.size == 32 then
                 let arrStr := String.intercalate ", " (addrs.toList.map toString)
-                lines := lines.push s!"/-- Verified clean witness `{ps.paramName} = {p0}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"/-- Verified clean witness `{pDoc} = {p0}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
                 lines := lines.push s!"theorem {thmName}_witness :"
                 lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {ps.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
                 lines := lines.push s!"  (fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {ps.activeMask} _).mp (by decide)"

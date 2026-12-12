@@ -54,7 +54,7 @@ Primary-source technical invariants enforced across Lean models and frontends:
 
 - **Toolchain:** `leanprover/lean4:v4.36.0` (installed via `~/.elan/bin`). Keep dependencies strictly to Lean core (`Init` + `Std`).
 - **Build:** `LEAN_NUM_THREADS=2 lake build` (strictly sequential)
-- **Oracles:** `.venv/bin/python scripts/oracle_pycute.py`, `oracle_bank_model.py`, `oracle_hardware_models.py`, `oracle_blockscaled.py`, `oracle_f2_algebra.py`, `oracle_amd_lds.py`, `oracle_linear_layout.py`
-- **Test Suite:** `.venv/bin/pytest -v tests/test_bridge.py tests/test_ptx_v2.py tests/test_amd_cdna.py`
+- **Oracles:** `.venv/bin/python scripts/oracle_pycute.py`, `oracle_bank_model.py`, `oracle_hardware_models.py`, `oracle_blockscaled.py`, `oracle_f2_algebra.py`, `oracle_amd_lds.py`, `oracle_linear_layout.py`, `oracle_triton_cpp.py`
+- **Test Suite:** `make test` (`.venv/bin/pytest -v tests/`)
 - **Host C++20 Check:** `g++ -std=c++20 -O2 -Ithird_party/cutlass/include ...`
 - **GPU Validation:** This machine has no NVIDIA GPU; keep CUDA/Nsight Compute scripts isolated under `tests/gpu_validation/` for remote H100/B200 runs.

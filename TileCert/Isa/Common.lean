@@ -103,6 +103,10 @@ def fastBeforeDot (s : String) : String := Id.run do
   (48 ≤ b && b ≤ 57) || (65 ≤ b && b ≤ 90) || (97 ≤ b && b ≤ 122) ||
   b == 95 || b == 46 || b == 36 || b == 37
 
+private def hexDigitChar (n : Nat) : Char :=
+  if n < 10 then Char.ofNat ('0'.toNat + n)
+  else Char.ofNat ('a'.toNat + (n - 10))
+
 def jsonEscape (s : String) : String :=
   s.foldl (fun acc c =>
     match c with
@@ -111,9 +115,20 @@ def jsonEscape (s : String) : String :=
     | '\n' => acc ++ "\\n"
     | '\r' => acc ++ "\\r"
     | '\t' => acc ++ "\\t"
-    | _    => acc.push c) ""
+    | _    =>
+        let code := c.toNat
+        if code < 0x20 then
+          let hi := hexDigitChar ((code >>> 4) &&& 0xF)
+          let lo := hexDigitChar (code &&& 0xF)
+          acc ++ "\\u00" ++ String.ofList [hi, lo]
+        else
+          acc.push c) ""
 
 @[inline] def jsonStr (s : String) : String := "\"" ++ jsonEscape s ++ "\""
+
+/-- Neutralize Lean block-comment delimiters (`/-`, `-/`) inside generated doc comments. -/
+def sanitizeCommentStr (s : String) : String :=
+  ((s.replace "-/" "- /").replace "/-" "/ -").replace "\r" " " |>.replace "\n" " "
 
 def extractQuotedStrings (s : String) : List String := Id.run do
   let n := s.utf8ByteSize
@@ -142,7 +157,7 @@ def extractQuotedStrings (s : String) : List String := Id.run do
           else
             buf := buf.push (fastByteAt s j)
             j := j + 1
-        out := out.push (String.fromUTF8! buf)
+        out := out.push ((String.fromUTF8? buf).getD "")
       if i < n && fastByteAt s i == 34 then
         i := i + 1
     else
@@ -152,7 +167,10 @@ def extractQuotedStrings (s : String) : List String := Id.run do
 def sanitizeIdent (s : String) (fallback : String := "kernel") (maxLen : Nat := 48) : String :=
   let cs := s.toList.map (fun c => if c.isAlphanum || c == '_' then c else '_')
   let base := String.ofList (cs.take maxLen)
-  if base.isEmpty then fallback else base
+  if base.isEmpty then fallback
+  else
+    let b0 := fastByteAt base 0
+    if 48 ≤ b0 && b0 ≤ 57 then "n_" ++ base else base
 
 def freshAssumeId (u : Std.HashSet String) (raw : String) : String × Std.HashSet String := Id.run do
   let cs := (raw.toList.map fun c => if c.isAlphanum || c == '_' then c else '_').dropWhile (· == '_')
@@ -203,26 +221,6 @@ def isLibraryOrHeaderPath (path : String) : Bool :=
 def isVendorMangledKernel (name : String) : Bool :=
   fastHasSub name "_ZN3cub" || fastHasSub name "_ZN6thrust" || fastHasSub name "_ZN4cuda" ||
   fastHasSub name "_ZN6hipcub" || fastHasSub name "_ZN7rocprim" || fastHasSub name "_ZN14at_cuda_detail3cub"
-
-/-- Deterministic bounded-worker parallel map over an array using `Task.spawn`.
-    Preserves exact input order and falls back to sequential `Array.map` for small arrays. -/
-def parallelMapChunked {α β : Type} (xs : Array α) (f : α → β) (maxWorkers : Nat := 8) : Array β :=
-  if xs.size < 2 || maxWorkers ≤ 1 then
-    xs.map f
-  else Id.run do
-    let nw := min maxWorkers xs.size
-    let chunkSize := (xs.size + nw - 1) / nw
-    let mut tasks : Array (Task (Array β)) := #[]
-    let mut start := 0
-    while start < xs.size do
-      let stop := min xs.size (start + chunkSize)
-      let slice := xs.extract start stop
-      tasks := tasks.push (Task.spawn (prio := .dedicated) fun _ => slice.map f)
-      start := stop
-    let mut out : Array β := Array.mkEmpty xs.size
-    for t in tasks do
-      out := out ++ t.get
-    return out
 
 /-- Deterministic load-balanced parallel map using greedy LPT (Longest Processing Time first)
     bin packing by `weight`, avoiding straggler chunks when a few kernels dominate runtime.

@@ -4319,9 +4319,18 @@ def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : St
           lines := lines.push ""
         else match (if s.hasAlignedBase then shiftedAligned? else none) with
         | some ((alNm, alBytes), remAligned) =>
-            let alId := sanitizeAmdIdent alNm
-            let otherBinders := fmtAmdUserAssumeBinders k.constAssumptions remAligned
-            lines := lines.push s!"/-- Verified AMDGPU `{s.opcode}` at pc={s.pc} (offset={s.offset}, active_lanes={s.activeLanes}, explicit aligned-base hypothesis `{alNm}%{alBytes}=0`). -/"
+            let (otherBinders, alId) := Id.run do
+              let mut used : Std.HashSet String := {}
+              let mut out := ""
+              for (nm, v) in k.constAssumptions do
+                let (id, u') := freshAssumeId used nm; used := u'
+                out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} = {v})"
+              for (nm, al) in remAligned do
+                let (id, u') := freshAssumeId used nm; used := u'
+                out := out ++ s!" (assume_{id} : Nat) (_h_assume_{id} : assume_{id} % {al} = 0)"
+              let (aid, _) := freshAssumeId used alNm
+              return (out, aid)
+            lines := lines.push s!"/-- Verified AMDGPU `{s.opcode}` at pc={s.pc} (offset={s.offset}, active_lanes={s.activeLanes}, explicit aligned-base hypothesis `{sanitizeCommentStr alNm}%{alBytes}=0`). -/"
             lines := lines.push s!"theorem {thmName}{otherBinders} (assume_{alId} : Nat) (h_assume_{alId} : assume_{alId} % {alBytes} = 0) :"
             lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {s.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]! + assume_{alId}) := by"
             lines := lines.push s!"  have hmul : assume_{alId} = {archFull}.bankCycleBytes * (assume_{alId} / {archFull}.bankCycleBytes) := by"
@@ -4343,6 +4352,9 @@ def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : St
     for ps in k.parametricSites do
       if paramEmitted ≥ maxCertSites then break
       let pTag := sanitizeAmdIdent ps.paramName
+      let pVar := s!"p_{pTag}"
+      let pDoc := sanitizeCommentStr ps.paramName
+      let preDoc := sanitizeCommentStr ps.precondition
       let thmName := s!"k{kIdx}_{kTag}_pc{ps.pc}_param_{pTag}_bcf"
       let kindCtor := match ps.kind with | .atomic => ".atomic" | .store => ".store" | .load => ".load"
       let wCtor := amdWidthLeanCtor ps.width
@@ -4351,45 +4363,45 @@ def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : St
           if sc > 0 && ps.periodicityProved && ps.activeMask == fullWaveMask64 && ps.kind != .atomic then
             match k.arch, ps.width with
             | .cdna3, .b32 =>
-                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 8 = 4) :"
-                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b32 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  amd_cdna3_col_stride_b32_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 8 = 4) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b32 (fun l : Fin 64 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  amd_cdna3_col_stride_b32_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .cdna3, .b64 =>
-                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 16 = 8) :"
-                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b64 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  amd_cdna3_col_stride_b64_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 16 = 8) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b64 (fun l : Fin 64 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  amd_cdna3_col_stride_b64_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .cdna3, .b128 =>
-                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 32 = 16) :"
-                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b128 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  amd_cdna3_col_stride_b128_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 32 = 16) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b128 (fun l : Fin 64 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  amd_cdna3_col_stride_b128_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .cdna4, .b32 =>
-                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 8 = 4) :"
-                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b32 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  amd_cdna4_col_stride_b32_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 8 = 4) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b32 (fun l : Fin 64 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  amd_cdna4_col_stride_b32_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .cdna4, .b64 =>
-                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 16 = 8) :"
-                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b64 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  amd_cdna4_col_stride_b64_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 16 = 8) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b64 (fun l : Fin 64 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  amd_cdna4_col_stride_b64_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | .cdna4, .b128 =>
-                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 32 = 16) :"
-                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b128 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
-                lines := lines.push s!"  amd_cdna4_col_stride_b128_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{pDoc}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pVar} : Nat) (hpre : ({pVar} * {sc}) % 32 = 16) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b128 (fun l : Fin 64 => {base} + l.val * ({pVar} * {sc})) :="
+                lines := lines.push s!"  amd_cdna4_col_stride_b128_bcf {base} ({pVar} * {sc}) hpre"
                 lines := lines.push ""
                 paramEmitted := paramEmitted + 1
             | _, _ => pure ()
@@ -4398,7 +4410,7 @@ def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : St
           | some (p0, addrs) =>
               if addrs.size == 64 then
                 let arrStr := String.intercalate ", " (addrs.toList.map toString)
-                lines := lines.push s!"/-- Verified AMDGPU parametric witness `{ps.paramName} = {p0}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"/-- Verified AMDGPU parametric witness `{pDoc} = {p0}` (`{preDoc}`) for `{ps.opcode}` at pc={ps.pc}. -/"
                 lines := lines.push s!"theorem {thmName}_witness :"
                 lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {ps.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
                 lines := lines.push s!"  (fastMaskedAmdLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {ps.activeMask} _).mp (by decide)"

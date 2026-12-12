@@ -26,6 +26,8 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from tilecert import __version__
+
 
 def _resolve_repo_root() -> str:
     here = Path(__file__).resolve().parent
@@ -130,30 +132,74 @@ _CUDA_STUB_HEADERS = (
 )
 
 
+def _is_executable_file(path: Optional[str]) -> bool:
+    return bool(path and os.path.isfile(path) and os.access(path, os.X_OK))
+
+
+def _lean_cli_missing_msg() -> str:
+    return (
+        f"ERROR: `tilecert-lean` executable not found (checked TILECERT_LEAN_CLI, {LEAN_CLI}, and PATH). "
+        "Download a prebuilt release tarball from https://github.com/djsaunde/tilecert/releases "
+        "or build from source with `LEAN_NUM_THREADS=2 lake build`."
+    )
+
+
 def _find_lean_cli() -> Optional[str]:
     env_cli = os.environ.get("TILECERT_LEAN_CLI")
-    if env_cli and os.path.isfile(env_cli):
+    if _is_executable_file(env_cli):
         return env_cli
-    if os.path.isfile(LEAN_CLI):
+    if _is_executable_file(LEAN_CLI):
         return LEAN_CLI
-    return shutil.which("tilecert-lean")
+    found = shutil.which("tilecert-lean")
+    return found if _is_executable_file(found) else None
+
+
+def _split_eq_flags(args: List[str]) -> List[str]:
+    out: List[str] = []
+    for a in args:
+        if a.startswith("--") and "=" in a:
+            k, v = a.split("=", 1)
+            out.extend([k, v])
+        else:
+            out.append(a)
+    return out
 
 
 def _delegate_lean(subcmd: str, rest: List[str]) -> int:
     cli = _find_lean_cli()
     if not cli:
-        print(f"ERROR: Lean CLI not built at {LEAN_CLI}. Run `LEAN_NUM_THREADS=2 lake build` first.", file=sys.stderr)
+        print(_lean_cli_missing_msg(), file=sys.stderr)
         return 2
-    return subprocess.run([cli, subcmd] + rest).returncode
+    return subprocess.run([cli, subcmd] + _split_eq_flags(rest)).returncode
+
+
+def _which_excluding(name: str, exclude_real: Optional[str]) -> Optional[str]:
+    w = shutil.which(name)
+    if w and (not exclude_real or os.path.realpath(w) != exclude_real):
+        return w
+    if not exclude_real:
+        return None
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        if not d:
+            continue
+        cand = os.path.join(d, name)
+        if _is_executable_file(cand) and os.path.realpath(cand) != exclude_real:
+            return cand
+    return None
 
 
 def _find_tool(env_var: str, candidates: Tuple[str, ...]) -> Optional[str]:
+    self_wrap = os.environ.get("TILECERT_WRAPPER_SELF")
+    exclude_real = os.path.realpath(self_wrap) if self_wrap else None
     ev = os.environ.get(env_var)
-    if ev and os.path.isfile(ev):
-        return ev
+    if _is_executable_file(ev):
+        if not exclude_real or os.path.realpath(ev) != exclude_real:
+            return ev
     for c in candidates:
-        p = c if os.path.isabs(c) else shutil.which(c)
-        if p and os.path.isfile(p):
+        p = c if os.path.isabs(c) else _which_excluding(c, exclude_real)
+        if _is_executable_file(p):
+            if exclude_real and os.path.realpath(p) == exclude_real:
+                continue
             return p
     return None
 
@@ -331,6 +377,12 @@ def _normalize_uri(uri: str, base_dir: str, fallback_source: str) -> str:
 
 
 def merge_sarif_docs(docs: List[Tuple[Dict[str, Any], str]], base_dir: str) -> Dict[str, Any]:
+    from tilecert.baseline import _RULES
+
+    known_rules: Dict[str, Dict[str, Any]] = {
+        rid: {"id": rid, "shortDescription": {"text": desc}, "defaultConfiguration": {"level": level}}
+        for rid, level, desc in _RULES.values()
+    }
     rules_by_id: Dict[str, Dict[str, Any]] = {}
     all_results: List[Dict[str, Any]] = []
     for doc, fallback_src in docs:
@@ -342,6 +394,12 @@ def merge_sarif_docs(docs: List[Tuple[Dict[str, Any], str]], base_dir: str) -> D
                     rules_by_id[rid] = rule
             for res in run.get("results") or []:
                 rc = json.loads(json.dumps(res))
+                rid = rc.get("ruleId")
+                if rid and rid not in rules_by_id:
+                    rules_by_id[rid] = known_rules.get(
+                        rid,
+                        {"id": rid, "shortDescription": {"text": rid}},
+                    )
                 for loc in rc.get("locations") or []:
                     al = (loc.get("physicalLocation") or {}).get("artifactLocation")
                     if isinstance(al, dict) and "uri" in al:
@@ -354,7 +412,7 @@ def merge_sarif_docs(docs: List[Tuple[Dict[str, Any], str]], base_dir: str) -> D
             "tool": {
                 "driver": {
                     "name": "TileCert",
-                    "version": "0.1.0",
+                    "version": __version__,
                     "informationUri": "https://github.com/djsaunde/tilecert",
                     "rules": list(rules_by_id.values()),
                 }
@@ -378,10 +436,13 @@ def compile_cu_to_ptx(
     def_flags = [f"-D{d}" for d in (defines or [])]
     x_flags = list(extra_flags or [])
     eff_arch = "sm_90a" if arch == "auto" else arch
+    if compiler == "hipcc":
+        return False, eff_arch, "compiler 'hipcc' cannot compile CUDA .cu files; use nvcc, clang, or auto"
 
     nvcc_bin = _find_tool("TILECERT_REAL_NVCC", _nvcc_candidates())
     clang_bin = _find_tool("TILECERT_CLANG", ("clang++", "clang++-18", "clang++-19", "clang++-17", "/opt/rocm/llvm/bin/clang++"))
 
+    nvcc_err = ""
     if compiler == "nvcc" or (compiler == "auto" and nvcc_bin):
         if not nvcc_bin:
             return False, eff_arch, "nvcc not found"
@@ -389,8 +450,9 @@ def compile_cu_to_ptx(
         res = subprocess.run(cmd, text=True, capture_output=True)
         if res.returncode == 0 and os.path.isfile(out_ptx):
             return True, eff_arch, ""
+        nvcc_err = (res.stderr or res.stdout).strip()
         if compiler == "nvcc" or not clang_bin:
-            return False, eff_arch, (res.stderr or res.stdout).strip()
+            return False, eff_arch, nvcc_err
 
     if not clang_bin:
         return False, eff_arch, "neither nvcc nor clang++ found to compile .cu to PTX"
@@ -417,6 +479,8 @@ def compile_cu_to_ptx(
                 last_err = (res.stderr or res.stdout).strip()
     finally:
         shutil.rmtree(shim_dir, ignore_errors=True)
+    if nvcc_err:
+        return False, eff_arch, f"nvcc failed:\n{nvcc_err}\nclang++ fallback failed:\n{last_err}"
     return False, eff_arch, last_err
 
 
@@ -438,10 +502,13 @@ def compile_hip_to_asm(
         eff_arch = "gfx942"
     elif eff_arch.lower() in ("cdna4", "mi350", "mi350x", "mi355", "mi355x"):
         eff_arch = "gfx950"
+    if compiler == "nvcc":
+        return False, eff_arch, "compiler 'nvcc' cannot compile HIP .hip files; use hipcc, clang, or auto"
 
     hipcc_bin = _find_tool("TILECERT_REAL_HIPCC", _hipcc_candidates())
     clang_bin = _find_tool("TILECERT_CLANG", ("clang++", "clang++-18", "clang++-19", "clang++-17", "/opt/rocm/llvm/bin/clang++"))
 
+    hipcc_err = ""
     if compiler == "hipcc" or (compiler == "auto" and hipcc_bin):
         if not hipcc_bin:
             return False, eff_arch, "hipcc not found"
@@ -452,8 +519,9 @@ def compile_hip_to_asm(
         res = subprocess.run(cmd, text=True, capture_output=True)
         if res.returncode == 0 and os.path.isfile(out_s):
             return True, eff_arch, ""
+        hipcc_err = (res.stderr or res.stdout).strip()
         if compiler == "hipcc" or not clang_bin:
-            return False, eff_arch, (res.stderr or res.stdout).strip()
+            return False, eff_arch, hipcc_err
 
     if not clang_bin:
         return False, eff_arch, "neither hipcc nor clang++ found to compile .hip to AMDGPU assembly"
@@ -474,6 +542,8 @@ def compile_hip_to_asm(
     finally:
         if os.path.exists(shim_path):
             os.unlink(shim_path)
+    if hipcc_err:
+        return False, eff_arch, f"hipcc failed:\n{hipcc_err}\nclang++ fallback failed:\n{last_err}"
     return False, eff_arch, last_err
 
 
@@ -512,7 +582,10 @@ def _load_compile_commands_flags(
     edir = str(matched.get("directory", ""))
     toks = matched.get("arguments")
     if not isinstance(toks, list):
-        toks = shlex.split(str(matched.get("command", "")))
+        try:
+            toks = shlex.split(str(matched.get("command", "")))
+        except ValueError:
+            return [], [], None
     incs: List[str] = []
     defs: List[str] = []
     std_out: Optional[str] = None
@@ -583,7 +656,7 @@ def _run_lean_audit(
             j_obj = None
 
     s_obj: Optional[Dict[str, Any]] = None
-    if want_sarif:
+    if want_sarif and j_obj is not None:
         r_sarif = subprocess.run([lean_cli, subcmd] + build_flags(False) + ["--format", "sarif"], text=True, capture_output=True)
         if r_sarif.stdout.strip().startswith("{"):
             try:
@@ -760,7 +833,7 @@ def _print_lean_summary(
 
 
 GRID_FILENAMES = (".tilecert-grid.json", "tilecert-grid.json")
-_SKIP_GRID_DIRS = {".git", ".venv", "venv", "node_modules", ".lake", "__pycache__"}
+_SKIP_GRID_DIRS = {".git", ".venv", "venv", "node_modules", ".lake", "__pycache__", "build", "dist", "third_party"}
 
 
 def _discover_grid_files(raw_targets: List[str]) -> List[str]:
@@ -775,33 +848,45 @@ def _discover_grid_files(raw_targets: List[str]) -> List[str]:
                     for fn in sorted(fnames):
                         if fn in GRID_FILENAMES:
                             fp = os.path.join(root, fn)
-                            if fp not in seen:
-                                seen.add(fp)
+                            rp = os.path.realpath(fp)
+                            if rp not in seen:
+                                seen.add(rp)
                                 found.append(fp)
-            elif os.path.isfile(p) and os.path.basename(p) in GRID_FILENAMES and p not in seen:
-                seen.add(p)
-                found.append(p)
+            elif os.path.isfile(p) and os.path.basename(p) in GRID_FILENAMES:
+                rp = os.path.realpath(p)
+                if rp not in seen:
+                    seen.add(rp)
+                    found.append(p)
     return found
 
 
-def _expand_targets(raw_targets: List[str], include_bins: bool = True) -> List[str]:
+def _is_auditable_filename(fn: str, include_bins: bool = True) -> bool:
+    low = fn.lower()
     exts = AUDIT_EXTS + (NVIDIA_BIN_EXTS + AMD_BIN_EXTS if include_bins else ())
+    return low.endswith(exts) or (include_bins and ".so." in low)
+
+
+def _expand_targets(raw_targets: List[str], include_bins: bool = True) -> List[str]:
     files: List[str] = []
     seen = set()
     for t in raw_targets:
         matched = glob.glob(t, recursive=True) if any(ch in t for ch in "*?[") else [t]
         for p in matched:
             if os.path.isdir(p):
-                for root, _, fnames in os.walk(p):
+                for root, dnames, fnames in os.walk(p):
+                    dnames[:] = sorted(d for d in dnames if d not in _SKIP_GRID_DIRS)
                     for fn in sorted(fnames):
-                        if fn.endswith(exts) or (include_bins and ".so." in fn):
+                        if _is_auditable_filename(fn, include_bins=include_bins):
                             fp = os.path.join(root, fn)
-                            if fp not in seen:
-                                seen.add(fp)
+                            rp = os.path.realpath(fp)
+                            if rp not in seen:
+                                seen.add(rp)
                                 files.append(fp)
-            elif os.path.isfile(p) and p not in seen:
-                seen.add(p)
-                files.append(p)
+            elif os.path.isfile(p):
+                rp = os.path.realpath(p)
+                if rp not in seen:
+                    seen.add(rp)
+                    files.append(p)
     return files
 
 
@@ -851,30 +936,48 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
     p.add_argument("-I", "--include", action="append", default=[])
     p.add_argument("-D", "--define", action="append", default=[])
     p.add_argument("--compile-commands", default=None, help="Path to CMake compile_commands.json for per-file -I/-D flags")
-    p.add_argument("--suggest-fix", dest="suggest_fix", action="store_true", default=True)
-    p.add_argument("--no-suggest-fix", dest="suggest_fix", action="store_false")
-    p.add_argument("--hot-only", action="store_true")
+    p.add_argument("--suggest-fix", dest="suggest_fix", action="store_true", default=True, help="Synthesize verified swizzle/padding fixes (default: on)")
+    p.add_argument("--no-suggest-fix", dest="suggest_fix", action="store_false", help="Disable fix synthesis")
+    p.add_argument("--hot-only", action="store_true", help="Report only loop-hot bank conflicts")
     p.add_argument("--first-party-only", action="store_true", help="Omit vendor CUB/Thrust/rocPRIM template kernels")
     p.add_argument("--check-global", action="store_true", help="Report uncoalesced global memory accesses")
-    p.add_argument("--strict", action="store_true")
+    p.add_argument("--strict", action="store_true", help="Fail on unverified/opaque memory sites")
     p.add_argument("--lean", action="store_true", help="(always enabled; kept for CLI compatibility)")
-    p.add_argument("--assume", action="append", default=[])
-    p.add_argument("--emit-cert", default=None)
-    p.add_argument("--json", default=None)
-    p.add_argument("--sarif", default=None)
-    p.add_argument("--baseline", default=None)
-    p.add_argument("--quiet", "-q", action="store_true")
-    p.add_argument("--fail-on-conflict", action="store_true")
+    p.add_argument("--assume", action="append", default=[], help="Symbolic assumption: name=val or name%%mod=0")
+    p.add_argument("--emit-cert", default=None, help="Output .lean certificate file or directory")
+    p.add_argument("--json", default=None, help="Write JSON audit report to path")
+    p.add_argument("--sarif", default=None, help="Write SARIF 2.1.0 report to path")
+    p.add_argument("--baseline", default=None, help="Diff-only baseline JSON (exit 1 only on new findings)")
+    p.add_argument("--quiet", "-q", action="store_true", help="Suppress per-kernel stdout summaries")
+    p.add_argument("--fail-on-conflict", action="store_true", help="Exit 1 on bank conflicts in addition to hard errors")
     args = p.parse_args(argv)
 
     lean_cli = _find_lean_cli()
     if not lean_cli:
-        print("ERROR: `tilecert-lean` binary not found. Run `LEAN_NUM_THREADS=2 lake build` first.", file=sys.stderr)
+        print(_lean_cli_missing_msg(), file=sys.stderr)
         return 2
 
+    baseline_doc: Any = None
+    if args.baseline:
+        from tilecert.baseline import load_baseline
+        try:
+            baseline_doc = load_baseline(args.baseline)
+        except (OSError, json.JSONDecodeError, ValueError) as exc:
+            print(f"ERROR: failed to load --baseline '{args.baseline}': {exc}", file=sys.stderr)
+            return 2
+
+    for t in args.targets:
+        if not any(ch in t for ch in "*?[") and not os.path.exists(t):
+            print(f"ERROR: target not found: {t}", file=sys.stderr)
+            return 2
+
     grid_files = _discover_grid_files(args.targets)
-    grid_set = set(grid_files)
-    files = [f for f in _expand_targets(args.targets) if f not in grid_set]
+    grid_set = {os.path.realpath(gf) for gf in grid_files}
+    files = [f for f in _expand_targets(args.targets) if os.path.realpath(f) not in grid_set]
+    bad_explicit = [f for f in files if not _is_auditable_filename(os.path.basename(f), include_bins=True)]
+    if bad_explicit:
+        print(f"ERROR: unsupported file type(s): {', '.join(bad_explicit)}", file=sys.stderr)
+        return 2
     if not files and not grid_files:
         print(f"ERROR: no auditable targets matched: {args.targets}", file=sys.stderr)
         return 2
@@ -947,17 +1050,18 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                 cert_out: Optional[str] = None
                 if args.emit_cert:
                     if len(files) == 1 and len(jobs) == 1 and args.emit_cert.endswith(".lean"):
+                        Path(args.emit_cert).parent.mkdir(parents=True, exist_ok=True)
                         cert_out = args.emit_cert
                     else:
                         os.makedirs(args.emit_cert, exist_ok=True)
                         safe_stem = re.sub(r"[^A-Za-z0-9_]+", "_", Path(fpath).stem)
-                        cert_out = os.path.join(args.emit_cert, f"{safe_stem}_{ji}_cert.lean")
+                        cert_out = os.path.join(args.emit_cert, f"{idx}_{safe_stem}_{ji}_cert.lean")
                 rc, j_obj, s_obj, stderr_txt = _run_lean_audit(
                     lean_cli, subcmd, artifact_path,
                     arch=None if eff_arch == "auto" else eff_arch,
                     suggest_fix=args.suggest_fix, hot_only=args.hot_only,
                     strict=args.strict, assumes=args.assume,
-                    cert_path=cert_out, want_sarif=bool(args.sarif),
+                    cert_path=cert_out, want_sarif=bool(args.sarif and not args.baseline),
                     first_party_only=args.first_party_only,
                     check_global=args.check_global,
                 )
@@ -981,18 +1085,22 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                     ec, cc, fc = _print_lean_summary(fpath, subcmd, j_obj, check_global=args.check_global)
                 else:
                     ec = sum(len(k.get("errors") or []) for k in (j_obj.get("kernels") or []) if isinstance(k, dict)) + len(j_obj.get("errors") or [])
-                    cc = sum(
-                        int(k.get("smem_sites_bank_conflicts", k.get("lds_sites_bank_conflicts", 0)))
-                        + sum(
-                            1
-                            for ps in (k.get("parametric_sites") or [])
-                            if ps.get("verdict") == "ALWAYS_CONFLICT"
-                            and ps.get("periodicity_proved", True)
-                            and ps.get("kind") != "atomic"
+                    if subcmd == "audit-ttgir":
+                        ttg_sites = j_obj.get("shared_allocs") or j_obj.get("sites") or []
+                        cc = sum(1 for s in ttg_sites if isinstance(s, dict) and not s.get("bank_conflict_free", s.get("bcf", True)))
+                    else:
+                        cc = sum(
+                            int(k.get("smem_sites_bank_conflicts", k.get("lds_sites_bank_conflicts", 0)))
+                            + sum(
+                                1
+                                for ps in (k.get("parametric_sites") or [])
+                                if ps.get("verdict") == "ALWAYS_CONFLICT"
+                                and ps.get("periodicity_proved", True)
+                                and ps.get("kind") != "atomic"
+                            )
+                            for k in (j_obj.get("kernels") or [])
+                            if isinstance(k, dict)
                         )
-                        for k in (j_obj.get("kernels") or [])
-                        if isinstance(k, dict)
-                    )
                     fc = len(j_obj.get("suggested_fixes") or [])
                 total_err += ec
                 total_conf += cc
@@ -1047,24 +1155,48 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
             ))
 
     if args.json:
-        Path(args.json).parent.mkdir(parents=True, exist_ok=True)
-        payload: Any = flat_kernels if flat_json_records else {"files": all_json}
-        Path(args.json).write_text(json.dumps(payload, indent=2))
+        try:
+            Path(args.json).parent.mkdir(parents=True, exist_ok=True)
+            payload: Any = flat_kernels if flat_json_records else {"files": all_json}
+            Path(args.json).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except OSError as exc:
+            print(f"ERROR: failed to write --json '{args.json}': {exc}", file=sys.stderr)
+            return 2
 
     if args.baseline:
-        from tilecert.baseline import diff_against_baseline, findings_to_sarif, load_baseline
-        diff = diff_against_baseline(all_json, load_baseline(args.baseline), hot_only=args.hot_only)
+        from tilecert.baseline import diff_against_baseline, findings_to_sarif
+        diff = diff_against_baseline(all_json, baseline_doc, hot_only=args.hot_only)
         if args.sarif:
-            Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.sarif).write_text(json.dumps(findings_to_sarif(diff["new_findings"]), indent=2))
+            norm_new = []
+            for f in diff["new_findings"]:
+                fc = dict(f)
+                if fc.get("source_file"):
+                    fc["source_file"] = _normalize_uri(str(fc["source_file"]), base_dir, "")
+                norm_new.append(fc)
+            try:
+                Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.sarif).write_text(
+                    json.dumps(findings_to_sarif(norm_new, tool_version=__version__), indent=2),
+                    encoding="utf-8",
+                )
+            except OSError as exc:
+                print(f"ERROR: failed to write --sarif '{args.sarif}': {exc}", file=sys.stderr)
+                return 2
         if not args.quiet:
-            print(f"BASELINE_DIFF: new={len(diff['new_findings'])} resolved={len(diff['resolved_findings'])} unchanged={diff['unchanged_count']}")
-        return 0 if diff["passed"] else 1
+            print(
+                f"BASELINE_DIFF: new={len(diff['new_findings'])} resolved={len(diff['resolved_findings'])} "
+                f"unchanged={diff['unchanged_count']} compile_errors={compile_errors}"
+            )
+        return 0 if (diff["passed"] and compile_errors == 0) else 1
 
     if args.sarif:
         merged = merge_sarif_docs(sarif_docs, base_dir)
-        Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
-        Path(args.sarif).write_text(json.dumps(merged, indent=2))
+        try:
+            Path(args.sarif).parent.mkdir(parents=True, exist_ok=True)
+            Path(args.sarif).write_text(json.dumps(merged, indent=2), encoding="utf-8")
+        except OSError as exc:
+            print(f"ERROR: failed to write --sarif '{args.sarif}': {exc}", file=sys.stderr)
+            return 2
 
     if not args.quiet:
         print(
@@ -1380,13 +1512,21 @@ def cmd_audit_triton(argv: List[str]) -> int:
                 artifacts = [a for a in artifacts if a.lower().endswith(".ttgir")]
         else:
             scan_dir = args.dir
-            if not scan_dir:
+            if scan_dir:
+                if not os.path.isdir(scan_dir):
+                    print(f"ERROR: Triton artifact directory not found: {scan_dir}", file=sys.stderr)
+                    return 2
+            else:
                 cache_dir, dump_dir = os.path.join(tmpdir, "cache"), os.path.join(tmpdir, "dump")
                 os.makedirs(cache_dir, exist_ok=True)
                 os.makedirs(dump_dir, exist_ok=True)
                 env = dict(os.environ, TRITON_CACHE_DIR=cache_dir, TRITON_ALWAYS_COMPILE="1", TRITON_KERNEL_DUMP="1", TRITON_DUMP_DIR=dump_dir)
                 print(f"[TileCert audit-triton] running: {' '.join(cmd_args)}", file=sys.stderr)
-                res = subprocess.run(cmd_args, env=env)
+                try:
+                    res = subprocess.run(cmd_args, env=env)
+                except OSError as exc:
+                    print(f"ERROR: failed to execute command '{cmd_args[0]}': {exc}", file=sys.stderr)
+                    return 2
                 if res.returncode != 0:
                     return res.returncode
                 scan_dir = tmpdir
@@ -1448,7 +1588,13 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
         i += 1
 
     cands = _hipcc_candidates() if is_hip else _nvcc_candidates()
-    tool = real_bin or _find_tool(env_key, cands)
+    if real_bin:
+        tool = real_bin if os.path.isabs(real_bin) else shutil.which(real_bin)
+        if not _is_executable_file(tool):
+            print(f"ERROR: TileCert wrap-{kind}: real compiler '{real_bin}' not found or not executable", file=sys.stderr)
+            return 2
+    else:
+        tool = _find_tool(env_key, cands)
     if not tool:
         print(f"ERROR: TileCert wrap-{kind} could not locate real `{kind}`", file=sys.stderr)
         return 2
@@ -1462,7 +1608,8 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
         return 0
     lean_cli = _find_lean_cli()
     if not lean_cli:
-        return 0
+        print(f"[TileCert wrap-{kind}] WARNING: tilecert-lean not found; skipping audit", file=sys.stderr)
+        return 1 if strict else 0
 
     sidecar: List[str] = []
     skip_next = False
@@ -1473,9 +1620,11 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
         if a in ("-o", "--output-file", "-MF", "-MT", "-MQ"):
             skip_next = True
             continue
-        if a in ("-c", "-S", "-ptx", "--ptx", "-cubin", "--cubin", "-fatbin", "--genco", "-fgpu-rdc", "-dc", "-rdc=true"):
+        if a in ("-c", "-S", "-ptx", "--ptx", "-cubin", "--cubin", "-fatbin", "--genco", "-fgpu-rdc", "-dc", "-rdc=true", "-MD", "-MMD", "-MP"):
             continue
-        if a.startswith("-o"):
+        if a.startswith("--output-file="):
+            continue
+        if a.startswith("-o") and len(a) > 2 and not a.startswith(("-offload", "-opt", "-obj", "-openmp")):
             continue
         sidecar.append(a)
 
@@ -1483,8 +1632,11 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
     with tempfile.NamedTemporaryFile(suffix=suf, delete=False) as tf:
         tmp_out = tf.name
     try:
-        scmd = ([tool, "--cuda-device-only", "-S", "-gline-tables-only"] if is_hip else [tool, "-ptx"]) + sidecar + ["-o", tmp_out]
-        if subprocess.run(scmd, text=True, capture_output=True).returncode != 0 or not os.path.isfile(tmp_out):
+        scmd = ([tool, "--cuda-device-only", "-S", "-gline-tables-only"] if is_hip else [tool, "-ptx", "-lineinfo"]) + sidecar + ["-o", tmp_out]
+        sres = subprocess.run(scmd, text=True, capture_output=True)
+        if sres.returncode != 0 or not os.path.isfile(tmp_out):
+            if strict:
+                print(f"[TileCert wrap-{kind}] WARNING: sidecar IR emission failed for {inputs[0]}: {(sres.stderr or sres.stdout).strip()[:200]}", file=sys.stderr)
             return 0
         src_label = inputs[0]
         subcmd = "audit-amdgpu" if is_hip else "audit-ptx"
@@ -1503,7 +1655,10 @@ def _cmd_wrap_compiler(argv: List[str], kind: str) -> int:
         digest = hashlib.sha1((src_label + ":" + " ".join(comp_args)).encode()).hexdigest()[:10]
         safe_base = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.basename(src_label))
         rep_path = os.path.join(report_dir, f"{safe_base}.{digest}.json")
-        Path(rep_path).write_text(json.dumps(j_obj, indent=2))
+        with tempfile.NamedTemporaryFile("w", dir=report_dir, prefix=".tmp_", suffix=".json", delete=False, encoding="utf-8") as rtf:
+            rtf.write(json.dumps(j_obj, indent=2))
+            tmp_rep = rtf.name
+        os.replace(tmp_rep, rep_path)
         n_err, n_conf, n_fix = _print_lean_summary(src_label, subcmd, j_obj, stream=sys.stderr)
         print(f"[TileCert wrap-{kind}] {src_label}: errors={n_err} conflicts={n_conf} fixes={n_fix} -> {rep_path}", file=sys.stderr)
         return 1 if (strict and (lrc != 0 or n_err > 0)) else 0
@@ -1519,6 +1674,7 @@ def _first_positional(argv: List[str]) -> Optional[str]:
         "--base", "--ptx-expr", "--expr", "--read-expr", "--iv-bound", "--layout", "--compiler", "--std",
         "-I", "--include", "-D", "--define", "--json", "--sarif", "--sf", "--fmt", "--mn", "--k",
         "--batches", "--stride-sfk", "--buf-bytes", "--baseline", "--assume", "--emit-cert",
+        "--compile-commands",
     }
     i = 0
     while i < len(argv):
@@ -1535,8 +1691,22 @@ def _first_positional(argv: List[str]) -> Optional[str]:
     return None
 
 
+def _has_flag(argv: List[str], flag: str) -> bool:
+    pfx = flag + "="
+    return any(a == flag or a.startswith(pfx) for a in argv)
+
+
 def _replace_flag(argv: List[str], old: str, new: str) -> List[str]:
-    return [new if a == old else a for a in argv]
+    pfx = old + "="
+    out: List[str] = []
+    for a in argv:
+        if a == old:
+            out.append(new)
+        elif a.startswith(pfx):
+            out.append(new + "=" + a[len(pfx):])
+        else:
+            out.append(a)
+    return out
 
 
 def _cmd_unified_check(argv: List[str]) -> int:
@@ -1550,21 +1720,21 @@ def _cmd_unified_check(argv: List[str]) -> int:
         print("  tilecert check --sf <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]")
         print("  tilecert check --ptx-expr \"<sexpr>\" [--width <w>] [--iv-bound N]")
         return 0
-    if "--layout" in argv:
+    if _has_flag(argv, "--layout"):
         return _delegate_lean("check", argv)
-    if "--tma" in argv:
+    if _has_flag(argv, "--tma"):
         return _delegate_lean("check-tma", _replace_flag(argv, "--tma", "--mode"))
-    if "--2d" in argv:
+    if _has_flag(argv, "--2d"):
         return _delegate_lean("check-2d", _replace_flag(argv, "--2d", "--kind"))
-    if "--sf" in argv:
+    if _has_flag(argv, "--sf"):
         return _delegate_lean("check-sf", _replace_flag(argv, "--sf", "--fmt"))
-    if "--ptx-expr" in argv:
+    if _has_flag(argv, "--ptx-expr"):
         return _delegate_lean("check-ptx-expr", _replace_flag(argv, "--ptx-expr", "--expr"))
     target = _first_positional(argv)
     if target is None:
         print("ERROR: `tilecert check` requires a file/directory target or --layout / --tma / --2d / --sf / --ptx-expr", file=sys.stderr)
         return 2
-    if target.endswith((".cuh", ".hpp", ".h", ".py")):
+    if target.lower().endswith((".cuh", ".hpp", ".h", ".py")):
         return _delegate_lean("scan", argv)
     return cmd_audit(argv, prog="tilecert check", flat_json_records=True)
 
@@ -1579,6 +1749,14 @@ def _is_store_opcode(op: str) -> bool:
         or o.startswith("red.")
         or "stmatrix" in o
     )
+
+
+def _first_present_int(d: Dict[str, Any], keys: Tuple[str, ...], default: int) -> int:
+    for k in keys:
+        v = d.get(k)
+        if v is not None and not isinstance(v, bool):
+            return int(v)
+    return default
 
 
 def _extract_rw_metrics(k: Dict[str, Any]) -> Dict[str, int]:
@@ -1598,15 +1776,17 @@ def _extract_rw_metrics(k: Dict[str, Any]) -> Dict[str, int]:
             wr_sites += 1
         else:
             rd_sites += 1
+        if s.get("impact_tier") == "likely-ptxas-fused":
+            total_wf += _first_present_int(s, ("total_wavefronts",), 1)
+            continue
         way = int(s.get("max_way", 1) or 1)
         hot = bool(s.get("in_loop", False))
-        ex = int(
-            s.get("excess_wavefronts")
-            or s.get("extra_wavefronts")
-            or s.get("stall_cycles")
-            or max(0, way - 1)
+        ex = _first_present_int(
+            s,
+            ("excess_wavefronts", "extra_wavefronts", "stall_cycles", "excess_stall_cycles"),
+            max(0, way - 1),
         )
-        total_wf += int(s.get("total_wavefronts", 1 + ex) or (1 + ex))
+        total_wf += _first_present_int(s, ("total_wavefronts",), 1 + ex)
         if way > 1 or ex > 0:
             if is_st:
                 wr_conf += 1
@@ -1693,33 +1873,48 @@ def _compare_ttgir_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]
     }
 
 
+def _is_ttgir_doc(doc: Dict[str, Any]) -> bool:
+    return doc.get("isa") == "ttgir" or ("shared_allocs" in doc and "kernels" not in doc)
+
+
 def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -> Dict[str, Any]:
     """Compare two TileCert JSON reports (PTX, AMDGPU, or TTGIR) before vs after a kernel patch
     for separate load/store bank-conflict regressions, vectorization splits, register spills,
     new safety/descriptor errors, and dropped kernels."""
-    if (
-        before_doc.get("isa") == "ttgir"
-        or after_doc.get("isa") == "ttgir"
-        or ("shared_allocs" in before_doc and "kernels" not in before_doc)
-    ):
+    b_ttgir = _is_ttgir_doc(before_doc)
+    a_ttgir = _is_ttgir_doc(after_doc)
+    if b_ttgir != a_ttgir:
+        return {
+            "passed": False,
+            "dropped_kernels": [],
+            "regressions": [
+                "[ISA MISMATCH] cannot compare a TTGIR report against a PTX/AMDGPU kernel report"
+            ],
+            "kernels": [],
+        }
+    if b_ttgir and a_ttgir:
         return _compare_ttgir_reports(before_doc, after_doc)
 
     b_kernels = [k for k in (before_doc.get("kernels") or []) if isinstance(k, dict)]
     a_kernels = [k for k in (after_doc.get("kernels") or []) if isinstance(k, dict)]
     a_by_name = {str(k.get("name", "")): k for k in a_kernels}
+    b_names = {str(k.get("name", "")) for k in b_kernels}
 
     pairs: List[Tuple[str, Dict[str, Any], Dict[str, Any]]] = []
     dropped_kernels: List[str] = []
+    matched_after: set[str] = set()
     for bk in b_kernels:
         nm = str(bk.get("name", "<kernel>"))
         if nm in a_by_name:
             pairs.append((nm, bk, a_by_name[nm]))
+            matched_after.add(nm)
         else:
             dropped_kernels.append(nm)
     # Single-kernel fallback when before/after use different symbol names
     if not pairs and len(b_kernels) == 1 and len(a_kernels) == 1:
         nm = f"{b_kernels[0].get('name', '<before>')} -> {a_kernels[0].get('name', '<after>')}"
         pairs.append((nm, b_kernels[0], a_kernels[0]))
+        matched_after.add(str(a_kernels[0].get("name", "")))
         dropped_kernels = []
 
     results: List[Dict[str, Any]] = []
@@ -1728,6 +1923,20 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
         regressions.append(f"[DROPPED KERNEL] {dk} disappeared after patch")
 
     any_regression = bool(dropped_kernels)
+    for ak in a_kernels:
+        anm = str(ak.get("name", "<kernel>"))
+        if anm in matched_after or anm in b_names:
+            continue
+        am_new = _extract_rw_metrics(ak)
+        new_k_errs = [str(e) for e in (ak.get("errors") or [])]
+        new_k_conf = int(ak.get("smem_sites_bank_conflicts", ak.get("lds_sites_bank_conflicts", am_new["rd_conflicts"] + am_new["wr_conflicts"])))
+        if new_k_errs:
+            any_regression = True
+            for e in new_k_errs:
+                regressions.append(f"[ADDED KERNEL ERROR] {anm}: {e}")
+        if new_k_conf > 0:
+            any_regression = True
+            regressions.append(f"[ADDED KERNEL CONFLICT] {anm}: new kernel has {new_k_conf} bank conflict(s)")
     for nm, bk, ak in pairs:
         bm = _extract_rw_metrics(bk)
         am = _extract_rw_metrics(ak)
@@ -1782,8 +1991,8 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
         wf_regressed = a_wf > b_wf
         conf_regressed = a_conf > b_conf
 
-        b_errs = [str(e) for e in (bk.get("errors") or []) if "Uninitialized" not in str(e)]
-        a_errs = [str(e) for e in (ak.get("errors") or []) if "Uninitialized" not in str(e)]
+        b_errs = [str(e) for e in (bk.get("errors") or [])]
+        a_errs = [str(e) for e in (ak.get("errors") or [])]
         new_errs = [e for e in a_errs if e not in b_errs]
 
         b_psites = bk.get("parametric_sites") or []
@@ -1894,6 +2103,7 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
             "load_regression": rd_reg,
             "store_regression": wr_reg,
             "spill_regression": spill_reg,
+            "parametric_regression": param_reg,
         })
 
     return {
@@ -1910,6 +2120,8 @@ compare_audit_reports = compare_ptx_reports
 def _audit_single_for_compare(
     fpath: str, arch: str, lean_cli: str, tmpdir: str, tag: str, *, first_party_only: bool = False
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    if not os.path.isfile(fpath):
+        return None, f"file not found: {fpath}"
     low = fpath.lower()
     if low.endswith(".json"):
         try:
@@ -1941,9 +2153,9 @@ def _audit_single_for_compare(
         subcmd = "audit-amdgpu"
     elif low.endswith(".ttgir"):
         subcmd = "audit-ttgir"
-    elif low.endswith(NVIDIA_BIN_EXTS) or ".so." in low or low.endswith(".hsaco"):
+    elif low.endswith(NVIDIA_BIN_EXTS) or ".so." in low or low.endswith(AMD_BIN_EXTS):
         jobs, err = _unpack_binary(fpath, tmpdir, 0 if tag == "before" else 1, arch)
-        if not low.endswith(".hsaco"):
+        if not low.endswith(AMD_BIN_EXTS):
             sass_ops = _extract_sass_smem_ops(fpath)
         if err or not jobs:
             return None, err or f"no device IR found in binary {fpath}"
@@ -1984,8 +2196,8 @@ def cmd_compare(argv: List[str]) -> int:
     args = p.parse_args(argv)
 
     lean_cli = _find_lean_cli()
-    if not lean_cli and not (args.before.endswith(".json") and args.after.endswith(".json")):
-        print("ERROR: `tilecert-lean` binary not found. Run `LEAN_NUM_THREADS=2 lake build` first.", file=sys.stderr)
+    if not lean_cli and not (args.before.lower().endswith(".json") and args.after.lower().endswith(".json")):
+        print(_lean_cli_missing_msg(), file=sys.stderr)
         return 2
 
     with tempfile.TemporaryDirectory(prefix="tilecert_cmp_") as tmpdir:
@@ -2037,12 +2249,12 @@ def _cmd_optimize(argv: List[str]) -> int:
         print("  tilecert optimize --layout \"<expr>\" [--arch sm90|sm100] [--width <w>] [--out-hpp F] [--out-lean F]")
         print("  tilecert optimize --rows R --cols C --elem-bytes E [--arch sm80|sm90|sm100|cdna3|cdna4|cdna34|gfx942|gfx950] [--width <w>]")
         print("  tilecert optimize --ptx-expr \"<sexpr>\" [--arch sm90|sm100] [--width <w>] [--out-lean F]")
-        print("  tilecert optimize --parametric --kind <pad|swizzle> [--arch sm90|cdna4] [--width b128] [--emit-cert F] [--out-hpp F]")
+        print("  tilecert optimize --parametric --kind <pad|swizzle|gf2> [--arch sm90|cdna3|cdna4|cdna3And4] [--width b128] [--emit-cert F] [--out-hpp F]")
         print("  tilecert optimize <file.ptx|.s> [--arch sm_90a|gfx950] [--emit-cert Out.lean]")
         return 0
     if "--parametric" in argv:
         return _delegate_lean("optimize-parametric", [a for a in argv if a != "--parametric"])
-    if any(f in argv for f in ("--layout", "--ptx-expr", "--rows", "--cols")):
+    if any(_has_flag(argv, f) for f in ("--layout", "--ptx-expr", "--expr", "--rows", "--cols")):
         return _delegate_lean("optimize", _replace_flag(argv, "--ptx-expr", "--expr"))
     return cmd_audit(argv, prog="tilecert optimize")
 
@@ -2064,21 +2276,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     }
 
     if argv and argv[0] in ("-V", "--version"):
-        from tilecert import __version__
         print(f"tilecert {__version__}")
         return 0
     if not argv or argv[0] in ("-h", "--help"):
-        print("TileCert v0.1.0 — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
+        print(f"TileCert v{__version__} — Lean 4 GPU Layout, NVPTX, AMDGPU & Triton Verifier")
         print("\nCommands:")
         print("  tilecert audit         <files|dirs...>  One-command audit (.cu, .hip, .ptx, .s, .amdgcn, .ttgir, binaries) + SARIF & fixes")
         print("  tilecert audit-cuda    <file.cu...>     Compile CUDA .cu -> PTX (supports --compile-commands) and audit with tilecert-lean")
         print("  tilecert audit-hip     <file.hip...>    Compile HIP .hip -> AMDGPU asm (supports --compile-commands) and audit with tilecert-lean")
+        print("  tilecert audit-binary  <bin...>         Unpack & audit compiled GPU binaries (.cubin, .fatbin, .so, .o, .hsaco, .co) + SASS")
         print("  tilecert audit-triton  [--dir D | --offline --file F --kernel K --sig ... | -- <cmd...>]  Audit Triton .ttgir + lowered .ptx/.amdgcn")
         print("  tilecert check         <target|flags>   Verify layouts, TMA, SF, 2D swizzles, headers, PTX/AMDGPU/binaries")
         print("  tilecert check-parametric  <flags>      Verify parametric swizzle grids (e.g. quack) & symbolic stride preconditions")
-        print("  tilecert compare       <before> <after> Compare before/after PTX/.cu/.cubin for wavefront & vectorization regressions")
+        print("  tilecert compare       <before> <after> Compare before/after PTX/AMDGPU/TTGIR/.cu/.hip/binaries/JSON for load/store, spill & vectorization regressions")
         print("  tilecert optimize      <target|flags>   Synthesize & prove bank-conflict-free swizzle/padding rewrites")
-        print("  tilecert optimize-parametric <flags>    Synthesize verified ∀-quantified padding/swizzle rules (.lean cert + C++20 .hpp)")
+        print("  tilecert optimize-parametric <flags>    Synthesize verified ∀-quantified pad/swizzle/gf2 rules (.lean cert + C++20 .hpp)")
         print("  tilecert export        --name N --layout \"...\" [-o out.hpp]  Export verified C++20 CuTe header")
         print("  tilecert wrap-nvcc     [--report-dir DIR] [--strict] [--] <nvcc args...>   Drop-in NVCC build interceptor")
         print("  tilecert wrap-hipcc    [--report-dir DIR] [--strict] [--] <hipcc args...>  Drop-in HIPCC build interceptor")
