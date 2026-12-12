@@ -310,3 +310,315 @@ int main() {{
     assert rc.returncode == 0, f"g++ failed:\n{rc.stderr}"
     rx = subprocess.run([str(bin_path)], text=True, capture_output=True)
     assert rx.returncode == 0, rx.stderr
+
+
+# ---------------------------------------------------------------------------
+# Gap-Closing Tests: Grid File, Periodicity Guard, 2-Param, Loop-IV, AMD CFG/∀,
+# SARIF + L2->L3 Fixes, Compare Regression, Unbounded ∀ Swizzles, Dual-Arch GF(2)
+# ---------------------------------------------------------------------------
+
+
+def test_layer1_custom_grid_file_verified_and_counterexample(tmp_path: Path):
+    good_grid = tmp_path / "good_grid.json"
+    good_grid.write_text(json.dumps({
+        "arch": "sm90",
+        "width": "b128",
+        "points": [
+            {"param_n": 128, "param_sub": 7, "B": 3, "M": 4, "S": 3, "row_bytes": 128},
+            {"param_n": 256, "param_sub": 8, "B": 3, "M": 4, "S": 4, "row_bytes": 256},
+            {"param_n": 512, "param_sub": 9, "B": 3, "M": 4, "S": 5, "row_bytes": 512},
+        ],
+    }))
+    cert = tmp_path / "custom_grid_cert.lean"
+    r_ok = _run_lean(["check-parametric", "--grid-file", str(good_grid), "--json", "--emit-cert", str(cert), "--name", "custom_ok"])
+    assert r_ok.returncode == 0, r_ok.stderr
+    d_ok = json.loads(r_ok.stdout)
+    assert d_ok["verified"] is True
+    assert d_ok["points_checked"] == 3
+    _check_lean_cert(cert)
+
+    bad_grid = tmp_path / "bad_grid.json"
+    bad_grid.write_text(json.dumps({
+        "arch": "sm90",
+        "width": "b128",
+        "points": [
+            {"param_n": 128, "B": 3, "M": 4, "S": 3, "row_bytes": 128},
+            {"param_n": 16384, "B": 4, "M": 4, "S": 3, "row_bytes": 16384},
+        ],
+    }))
+    r_bad = _run_lean(["check-parametric", "--grid-file", str(bad_grid), "--json"])
+    assert r_bad.returncode == 1
+    d_bad = json.loads(r_bad.stdout)
+    assert d_bad["verified"] is False
+    assert d_bad["counterexample"]["param_n"] == 16384
+    assert d_bad["counterexample"]["reason"] == "non_bijective_swizzle"
+
+
+def test_layer2_ptx_periodicity_guard_2param_and_sarif_fix(tmp_path: Path):
+    # 1. Non-periodic op (shr.u32) on param -> periodicity_proved must be False and NO ∀ theorem emitted
+    nonper_ptx = """.version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry nonper_k(.param .u32 p_n) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_n];
+    shr.u32 %r3, %r2, 4;
+    mul.lo.u32 %r4, %r1, %r3;
+    shl.b32 %r5, %r4, 2;
+    ld.shared.u32 %r6, [%r5];
+    ret;
+}
+"""
+    f_np = tmp_path / "nonper.ptx"
+    c_np = tmp_path / "nonper_cert.lean"
+    f_np.write_text(nonper_ptx)
+    r_np = _run_lean(["audit-ptx", str(f_np), "--arch", "sm_90a", "--json", "--emit-cert", str(c_np)])
+    assert r_np.returncode == 0, r_np.stderr
+    ps_np = json.loads(r_np.stdout)["kernels"][0]["parametric_sites"]
+    assert len(ps_np) == 1
+    assert ps_np[0]["periodicity_proved"] is False
+    assert "bounded sample" in ps_np[0]["precondition"]
+    assert "nvidia_col_stride" not in c_np.read_text()
+
+    # 2. Two runtime parameters (stride + uniform base offset) -> independent of base offset!
+    two_ptx = """.version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry two_param_k(.param .u32 p_stride, .param .u32 p_off) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<10>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_stride];
+    ld.param.u32 %r3, [p_off];
+    mul.lo.u32 %r4, %r1, %r2;
+    add.u32 %r5, %r4, %r3;
+    ld.shared.u32 %r6, [%r5];
+    ret;
+}
+"""
+    f_2p = tmp_path / "two_param.ptx"
+    f_2p.write_text(two_ptx)
+    r_2p = _run_lean(["audit-ptx", str(f_2p), "--arch", "sm_90a", "--json"])
+    assert r_2p.returncode == 0, r_2p.stderr
+    ps_2p = json.loads(r_2p.stdout)["kernels"][0]["parametric_sites"]
+    assert len(ps_2p) == 1
+    assert ps_2p[0]["param_name"] == "p_stride"
+    assert ps_2p[0]["param2_name"] == "p_off"
+    assert ps_2p[0]["periodicity_proved"] is True
+    assert "p_stride % 8 == 4" in ps_2p[0]["precondition"]
+    assert "independent of p_off" in ps_2p[0]["precondition"]
+
+    # 3. SARIF + --suggest-fix (Layer 2 -> Layer 3 bridge)
+    r_sarif = _run_lean(["audit-ptx", str(f_2p), "--arch", "sm_90a", "--format", "sarif", "--suggest-fix"])
+    assert r_sarif.returncode == 0, r_sarif.stderr
+    sarif = json.loads(r_sarif.stdout)
+    results = sarif["runs"][0]["results"]
+    assert any(res["ruleId"] == "tilecert/parametric-bank-conflict" and "parametric fix:" in res["message"]["text"] for res in results)
+
+
+def test_layer2_amdgpu_dwordx4_cfg_join_and_universal_forall_cert(tmp_path: Path):
+    asm = """\t.amdgcn_target "amdgcn-amd-amdhsa--gfx950"
+\t.globl\tamd_dwordx4_join
+\t.type\tamd_dwordx4_join,@function
+amd_dwordx4_join:
+\ts_load_dwordx4 s[4:7], s[0:1], 0x20
+\ts_waitcnt lgkmcnt(0)
+\tv_mul_lo_u32 v2, v0, s4
+\ts_cbranch_scc0 .Ljoin
+\ts_nop 0
+.Ljoin:
+\tds_read_b128 v[4:7], v2
+\ts_endpgm
+"""
+    asm_file = tmp_path / "amd_dwordx4.s"
+    cert_file = tmp_path / "amd_dwordx4_cert.lean"
+    asm_file.write_text(asm)
+
+    r = _run_lean(["audit-amdgpu", str(asm_file), "--arch", "gfx950", "--json", "--emit-cert", str(cert_file)])
+    assert r.returncode == 0, r.stderr
+    ps = json.loads(r.stdout)["kernels"][0]["parametric_sites"]
+    assert len(ps) == 1
+    assert ps[0]["param_name"] == "kernarg_0x20"
+    assert ps[0]["periodicity_proved"] is True
+    assert ps[0]["precondition"] == "kernarg_0x20 % 32 == 16"
+
+    # Must emit universal ∀ theorem using amd_cdna4_col_stride_b128_bcf (not just concrete witness!)
+    cert_txt = cert_file.read_text()
+    assert "amd_cdna4_col_stride_b128_bcf" in cert_txt
+    _check_lean_cert(cert_file)
+
+
+def test_layer3_amd_forall_pad_unbounded_swizzle_and_dual_arch_gf2(tmp_path: Path):
+    # 1. AMD dual-arch CDNA3+CDNA4 universal ∀ cols padding cert
+    amd_pad_cert = tmp_path / "amd_pad_cdna34.lean"
+    r_ap = _run_lean([
+        "optimize-parametric", "--kind", "pad", "--arch", "cdna3And4",
+        "--width", "b128", "--elem-bytes", "4", "--name", "cdna34_pad",
+        "--emit-cert", str(amd_pad_cert), "--json",
+    ])
+    assert r_ap.returncode == 0, r_ap.stderr
+    assert "amd_cdna3_col_stride_b128_bcf" in amd_pad_cert.read_text()
+    assert "amd_cdna4_col_stride_b128_bcf" in amd_pad_cert.read_text()
+    _check_lean_cert(amd_pad_cert)
+
+    # 2. Unbounded ∀ logRowB swizzle cert on NVIDIA SM90 AND ldmatrix access pattern
+    unb_cert = tmp_path / "sw_unbounded.lean"
+    r_sw = _run_lean([
+        "optimize-parametric", "--kind", "swizzle", "--arch", "sm90",
+        "--width", "b128", "--min-log-row", "7", "--max-log-row", "9",
+        "--name", "sm90_unb", "--emit-cert", str(unb_cert), "--json",
+    ])
+    assert r_sw.returncode == 0, r_sw.stderr
+    assert "nvidia_swizzle_b128_forall_logRowB" in unb_cert.read_text()
+    _check_lean_cert(unb_cert)
+
+    r_ldm = _run_lean([
+        "optimize-parametric", "--kind", "swizzle", "--arch", "sm90",
+        "--width", "b128", "--access-pattern", "ldmatrix",
+        "--min-log-row", "7", "--max-log-row", "9", "--json",
+    ])
+    assert r_ldm.returncode == 0, r_ldm.stderr
+    d_ldm = json.loads(r_ldm.stdout)
+    assert d_ldm["synthesized"] is True
+    assert d_ldm["access_pattern"] == "ldmatrix"
+
+    # 3. Dual-arch CDNA3+CDNA4 GF(2) XOR parametric synthesis + Lean cert + C++20 header
+    gf2_cert = tmp_path / "cdna34_gf2.lean"
+    gf2_hpp = tmp_path / "cdna34_gf2.hpp"
+    r_gf2 = _run_lean([
+        "optimize-parametric", "--kind", "gf2", "--arch", "cdna3And4",
+        "--width", "b128", "--min-log-row", "8", "--max-log-row", "10",
+        "--name", "cdna34_xor", "--emit-cert", str(gf2_cert), "--out-hpp", str(gf2_hpp), "--json",
+    ])
+    assert r_gf2.returncode == 0, r_gf2.stderr
+    d_gf2 = json.loads(r_gf2.stdout)
+    assert d_gf2["synthesized"] is True
+    assert d_gf2["verified_points"] == 3
+    _check_lean_cert(gf2_cert)
+
+    gpp = shutil.which("g++")
+    if gpp is not None:
+        drv = tmp_path / "test_gf2.cpp"
+        drv.write_text(f"""
+#include "{gf2_hpp.name}"
+#include <cassert>
+static_assert(cdna34_xor_gf2_swizzle_bytes<8>(cdna34_xor_gf2_swizzle_bytes<8>(0x350u)) == 0x350u);
+int main() {{
+  for (uint32_t x = 0; x < 4096; x += 16)
+    assert(cdna34_xor_gf2_swizzle_bytes<9>(cdna34_xor_gf2_swizzle_bytes<9>(x)) == x);
+  return 0;
+}}
+""")
+        out_bin = tmp_path / "test_gf2"
+        rc = subprocess.run([gpp, "-std=c++20", "-Wall", "-Werror", "-I", str(tmp_path), str(drv), "-o", str(out_bin)], text=True, capture_output=True)
+        assert rc.returncode == 0, rc.stderr
+        assert subprocess.run([str(out_bin)], text=True, capture_output=True).returncode == 0
+
+
+def test_compare_flags_parametric_regression(tmp_path: Path):
+    good = tmp_path / "before.ptx"
+    bad = tmp_path / "after.ptx"
+    good.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry k_param(.param .u32 p_s) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_s];
+    mul.lo.u32 %r3, %r1, %r2;
+    ld.shared.u32 %r4, [%r3];
+    ret;
+}
+""")
+    # Introducing `* 8` makes stride always a multiple of 8B -> ALWAYS_CONFLICT for every p_s
+    bad.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry k_param(.param .u32 p_s) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_s];
+    shl.b32 %r5, %r2, 3;
+    mul.lo.u32 %r3, %r1, %r5;
+    ld.shared.u32 %r4, [%r3];
+    ret;
+}
+""")
+    r = _run_py_cli(["compare", str(good), str(bad), "--arch", "sm_90a", "--json"])
+    assert r.returncode == 1
+    rep = json.loads(r.stdout)
+    assert rep["passed"] is False
+    assert any("PARAMETRIC REGRESSION" in msg for msg in rep["regressions"])
+
+
+def test_real_clang_compiled_cuda_and_hip_dynamic_kernels(tmp_path: Path):
+    if shutil.which("clang++") is None:
+        pytest.skip("clang++ not available")
+
+    cu = tmp_path / "dyn_kernel.cu"
+    cu.write_text("""
+extern __shared__ float smem[];
+
+__global__ void dyn_col_load_f32(float* out, int stride) {
+    int tid = threadIdx.x;
+    out[tid] = smem[tid * stride];
+}
+
+__global__ void dyn_col_load_f4(float4* out, int stride_f4) {
+    int tid = threadIdx.x;
+    float4* s4 = reinterpret_cast<float4*>(smem);
+    out[tid] = s4[tid * stride_f4];
+}
+
+__global__ void dyn_two_param(float* out, int stride, int base_off) {
+    int tid = threadIdx.x;
+    out[tid] = smem[base_off + tid * stride];
+}
+""")
+    cu_json = tmp_path / "cu_audit.json"
+    rc = _run_py_cli(["audit-cuda", str(cu), "--arch", "sm_90a", "--json", str(cu_json)])
+    assert rc.returncode == 0, rc.stderr
+    cu_doc = json.loads(cu_json.read_text())
+    cu_kernels = {k["name"]: k for f in cu_doc.get("files", [cu_doc]) for k in f.get("kernels", [])}
+    assert len(cu_kernels) == 3
+    for kname, k in cu_kernels.items():
+        psites = k.get("parametric_sites") or []
+        assert len(psites) == 1, f"expected 1 parametric site in {kname}, got {psites}"
+        assert psites[0]["verdict"] == "CONDITIONAL_BCF"
+        assert psites[0]["periodicity_proved"] is True
+        assert "% 2 == 1" in psites[0]["precondition"]
+        if "two_param" in kname:
+            assert psites[0]["param2_name"] is not None
+            assert "independent of" in psites[0]["precondition"]
+
+    hip = tmp_path / "dyn_kernel.hip"
+    hip.write_text("""
+__shared__ float lds[4096];
+
+__global__ void hip_dyn_col_f32(float* out, int stride) {
+    int tid = threadIdx.x;
+    out[tid] = lds[tid * stride];
+}
+
+__global__ void hip_dyn_col_f4(float4* out, int stride_f4) {
+    int tid = threadIdx.x;
+    float4* l4 = reinterpret_cast<float4*>(lds);
+    out[tid] = l4[tid * stride_f4];
+}
+""")
+    hip_json = tmp_path / "hip_audit.json"
+    rh = _run_py_cli(["audit-hip", str(hip), "--arch", "gfx942", "--json", str(hip_json)])
+    assert rh.returncode == 0, rh.stderr
+    hip_doc = json.loads(hip_json.read_text())
+    hip_kernels = {k["name"]: k for f in hip_doc.get("files", [hip_doc]) for k in f.get("kernels", [])}
+    assert len(hip_kernels) == 2
+    for kname, k in hip_kernels.items():
+        psites = k.get("parametric_sites") or []
+        assert len(psites) == 1, f"expected 1 parametric site in {kname}, got {psites}"
+        assert psites[0]["verdict"] == "CONDITIONAL_BCF"
+        assert psites[0]["periodicity_proved"] is True
+        assert "% 2 == 1" in psites[0]["precondition"]

@@ -1434,19 +1434,57 @@ def SymPtxExpr.onlyLK : SymPtxExpr → Bool
   | .prmt a b sel => a.onlyLK && b.onlyLK && sel.onlyLK
   | .shfl _ src _ _ => src.onlyLK
 
-/-- If `e` depends on a single unconstrained runtime `ld.param` variable (`param_*`) plus
-    `l`/`k`/loop IVs (and no other unresolved symbols), return `some paramVar`. -/
-def SymPtxExpr.singleParamVar? (e : SymPtxExpr) : Option String :=
-  let rec go (x : SymPtxExpr) (acc : Option String) : Option (Option String) :=
+/-- True iff `e` references any unconstrained runtime `ld.param` variable (`param_*`). -/
+def SymPtxExpr.usesParam : SymPtxExpr → Bool
+  | .const _ | .k2 | .iv _ | .stage _ | .argAligned _ _ => false
+  | .var nm => nm.startsWith "param_"
+  | .bin _ a b => a.usesParam || b.usesParam
+  | .lop3 a b c _ => a.usesParam || b.usesParam || c.usesParam
+  | .bfe a pos len => a.usesParam || pos.usesParam || len.usesParam
+  | .bfi f a pos len => f.usesParam || a.usesParam || pos.usesParam || len.usesParam
+  | .unOp _ a => a.usesParam
+  | .prmt a b sel => a.usesParam || b.usesParam || sel.usesParam
+  | .shfl _ src _ _ => src.usesParam
+
+/-- Sound syntactic check that `e` is congruent modulo `256` (and hence modulo `128`) in all
+    runtime `param_*` variables: allows ring/low-bit ops (`add`, `sub`, `mul`, `band`, `bor`,
+    `bxor`, `lop3`, `shl` by non-param, `bnot`/`neg`/`sext`/`zext`), and rejects non-periodic
+    ops (`div`, `rem`, `shr`, `ashr`, `min`, `max`, `mulHi`, `bfe`, `bfi`, `prmt`, `clz`,
+    `popc`, `brev`, `absS`) when applied to param-dependent subexpressions. -/
+def SymPtxExpr.isPeriodicMod256 (e : SymPtxExpr) : Bool :=
+  if !e.usesParam then true
+  else match e with
+  | .const _ | .k2 | .iv _ | .stage _ | .argAligned _ _ | .var _ => true
+  | .bin op a b =>
+      match op with
+      | .add | .sub | .mul | .band | .bor | .bxor | .mulWideS16 | .mulWideU16 =>
+          a.isPeriodicMod256 && b.isPeriodicMod256
+      | .shl | .shl16 =>
+          a.isPeriodicMod256 && !b.usesParam
+      | .div | .rem | .shr | .ashr | .shr16 | .ashr16 | .minU | .minS | .maxU | .maxS
+      | .mulHiU | .mulHiS => false
+  | .lop3 a b c _ => a.isPeriodicMod256 && b.isPeriodicMod256 && c.isPeriodicMod256
+  | .unOp op a =>
+      match op with
+      | .bnot | .neg | .sext8 | .sext16 | .zext8 | .zext16 => a.isPeriodicMod256
+      | .brev | .clz | .popc | .absS => false
+  | .shfl _ src _ _ => src.isPeriodicMod256
+  | .bfe _ _ _ | .bfi _ _ _ _ | .prmt _ _ _ => false
+
+/-- Collect up to 2 distinct unconstrained runtime `ld.param` variables (`param_*`) when `e`
+    contains no other unresolved symbols. Returns `none` if 0 params, > 2 params, or any
+    non-`l`/`k`/`param_*` opaque symbol appears. -/
+def SymPtxExpr.paramVars? (e : SymPtxExpr) : Option (List String) :=
+  let rec go (x : SymPtxExpr) (acc : List String) : Option (List String) :=
     match x with
     | .const _ | .k2 | .iv _ | .stage _ => some acc
     | .argAligned _ _ => none
     | .var nm =>
         if nm == "l" || nm == "k" then some acc
         else if nm.startsWith "param_" then
-          match acc with
-          | none => some (some nm)
-          | some prev => if prev == nm then some acc else none
+          if acc.contains nm then some acc
+          else if acc.length < 2 then some (acc ++ [nm])
+          else none
         else none
     | .bin _ a b => (go a acc).bind (go b)
     | .lop3 a b c _ => ((go a acc).bind (go b)).bind (go c)
@@ -1455,12 +1493,19 @@ def SymPtxExpr.singleParamVar? (e : SymPtxExpr) : Option String :=
     | .unOp _ a => go a acc
     | .prmt a b sel => ((go a acc).bind (go b)).bind (go sel)
     | .shfl _ src _ _ => go src acc
-  match go e none with
-  | some (some pv) => some pv
+  match go e [] with
+  | some vs => if vs.isEmpty then none else some vs
+  | none => none
+
+/-- If `e` depends on a single unconstrained runtime `ld.param` variable (`param_*`) plus
+    `l`/`k`/loop IVs (and no other unresolved symbols), return `some paramVar`. -/
+def SymPtxExpr.singleParamVar? (e : SymPtxExpr) : Option String :=
+  match e.paramVars? with
+  | some [pv] => some pv
   | _ => none
 
-/-- Evaluate a `SymPtxExpr` substituting a concrete value `pVal` for runtime parameter `paramVar`. -/
-def SymPtxExpr.evalWithParam (e : SymPtxExpr) (paramVar : String) (pVal lane kVal : Nat)
+/-- Evaluate a `SymPtxExpr` substituting concrete values for up to 2 runtime parameters. -/
+def SymPtxExpr.evalWithParam2 (e : SymPtxExpr) (pv1 pv2 : String) (p1Val p2Val lane kVal : Nat)
     (k2Val : Nat := 0) (stageVal : Nat := 0) : Nat :=
   let m32 := 0x100000000
   match e with
@@ -1468,44 +1513,50 @@ def SymPtxExpr.evalWithParam (e : SymPtxExpr) (paramVar : String) (pVal lane kVa
   | .var nm =>
       if nm == "l" then lane % m32
       else if nm == "k" then kVal % m32
-      else if nm == paramVar then pVal % m32
+      else if nm == pv1 then p1Val % m32
+      else if nm == pv2 then p2Val % m32
       else 0
   | .k2 => k2Val % m32
   | .iv _ => 0
   | .stage m => (if m == 0 then 0 else stageVal % m) % m32
   | .argAligned _ _ => 0
   | .bin op a b =>
-      let av := UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal)
-      let bv := UInt32.ofNat (b.evalWithParam paramVar pVal lane kVal k2Val stageVal)
+      let av := UInt32.ofNat (a.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal)
+      let bv := UInt32.ofNat (b.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal)
       (evalPtxBinOp op av bv).toNat
   | .lop3 a b c imm =>
       (evalPtxLop3U32
-        (UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal))
-        (UInt32.ofNat (b.evalWithParam paramVar pVal lane kVal k2Val stageVal))
-        (UInt32.ofNat (c.evalWithParam paramVar pVal lane kVal k2Val stageVal)) imm).toNat
+        (UInt32.ofNat (a.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal))
+        (UInt32.ofNat (b.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal))
+        (UInt32.ofNat (c.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal)) imm).toNat
   | .bfe a pos len =>
-      let av := a.evalWithParam paramVar pVal lane kVal k2Val stageVal
-      let p := pos.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
-      let l := len.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
+      let av := a.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal
+      let p := pos.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal &&& 31
+      let l := len.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal &&& 31
       let mask := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
       ((av >>> p) &&& mask) % m32
   | .bfi f a pos len =>
-      let fv := f.evalWithParam paramVar pVal lane kVal k2Val stageVal
-      let av := a.evalWithParam paramVar pVal lane kVal k2Val stageVal
-      let p := pos.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
-      let l := len.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
+      let fv := f.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal
+      let av := a.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal
+      let p := pos.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal &&& 31
+      let l := len.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal &&& 31
       let m := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
       let insMask := (m <<< p) &&& 0xFFFFFFFF
       (((av &&& (0xFFFFFFFF ^^^ insMask)) ||| (((fv &&& m) <<< p) &&& insMask)) &&& 0xFFFFFFFF) % m32
   | .unOp op a =>
-      (evalPtxUnOp op (UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal))).toNat
+      (evalPtxUnOp op (UInt32.ofNat (a.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal))).toNat
   | .prmt a b sel =>
       (evalPtxPrmt
-        (UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal))
-        (UInt32.ofNat (b.evalWithParam paramVar pVal lane kVal k2Val stageVal))
-        (UInt32.ofNat (sel.evalWithParam paramVar pVal lane kVal k2Val stageVal))).toNat
+        (UInt32.ofNat (a.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal))
+        (UInt32.ofNat (b.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal))
+        (UInt32.ofNat (sel.evalWithParam2 pv1 pv2 p1Val p2Val lane kVal k2Val stageVal))).toNat
   | .shfl mode src off clamp =>
-      src.evalWithParam paramVar pVal (evalPtxShflLane mode (lane % 32) off clamp) kVal k2Val stageVal
+      src.evalWithParam2 pv1 pv2 p1Val p2Val (evalPtxShflLane mode (lane % 32) off clamp) kVal k2Val stageVal
+
+/-- Evaluate a `SymPtxExpr` substituting a concrete value `pVal` for runtime parameter `paramVar`. -/
+def SymPtxExpr.evalWithParam (e : SymPtxExpr) (paramVar : String) (pVal lane kVal : Nat)
+    (k2Val : Nat := 0) (stageVal : Nat := 0) : Nat :=
+  e.evalWithParam2 paramVar paramVar pVal pVal lane kVal k2Val stageVal
 
 def SymPtxExpr.hasK : SymPtxExpr → Bool
   | .const _ | .k2 | .iv _ | .stage _ | .argAligned _ _ => false
@@ -4310,8 +4361,10 @@ structure PtxParamSiteResult where
   sourceFile      : Option String := none
   sourceLine      : Option Nat := none
   kind            : AccessKind := .load
-  affineColBase?  : Option (Nat × Nat) := none
-  sampleGoodAddrs? : Option (Nat × Array Nat) := none
+  affineColBase?    : Option (Nat × Nat) := none
+  sampleGoodAddrs?  : Option (Nat × Array Nat) := none
+  periodicityProved : Bool := true
+  param2Name        : Option String := none
   deriving Repr
 
 structure PtxKernelResult where
@@ -5176,28 +5229,36 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     if !didSlice && parametricSites.size < 64 then
       for exprRaw in paths do
         let expr := (normalizeRingStage exprRaw).stripAligned128
-        match expr.singleParamVar? with
-        | some pv =>
+        let isPer := expr.isPeriodicMod256
+        let kIters := if expr.hasK then 8 else 1
+        let alignReq := max 1 w.bytesPerAccess
+        match expr.paramVars? with
+        | some [pv] =>
             let cleanName := if pv.startsWith "param_" then (pv.drop 6).toString else pv
-            let alignReq := max 1 w.bytesPerAccess
             let allAlignedAt (pVal : Nat) : Bool :=
               (List.finRange 32).all fun l =>
                 !laneActive32 activeMask l || ((expr.evalWithParam pv pVal l.val 0) % alignReq == 0)
             let paramStep :=
               (([1, 2, 4, 8, 16] : List Nat).find? (fun s => allAlignedAt (128 + s))).getD (max 4 ab)
-            let analysis := analyzeNvidiaSymbolicParam cleanName kind w activeMask
-              (fun pVal l => expr.evalWithParam pv pVal l.val 0) paramStep
+            let analysis := analyzeNvidiaSymbolicParamLoop cleanName kind w activeMask
+              (fun pVal kVal l => expr.evalWithParam pv pVal l.val kVal) paramStep kIters
+            let preStr :=
+              if isPer then analysis.precondition
+              else analysis.precondition ++ " (bounded sample — non-periodic op on param)"
             -- Detect exact affine column-stride form `base + l * (p * scale)` for universal `∀ p` certs
-            let base0 := expr.evalWithParam pv 128 0 0
-            let v128 := expr.evalWithParam pv 128 1 0
-            let v129 := expr.evalWithParam pv 129 1 0
+            -- (only sound when periodicity is syntactically proved and `k`-independent)
             let affCol? : Option (Nat × Nat) :=
-              if v129 > v128 then
-                let sc := v129 - v128
-                let ok := ([128, 129, 132, 136] : List Nat).all fun pvTest =>
-                  (List.finRange 32).all fun l =>
-                    expr.evalWithParam pv pvTest l.val 0 == (base0 + l.val * (pvTest * sc)) % 0x100000000
-                if ok then some (base0, sc) else none
+              if isPer && !expr.hasK then
+                let base0 := expr.evalWithParam pv 128 0 0
+                let v128 := expr.evalWithParam pv 128 1 0
+                let v129 := expr.evalWithParam pv 129 1 0
+                if v129 > v128 then
+                  let sc := v129 - v128
+                  let ok := ([128, 129, 132, 136] : List Nat).all fun pvTest =>
+                    (List.finRange 32).all fun l =>
+                      expr.evalWithParam pv pvTest l.val 0 == (base0 + l.val * (pvTest * sc)) % 0x100000000
+                  if ok then some (base0, sc) else none
+                else none
               else none
             let goodSample? : Option (Nat × Array Nat) :=
               match analysis.goodResidues.head? with
@@ -5210,14 +5271,44 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
               isStore := isSt, activeMask := activeMask, activeLanes := activeLanes,
               inLoop := inLp, paramName := analysis.paramName,
               modulus := analysis.modulus, alignStep := analysis.alignStep,
-              verdict := analysis.verdict, precondition := analysis.precondition,
+              verdict := analysis.verdict, precondition := preStr,
               goodResidues := analysis.goodResidues, badResidues := analysis.badResidues,
               worstWay := analysis.worstWay, worstWitness := analysis.worstWitness,
               sourceFile := ins.sourceFile, sourceLine := ins.sourceLine,
-              kind := kind, affineColBase? := affCol?, sampleGoodAddrs? := goodSample?
+              kind := kind, affineColBase? := affCol?, sampleGoodAddrs? := goodSample?,
+              periodicityProved := isPer, param2Name := none
             }
             break
-        | none => pure ()
+        | some [pv1, pv2] =>
+            let clean1 := if pv1.startsWith "param_" then (pv1.drop 6).toString else pv1
+            let clean2 := if pv2.startsWith "param_" then (pv2.drop 6).toString else pv2
+            let aligned1 (v : Nat) : Bool :=
+              (List.finRange 32).all fun l =>
+                !laneActive32 activeMask l || ((expr.evalWithParam2 pv1 pv2 v 128 l.val 0) % alignReq == 0)
+            let aligned2 (v : Nat) : Bool :=
+              (List.finRange 32).all fun l =>
+                !laneActive32 activeMask l || ((expr.evalWithParam2 pv1 pv2 128 v l.val 0) % alignReq == 0)
+            let step1 := (([1, 2, 4, 8, 16] : List Nat).find? (fun s => aligned1 (128 + s))).getD (max 4 ab)
+            let step2 := (([1, 2, 4, 8, 16] : List Nat).find? (fun s => aligned2 (128 + s))).getD (max 4 ab)
+            let a2 := analyzeNvidiaSymbolicParam2 clean1 clean2 kind w activeMask
+              (fun v1 v2 kVal l => expr.evalWithParam2 pv1 pv2 v1 v2 l.val kVal) step1 step2 kIters
+            let preStr :=
+              if isPer then a2.precondition
+              else a2.precondition ++ " (bounded sample — non-periodic op on param)"
+            parametricSites := parametricSites.push {
+              pc := pcI, opcode := op, accessBytes := ab, accessWidth := w,
+              isStore := isSt, activeMask := activeMask, activeLanes := activeLanes,
+              inLoop := inLp, paramName := clean1,
+              modulus := a2.modulus, alignStep := a2.step1,
+              verdict := a2.verdict, precondition := preStr,
+              goodResidues := [], badResidues := [],
+              worstWay := a2.worstWay, worstWitness := a2.worstWitness.map Prod.fst,
+              sourceFile := ins.sourceFile, sourceLine := ins.sourceLine,
+              kind := kind, affineColBase? := none, sampleGoodAddrs? := none,
+              periodicityProved := isPer, param2Name := some clean2
+            }
+            break
+        | _ => pure ()
     if !didSlice && writesSmem && trackUninit then
       seenStore := true
       unknownStoreSeen := true
@@ -5625,6 +5716,7 @@ private def ptxUmmaDescToJson (u : PtxUmmaDescResult) : String :=
 private def ptxParamSiteToJson (p : PtxParamSiteResult) : String :=
   let srcFileJson := match p.sourceFile with | some sf => ptxJsonStr sf | none => "null"
   let srcLineJson := match p.sourceLine with | some sl => toString sl | none => "null"
+  let p2Json := match p.param2Name with | some s => ptxJsonStr s | none => "null"
   let goodJson := "[" ++ String.intercalate "," (p.goodResidues.map toString) ++ "]"
   let badJson := "[" ++ String.intercalate "," (p.badResidues.map toString) ++ "]"
   "{" ++ String.intercalate "," [
@@ -5636,8 +5728,10 @@ private def ptxParamSiteToJson (p : PtxParamSiteResult) : String :=
     s!"\"active_lanes\":{p.activeLanes}",
     s!"\"in_loop\":{p.inLoop}",
     s!"\"param_name\":{ptxJsonStr p.paramName}",
+    s!"\"param2_name\":{p2Json}",
     s!"\"modulus\":{p.modulus}",
     s!"\"align_step\":{p.alignStep}",
+    s!"\"periodicity_proved\":{p.periodicityProved}",
     s!"\"verdict\":{ptxJsonStr p.verdict.toStr}",
     s!"\"precondition\":{ptxJsonStr p.precondition}",
     s!"\"good_residues\":{goodJson}",

@@ -209,8 +209,8 @@ private def printUsage : IO Unit := do
   IO.println "  tilecert-lean check-ptx-expr --expr \"<sexpr>\" [--read-expr \"<sexpr>\"] [--rows R --cols C --limit L] [--width <w>] [--iv-bound N]"
   IO.println "  tilecert-lean check-sf --fmt <nvfp4|mxfp4|mxfp8> --mn M --k K [--batches L] [--stride-sfk N] [--buf-bytes B]"
   IO.println "  tilecert-lean optimize [--layout \"<expr>\" | --rows R --cols C --elem-bytes E | --ptx-expr \"<sexpr>\"] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--name N] [--out-hpp F] [--out-lean F]"
-  IO.println "  tilecert-lean check-parametric [--preset quack-uncapped|quack-capped | --swizzle-grid ... | --stride-param <name> ...] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--json] [--emit-cert F]"
-  IO.println "  tilecert-lean optimize-parametric --kind <pad|swizzle> [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--elem-bytes E] [--min-log-row L0] [--max-log-row L1] [--name N] [--emit-cert F] [--out-hpp F] [--json]"
+  IO.println "  tilecert-lean check-parametric [--preset quack-uncapped|quack-capped | --swizzle-grid ... | --grid-file F.json | --stride-param <name> ...] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--access-pattern col|ldmatrix|transpose] [--json] [--emit-cert F]"
+  IO.println "  tilecert-lean optimize-parametric --kind <pad|swizzle|gf2> [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width <w>] [--access-pattern col|ldmatrix|transpose] [--elem-bytes E] [--min-log-row L0] [--max-log-row L1] [--name N] [--emit-cert F] [--out-hpp F] [--json]"
   IO.println "  tilecert-lean audit-amdgpu <file.s> [--arch cdna3|cdna4|gfx942|gfx950] [--assume spec] [--json] [--format sarif] [--hot-only] [--first-party-only] [--check-global] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ptx <file.ptx> [--arch sm_80|sm_89|sm_90a|sm_100a|sm_103a|sm_120|sm_120a|sm_121a] [--max-sites N] [--assume spec] [--json] [--format sarif] [--hot-only] [--first-party-only] [--check-global] [--strict] [--suggest-fix] [--emit-cert Out.lean]"
   IO.println "  tilecert-lean audit-ttgir <file.ttgir> [--arch auto|sm_80|sm_90a|sm_100a|sm_120|gfx942|gfx950] [--json] [--format sarif] [--suggest-fix] [--emit-cert Out.lean]"
@@ -1451,6 +1451,21 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
               | none => ""
             else ""
           findings := findings ++ [{ ruleId := "tilecert/bank-conflict", level := "warning", message := s!"{k.name}: {s.opcode} LDS bank conflict (maxWay={s.maxWay}, stalls={s.excessWavefronts}){fixSuffix}", uri := uri, line := ln }]
+      for ps in k.parametricSites do
+        if ps.verdict != .alwaysBcf then
+          let uri := ps.sourceFile.getD defaultUri
+          let ln := ps.sourceLine.getD 1
+          let lvl := if ps.verdict == .alwaysConflict then "warning" else "note"
+          let pArch : ParamArch := match k.arch with | .cdna3 => .cdna3 | .cdna4 => .cdna4
+          let pW : AccessWidth := match ps.width with
+            | .b8 => .b8 | .b16 => .b16 | .b32 => .b32 | .b64 => .b64 | .b96 | .b128 => .b128
+          let fixSfx :=
+            if o.suggestFix then
+              match synthesizeParametricPad pArch pW (max 1 (min 4 ps.alignStep)) with
+              | some r => s!" | parametric fix: pad +{r.padBytes}B when stride%{r.periodBytes} ∈ {r.badResidues}"
+              | none => ""
+            else ""
+          findings := findings ++ [{ ruleId := "tilecert/parametric-bank-conflict", level := lvl, message := s!"{k.name}: {ps.opcode} runtime param `{ps.paramName}` ({ps.verdict.toStr}, precondition: {ps.precondition}, worst={ps.worstWay}-way){fixSfx}", uri := uri, line := ln }]
       for e in k.errors do
         findings := findings ++ [{ ruleId := "tilecert/bounds-violation", level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
     IO.println (emitSarifJson findings)
@@ -1501,7 +1516,14 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
             IO.println s!"  [GLOBAL] pc={g.pc} `{g.opcode}` ({g.accessBytes}B/lane): {g.distinctCacheLines64} cache lines (ideal {g.idealCacheLines64})"
       for ps in k.parametricSites do
         let witStr := match ps.worstWitness with | some wv => s!" (worst={ps.worstWay}-way @ {ps.paramName}={wv})" | none => ""
-        IO.println s!"  [PARAM] pc={ps.pc} `{ps.opcode}` param={ps.paramName} verdict={ps.verdict.toStr} precondition: {ps.precondition}{witStr}"
+        let p2Str := match ps.param2Name with | some s => s!",{s}" | none => ""
+        IO.println s!"  [PARAM] pc={ps.pc} `{ps.opcode}` param={ps.paramName}{p2Str} verdict={ps.verdict.toStr} precondition: {ps.precondition}{witStr}"
+        if o.suggestFix && ps.verdict != .alwaysBcf then
+          let pArch : ParamArch := match k.arch with | .cdna3 => .cdna3 | .cdna4 => .cdna4
+          let pW : AccessWidth := match ps.width with
+            | .b8 => .b8 | .b16 => .b16 | .b32 => .b32 | .b64 => .b64 | .b96 | .b128 => .b128
+          if let some r := synthesizeParametricPad pArch pW (max 1 (min 4 ps.alignStep)) then
+            IO.println s!"    PARAM_FIX: pad +{r.padElems} elems (+{r.padBytes}B) when stride%{r.periodBytes} ∈ {r.badResidues} (run `tilecert optimize-parametric --kind pad --arch {pArch.toName} --width {widthName pW}`)"
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     if kernels.size > 1 then
@@ -1559,6 +1581,19 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
               | none => ""
             else ""
           findings := findings ++ [{ ruleId := "tilecert/bank-conflict", level := "warning", message := s!"{k.name}: {s.opcode} bank conflict (maxWay={s.maxWay}, excess={s.excessWavefronts}){fixSuffix}", uri := uri, line := ln }]
+      for ps in k.parametricSites do
+        if ps.verdict != .alwaysBcf then
+          let uri := ps.sourceFile.getD defaultUri
+          let ln := ps.sourceLine.getD 1
+          let lvl := if ps.verdict == .alwaysConflict then "warning" else "note"
+          let pArch : ParamArch := if (k.arch.toLower.splitOn "100").length > 1 then .sm100 else .sm90
+          let fixSfx :=
+            if o.suggestFix then
+              match synthesizeParametricPad pArch ps.accessWidth (max 1 (min 4 ps.alignStep)) with
+              | some r => s!" | parametric fix: pad +{r.padBytes}B when stride%{r.periodBytes} ∈ {r.badResidues}"
+              | none => ""
+            else ""
+          findings := findings ++ [{ ruleId := "tilecert/parametric-bank-conflict", level := lvl, message := s!"{k.name}: {ps.opcode} runtime param `{ps.paramName}` ({ps.verdict.toStr}, precondition: {ps.precondition}, worst={ps.worstWay}-way){fixSfx}", uri := uri, line := ln }]
       for e in k.errors do
         let rid := if (e.splitOn "TMEM").length > 1 || (e.splitOn "tmem").length > 1 || (e.splitOn "cta_group").length > 1 then "tilecert/tmem-error" else "tilecert/bounds-violation"
         findings := findings ++ [{ ruleId := rid, level := "error", message := s!"{k.name}: {e}", uri := defaultUri, line := 1 }]
@@ -1613,7 +1648,12 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
       for ps in k.parametricSites do
         let loc := fmtFixLoc ps.sourceFile ps.sourceLine
         let witStr := match ps.worstWitness with | some wv => s!" (worst={ps.worstWay}-way @ {ps.paramName}={wv})" | none => ""
-        IO.println s!"  [PARAM] {loc}pc={ps.pc} `{ps.opcode}` param={ps.paramName} verdict={ps.verdict.toStr} precondition: {ps.precondition}{witStr}"
+        let p2Str := match ps.param2Name with | some s => s!",{s}" | none => ""
+        IO.println s!"  [PARAM] {loc}pc={ps.pc} `{ps.opcode}` param={ps.paramName}{p2Str} verdict={ps.verdict.toStr} precondition: {ps.precondition}{witStr}"
+        if o.suggestFix && ps.verdict != .alwaysBcf then
+          let pArch : ParamArch := if (k.arch.toLower.splitOn "100").length > 1 then .sm100 else .sm90
+          if let some r := synthesizeParametricPad pArch ps.accessWidth (max 1 (min 4 ps.alignStep)) then
+            IO.println s!"    PARAM_FIX: pad +{r.padElems} elems (+{r.padBytes}B) when stride%{r.periodBytes} ∈ {r.badResidues} (run `tilecert optimize-parametric --kind pad --arch {pArch.toName} --width {widthName ps.accessWidth}`)"
       for e in k.errors do
         IO.println s!"  ERROR: {e}"
     if kernels.size > 1 then
@@ -1725,12 +1765,80 @@ private def jsonEscapeBasic (s : String) : String :=
 private def jsonNatListBasic (xs : List Nat) : String :=
   "[" ++ String.intercalate "," (xs.map toString) ++ "]"
 
+private def parseJsonIntAfter (chunk key : String) : Option Int :=
+  match chunk.splitOn ("\"" ++ key ++ "\":") with
+  | _ :: rest :: _ =>
+      let trimmed := rest.trimAsciiStart.toString
+      let chars := trimmed.toList
+      match chars with
+      | '-' :: ds =>
+          let numStr := String.ofList (ds.takeWhile Char.isDigit)
+          numStr.toNat?.map fun n => -(Int.ofNat n)
+      | _ =>
+          let numStr := String.ofList (chars.takeWhile Char.isDigit)
+          numStr.toNat?.map Int.ofNat
+  | _ => none
+
+private def parseJsonStrAfter (chunk key : String) : Option String :=
+  match chunk.splitOn ("\"" ++ key ++ "\":") with
+  | _ :: rest :: _ =>
+      let trimmed := rest.trimAsciiStart.toString
+      if trimmed.startsWith "\"" then
+        let inner := (trimmed.drop 1).toString
+        match inner.splitOn "\"" with
+        | h :: _ => some h
+        | [] => none
+      else none
+  | _ => none
+
+/-- Parse a user-supplied JSON parameter grid file (either `[{...}, ...]` or
+    `{"arch": "sm90", "width": "b128", "points": [{...}, ...]}`) into `(arch?, width?, points)`. -/
+private def parseParamGridJson (txt : String) (defaultPat : ParamAccessPattern) :
+    Except String (Option ParamArch × Option AccessWidth × List ParamSwizzlePoint) := do
+  let arch? := (parseJsonStrAfter txt "arch").bind parseParamArchOpt
+  let width? := (parseJsonStrAfter txt "width").bind parseWidthOpt
+  let body :=
+    match txt.splitOn "\"points\"" with
+    | _ :: rest :: _ => rest
+    | _ => txt
+  -- Extract `{ ... }` object blocks
+  let rawObjs := (body.splitOn "{").drop 1
+  let mut pts : List ParamSwizzlePoint := []
+  for raw in rawObjs do
+    let obj := match raw.splitOn "}" with | h :: _ => h | [] => raw
+    let b? := parseJsonNatAfter obj "B"
+    let m? := parseJsonNatAfter obj "M"
+    let s? := parseJsonIntAfter obj "S"
+    let rowB? := parseJsonNatAfter obj "row_bytes"
+    match b?, m?, s?, rowB? with
+    | some b, some m, some s, some rowB =>
+        let sw : Swizzle := { B := b, M := m, S := s }
+        let vecB := (parseJsonNatAfter obj "vec_bytes").getD (1 <<< m)
+        let paramN := (parseJsonNatAfter obj "param_n").getD rowB
+        let paramSub := (parseJsonNatAfter obj "param_sub").getD 0
+        let defBuf :=
+          let rawBuf := max (rowB * 32) sw.spanSize
+          ((rawBuf + sw.spanSize - 1) / sw.spanSize) * sw.spanSize
+        let bufB := (parseJsonNatAfter obj "buf_bytes").getD defBuf
+        let pat := ((parseJsonStrAfter obj "access_pattern").bind ParamAccessPattern.ofString?).getD defaultPat
+        pts := pts ++ [{
+          paramN := paramN, paramSub := paramSub, swizzle := sw,
+          vecBytes := vecB, rowBytes := rowB, bufBytes := bufB, accessPattern := pat
+        }]
+    | _, _, _, _ => pure ()
+  if pts.isEmpty then
+    .error "no valid swizzle grid points found (each point requires B, M, S, row_bytes)"
+  else
+    .ok (arch?, width?, pts)
+
 private def cmdCheckParametric (args : List String) : IO UInt32 := do
   let mut preset? : Option String := none
   let mut swizzleGrid := false
+  let mut gridFile? : Option String := none
   let mut strideParam? : Option String := none
   let mut arch : ParamArch := .sm90
   let mut width : AccessWidth := .b128
+  let mut accessPat : ParamAccessPattern := .col
   let mut bCap : Nat := 3
   let mut mBase : Nat := 4
   let mut sMin : Nat := 3
@@ -1746,6 +1854,7 @@ private def cmdCheckParametric (args : List String) : IO UInt32 := do
     match rest with
     | "--preset" :: v :: tl => preset? := some v; rest := tl
     | "--swizzle-grid" :: tl => swizzleGrid := true; rest := tl
+    | "--grid-file" :: v :: tl => gridFile? := some v; rest := tl
     | "--stride-param" :: v :: tl => strideParam? := some v; rest := tl
     | "--arch" :: v :: tl =>
         match parseParamArchOpt v with
@@ -1755,6 +1864,10 @@ private def cmdCheckParametric (args : List String) : IO UInt32 := do
         match parseWidthOpt v with
         | some w => width := w; rest := tl
         | none => IO.eprintln s!"ERROR: unknown --width '{v}'"; return 2
+    | "--access-pattern" :: v :: tl =>
+        match ParamAccessPattern.ofString? v with
+        | some p => accessPat := p; rest := tl
+        | none => IO.eprintln s!"ERROR: unknown --access-pattern '{v}' (expected col|ldmatrix|transpose)"; return 2
     | "--b-cap" :: v :: tl =>
         match v.toNat? with | some n => bCap := n; rest := tl | none => IO.eprintln s!"ERROR: invalid --b-cap '{v}'"; return 2
     | "--m-base" :: v :: tl =>
@@ -1773,7 +1886,7 @@ private def cmdCheckParametric (args : List String) : IO UInt32 := do
     | "--emit-cert" :: v :: tl | "--out-lean" :: v :: tl => certOut? := some v; rest := tl
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--help" :: _ | "-h" :: _ =>
-        IO.println "Usage: tilecert-lean check-parametric [--preset quack-uncapped|quack-capped | --swizzle-grid ... | --stride-param <name> ...] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width b32|b64|b128] [--json] [--emit-cert F]"
+        IO.println "Usage: tilecert-lean check-parametric [--preset quack-uncapped|quack-capped | --swizzle-grid ... | --grid-file F.json | --stride-param <name> ...] [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width b32|b64|b128] [--access-pattern col|ldmatrix|transpose] [--json] [--emit-cert F]"
         return 0
     | tok :: _ => IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
     | [] => break
@@ -1823,29 +1936,39 @@ private def cmdCheckParametric (args : List String) : IO UInt32 := do
         IO.println s!"WORST_WITNESS={analysis.paramName}={wv} ({analysis.worstWay}-way)"
     return (if analysis.verdict == .alwaysConflict then 1 else 0)
 
-  let (gridArch, gridW, gridPts, ruleOpt?) : (ParamArch × AccessWidth × List ParamSwizzlePoint × Option ParamSwizzleRule) :=
+  let mut gridArch := arch
+  let mut gridW := width
+  let mut gridPts : List ParamSwizzlePoint := []
+  let mut ruleOpt? : Option ParamSwizzleRule := none
+  if let some gf := gridFile? then
+    let txt ← IO.FS.readFile gf
+    match parseParamGridJson txt accessPat with
+    | .error e => IO.eprintln s!"ERROR: {gf}: {e}"; return 2
+    | .ok (fa?, fw?, fpts) =>
+        if let some fa := fa? then gridArch := fa
+        if let some fw := fw? then gridW := fw
+        gridPts := fpts
+  else
     match preset? with
-    | some "quack-uncapped" => (.sm90, .b128, quackHadamardGrid false, none)
-    | some "quack-capped"   => (.sm90, .b128, quackHadamardGrid true, none)
-    | some _ =>
-        -- handled below as error
-        (.sm90, .b128, [], none)
+    | some "quack-uncapped" =>
+        gridArch := .sm90; gridW := .b128; gridPts := quackHadamardGrid false
+    | some "quack-capped" =>
+        gridArch := .sm90; gridW := .b128; gridPts := quackHadamardGrid true
+    | some p =>
+        IO.eprintln s!"ERROR: unknown --preset '{p}' (expected quack-uncapped|quack-capped)"
+        return 2
     | none =>
+        if !swizzleGrid then
+          IO.eprintln "ERROR: check-parametric requires --preset <quack-uncapped|quack-capped>, --swizzle-grid, --grid-file <F.json>, or --stride-param <name>"
+          return 2
         let r : ParamSwizzleRule := {
           arch := arch, width := width, vecBytes := width.bytesPerAccess,
           mBase := mBase, bCap := bCap, sMin := sMin,
           minLogRowB := minLogRow, maxLogRowB := maxLogRow,
-          verifiedPts := if maxLogRow ≥ minLogRow then maxLogRow - minLogRow + 1 else 0
+          verifiedPts := if maxLogRow ≥ minLogRow then maxLogRow - minLogRow + 1 else 0,
+          accessPattern := accessPat
         }
-        (arch, width, r.instantiateGrid, some r)
-
-  if let some p := preset? then
-    if p != "quack-uncapped" && p != "quack-capped" then
-      IO.eprintln s!"ERROR: unknown --preset '{p}' (expected quack-uncapped|quack-capped)"
-      return 2
-  else if !swizzleGrid then
-    IO.eprintln "ERROR: check-parametric requires --preset <quack-uncapped|quack-capped>, --swizzle-grid, or --stride-param <name>"
-    return 2
+        gridArch := arch; gridW := width; gridPts := r.instantiateGrid; ruleOpt? := some r
 
   let res := checkParamSwizzleGrid gridArch gridW gridPts
   match res with
@@ -1854,20 +1977,53 @@ private def cmdCheckParametric (args : List String) : IO UInt32 := do
         match ruleOpt? with
         | some r => IO.FS.writeFile cp (emitParametricSwizzleLeanCert thmName { r with verifiedPts := n })
         | none =>
-            let isCapped := preset? == some "quack-capped"
-            let cert := String.intercalate "\n" [
-              "/- Auto-generated by TileCert Parametric Swizzle Grid Verifier (kernel-checked, zero sorry). -/",
-              "import TileCert.Hardware.Parametric",
-              "",
-              "open TileCert.Hardware",
-              "",
-              "set_option maxRecDepth 65536 in",
-              s!"theorem {thmName}_quack_grid_valid :",
-              s!"    ∀ pt ∈ quackHadamardGrid {isCapped}, ParamSwizzlePointValid .sm90 .b128 pt :=",
-              s!"  checkParamSwizzleGrid_sound .sm90 .b128 (quackHadamardGrid {isCapped}) {n} (by decide)",
-              ""
-            ]
-            IO.FS.writeFile cp cert
+            if gridFile?.isSome then
+              let archCtor := match gridArch with
+                | .sm90 => ".sm90" | .sm100 => ".sm100" | .cdna3 => ".cdna3"
+                | .cdna4 => ".cdna4" | .cdna3And4 => ".cdna3And4"
+              let wCtor := match gridW with
+                | .b8 => ".b8" | .b16 => ".b16" | .b32 => ".b32" | .b64 => ".b64"
+                | .b128 => ".b128" | .b256 => ".b256"
+                | .ldmatrix_x1 => ".ldmatrix_x1" | .ldmatrix_x2 => ".ldmatrix_x2" | .ldmatrix_x4 => ".ldmatrix_x4"
+              let ptStrs := gridPts.map fun pt =>
+                let pc := match pt.accessPattern with | .col => ".col" | .ldmatrix => ".ldmatrix" | .transpose => ".transpose"
+                "  { paramN := " ++ toString pt.paramN ++ ", paramSub := " ++ toString pt.paramSub ++
+                ", swizzle := { B := " ++ toString pt.swizzle.B ++ ", M := " ++ toString pt.swizzle.M ++
+                ", S := " ++ toString pt.swizzle.S ++ " }, vecBytes := " ++ toString pt.vecBytes ++
+                ", rowBytes := " ++ toString pt.rowBytes ++ ", bufBytes := " ++ toString pt.bufBytes ++
+                ", accessPattern := " ++ pc ++ " }"
+              let cert := String.intercalate "\n" ([
+                "/- Auto-generated by TileCert Parametric Grid-File Verifier (kernel-checked, zero sorry). -/",
+                "import TileCert.Hardware.Parametric",
+                "",
+                "open TileCert TileCert.Hardware",
+                "",
+                s!"def {thmName}_grid : List ParamSwizzlePoint := ["
+              ] ++ [String.intercalate ",\n" ptStrs] ++ [
+                "]",
+                "",
+                "set_option maxRecDepth 65536 in",
+                s!"theorem {thmName}_grid_valid :",
+                s!"    ∀ pt ∈ {thmName}_grid, ParamSwizzlePointValid {archCtor} {wCtor} pt :=",
+                s!"  checkParamSwizzleGrid_sound {archCtor} {wCtor} {thmName}_grid {n} (by decide)",
+                ""
+              ])
+              IO.FS.writeFile cp cert
+            else
+              let isCapped := preset? == some "quack-capped"
+              let cert := String.intercalate "\n" [
+                "/- Auto-generated by TileCert Parametric Swizzle Grid Verifier (kernel-checked, zero sorry). -/",
+                "import TileCert.Hardware.Parametric",
+                "",
+                "open TileCert.Hardware",
+                "",
+                "set_option maxRecDepth 65536 in",
+                s!"theorem {thmName}_quack_grid_valid :",
+                s!"    ∀ pt ∈ quackHadamardGrid {isCapped}, ParamSwizzlePointValid .sm90 .b128 pt :=",
+                s!"  checkParamSwizzleGrid_sound .sm90 .b128 (quackHadamardGrid {isCapped}) {n} (by decide)",
+                ""
+              ]
+              IO.FS.writeFile cp cert
       if jsonMode then
         IO.println ("{" ++ String.intercalate "," [
           "\"mode\":\"swizzle_grid\"",
@@ -1909,6 +2065,7 @@ private def cmdOptimizeParametric (args : List String) : IO UInt32 := do
   let mut kind : String := "pad"
   let mut arch : ParamArch := .sm90
   let mut width : AccessWidth := .b128
+  let mut accessPat : ParamAccessPattern := .col
   let mut elemBytes : Nat := 4
   let mut minLogRow : Nat := 7
   let mut maxLogRow : Nat := 11
@@ -1928,6 +2085,10 @@ private def cmdOptimizeParametric (args : List String) : IO UInt32 := do
         match parseWidthOpt v with
         | some w => width := w; rest := tl
         | none => IO.eprintln s!"ERROR: unknown --width '{v}'"; return 2
+    | "--access-pattern" :: v :: tl =>
+        match ParamAccessPattern.ofString? v with
+        | some p => accessPat := p; rest := tl
+        | none => IO.eprintln s!"ERROR: unknown --access-pattern '{v}' (expected col|ldmatrix|transpose)"; return 2
     | "--elem-bytes" :: v :: tl =>
         match v.toNat? with | some n => elemBytes := max 1 n; rest := tl | none => IO.eprintln s!"ERROR: invalid --elem-bytes '{v}'"; return 2
     | "--min-log-row" :: v :: tl =>
@@ -1939,7 +2100,7 @@ private def cmdOptimizeParametric (args : List String) : IO UInt32 := do
     | "--out-hpp" :: v :: tl => hppOut? := some v; rest := tl
     | "--json" :: tl => jsonMode := true; rest := tl
     | "--help" :: _ | "-h" :: _ =>
-        IO.println "Usage: tilecert-lean optimize-parametric --kind <pad|swizzle> [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width b32|b64|b128] [--elem-bytes E] [--min-log-row L0] [--max-log-row L1] [--name N] [--emit-cert F] [--out-hpp F] [--json]"
+        IO.println "Usage: tilecert-lean optimize-parametric --kind <pad|swizzle|gf2> [--arch sm90|sm100|cdna3|cdna4|cdna3And4] [--width b32|b64|b128] [--access-pattern col|ldmatrix|transpose] [--elem-bytes E] [--min-log-row L0] [--max-log-row L1] [--name N] [--emit-cert F] [--out-hpp F] [--json]"
         return 0
     | tok :: _ => IO.eprintln s!"ERROR: unknown flag '{tok}'"; return 2
     | [] => break
@@ -1977,12 +2138,12 @@ private def cmdOptimizeParametric (args : List String) : IO UInt32 := do
             if let some hp := hppOut? then IO.println s!"EMITTED_HPP={hp}"
           return 0
   | "swizzle" =>
-      match synthesizeParametricSwizzle arch width minLogRow maxLogRow with
+      match synthesizeParametricSwizzle arch width minLogRow maxLogRow accessPat with
       | none =>
           if jsonMode then
             IO.println ("{\"kind\":\"swizzle\",\"arch\":" ++ jsonEscapeBasic arch.toName ++ ",\"synthesized\":false}")
           else
-            IO.println s!"[UNSOLVED] no parametric swizzle family found for {arch.toName} {widthName width} logRow={minLogRow}..{maxLogRow}"
+            IO.println s!"[UNSOLVED] no parametric swizzle family found for {arch.toName} {widthName width} ({accessPat.toStr}) logRow={minLogRow}..{maxLogRow}"
           return 1
       | some rule =>
           if let some cp := certOut? then
@@ -1994,6 +2155,7 @@ private def cmdOptimizeParametric (args : List String) : IO UInt32 := do
               "\"kind\":\"swizzle\"",
               s!"\"arch\":{jsonEscapeBasic arch.toName}",
               s!"\"width\":{jsonEscapeBasic (widthName width)}",
+              s!"\"access_pattern\":{jsonEscapeBasic rule.accessPattern.toStr}",
               "\"synthesized\":true",
               s!"\"b_cap\":{rule.bCap}",
               s!"\"m_base\":{rule.mBase}",
@@ -2003,12 +2165,46 @@ private def cmdOptimizeParametric (args : List String) : IO UInt32 := do
               s!"\"verified_points\":{rule.verifiedPts}"
             ] ++ "}")
           else
-            IO.println s!"[SYNTHESIZED] parametric swizzle for {arch.toName} {widthName width}: Swizzle<{rule.bCap},{rule.mBase},max({rule.sMin},logRowB-{rule.mBase})> verified across {rule.verifiedPts} row widths (2^{rule.minLogRowB}..2^{rule.maxLogRowB}B)"
+            IO.println s!"[SYNTHESIZED] parametric swizzle for {arch.toName} {widthName width} ({rule.accessPattern.toStr}): Swizzle<{rule.bCap},{rule.mBase},max({rule.sMin},logRowB-{rule.mBase})> verified across {rule.verifiedPts} row widths (2^{rule.minLogRowB}..2^{rule.maxLogRowB}B)"
+            if let some cp := certOut? then IO.println s!"EMITTED_CERT={cp}"
+            if let some hp := hppOut? then IO.println s!"EMITTED_HPP={hp}"
+          return 0
+  | "gf2" =>
+      match synthesizeParametricGf2 arch width minLogRow maxLogRow accessPat with
+      | none =>
+          if jsonMode then
+            IO.println ("{\"kind\":\"gf2\",\"arch\":" ++ jsonEscapeBasic arch.toName ++ ",\"synthesized\":false}")
+          else
+            IO.println s!"[UNSOLVED] no parametric GF(2) XOR family found for {arch.toName} {widthName width} ({accessPat.toStr}) logRow={minLogRow}..{maxLogRow}"
+          return 1
+      | some rule =>
+          if let some cp := certOut? then
+            IO.FS.writeFile cp (emitParametricGf2LeanCert name rule)
+          if let some hp := hppOut? then
+            IO.FS.writeFile hp (emitParametricGf2Cpp name rule)
+          if jsonMode then
+            IO.println ("{" ++ String.intercalate "," [
+              "\"kind\":\"gf2\"",
+              s!"\"arch\":{jsonEscapeBasic arch.toName}",
+              s!"\"width\":{jsonEscapeBasic (widthName width)}",
+              s!"\"access_pattern\":{jsonEscapeBasic rule.accessPattern.toStr}",
+              "\"synthesized\":true",
+              s!"\"vec_shift\":{rule.vecShift}",
+              s!"\"mask1\":{rule.mask1}",
+              s!"\"shift2\":{rule.shift2}",
+              s!"\"mask2\":{rule.mask2}",
+              s!"\"out_shift\":{rule.outShift}",
+              s!"\"min_log_row_bytes\":{rule.minLogRowB}",
+              s!"\"max_log_row_bytes\":{rule.maxLogRowB}",
+              s!"\"verified_points\":{rule.verifiedPts}"
+            ] ++ "}")
+          else
+            IO.println s!"[SYNTHESIZED] parametric GF(2) XOR for {arch.toName} {widthName width} ({rule.accessPattern.toStr}): mask1={rule.mask1} shift2={rule.shift2} mask2={rule.mask2} verified across {rule.verifiedPts} row widths (2^{rule.minLogRowB}..2^{rule.maxLogRowB}B)"
             if let some cp := certOut? then IO.println s!"EMITTED_CERT={cp}"
             if let some hp := hppOut? then IO.println s!"EMITTED_HPP={hp}"
           return 0
   | other =>
-      IO.eprintln s!"ERROR: unknown --kind '{other}' (expected pad|swizzle)"
+      IO.eprintln s!"ERROR: unknown --kind '{other}' (expected pad|swizzle|gf2)"
       return 2
 
 def main (args : List String) : IO UInt32 := do

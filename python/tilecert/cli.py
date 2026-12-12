@@ -716,6 +716,17 @@ def _print_lean_summary(
                     + (f" -> FIX: {fx}" if fx else ""),
                     file=stream,
                 )
+        for ps in k.get("parametric_sites") or []:
+            p_lbl = ps.get("param_name", "param")
+            if ps.get("param2_name"):
+                p_lbl = f"{p_lbl},{ps['param2_name']}"
+            wit = ps.get("worst_witness")
+            wit_s = f" (worst={ps.get('worst_way', 1)}-way @ {ps.get('param_name', 'p')}={wit})" if wit is not None else ""
+            print(
+                f"  PARAM pc={ps.get('pc')} {ps.get('opcode')} param={p_lbl} "
+                f"verdict={ps.get('verdict')} precondition: {ps.get('precondition')}{wit_s}",
+                file=stream,
+            )
         if check_global:
             for g in k.get("global_site_reports") or []:
                 if not g.get("coalesced", True):
@@ -1679,6 +1690,19 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
         a_errs = [str(e) for e in (ak.get("errors") or []) if "Uninitialized" not in str(e)]
         new_errs = [e for e in a_errs if e not in b_errs]
 
+        b_psites = bk.get("parametric_sites") or []
+        a_psites = ak.get("parametric_sites") or []
+        b_param_always_conf = sum(1 for p in b_psites if p.get("verdict") == "ALWAYS_CONFLICT")
+        a_param_always_conf = sum(1 for p in a_psites if p.get("verdict") == "ALWAYS_CONFLICT")
+        b_param_worst_way = max((int(p.get("worst_way", 1)) for p in b_psites), default=1)
+        a_param_worst_way = max((int(p.get("worst_way", 1)) for p in a_psites), default=1)
+        param_reg = (a_param_always_conf > b_param_always_conf) or (
+            bool(b_psites) and a_param_worst_way > b_param_worst_way
+        )
+        param_improved = bool(b_psites) and (
+            a_param_always_conf < b_param_always_conf or a_param_worst_way < b_param_worst_way
+        )
+
         if vec_regressed:
             regressions.append(
                 f"[VECTORIZATION REGRESSION] {nm}: ops(b32/b64/b128) {b_b32}/{b_b64}/{b_b128} -> {a_b32}/{a_b64}/{a_b128}"
@@ -1703,6 +1727,11 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
             regressions.append(f"[WAVEFRONT REGRESSION] {nm}: wavefronts {b_wf}->{a_wf}")
         if conf_regressed and not (rd_reg or wr_reg):
             regressions.append(f"[CONFLICT REGRESSION] {nm}: conflicts {b_conf}->{a_conf}")
+        if param_reg:
+            regressions.append(
+                f"[PARAMETRIC REGRESSION] {nm}: parametric always_conflict {b_param_always_conf}->{a_param_always_conf}, "
+                f"worst_way {b_param_worst_way}w->{a_param_worst_way}w"
+            )
 
         if vec_regressed:
             status = "VECTORIZATION_REGRESSION"
@@ -1719,13 +1748,16 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
         elif new_errs:
             status = "ERROR_REGRESSION"
             any_regression = True
+        elif param_reg:
+            status = "PARAMETRIC_REGRESSION"
+            any_regression = True
         elif wf_regressed:
             status = "WAVEFRONT_REGRESSION"
             any_regression = True
         elif conf_regressed:
             status = "CONFLICT_REGRESSION"
             any_regression = True
-        elif a_wf < b_wf or a_conf < b_conf or rd_improved or wr_improved:
+        elif a_wf < b_wf or a_conf < b_conf or rd_improved or wr_improved or param_improved:
             status = "IMPROVED"
         else:
             status = "UNCHANGED"
@@ -1733,6 +1765,8 @@ def compare_ptx_reports(before_doc: Dict[str, Any], after_doc: Dict[str, Any]) -
         results.append({
             "kernel": nm,
             "status": status,
+            "before_parametric_sites": len(b_psites),
+            "after_parametric_sites": len(a_psites),
             "before_conflicts": b_conf,
             "after_conflicts": a_conf,
             "before_wavefronts": b_wf,

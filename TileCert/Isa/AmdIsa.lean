@@ -1318,8 +1318,11 @@ structure AmdParamSiteResult where
   worstWitness     : Option Nat
   sourceFile       : Option String := none
   sourceLine       : Option Nat := none
-  kind             : AccessKind := .load
-  sampleGoodAddrs? : Option (Nat × Array Nat) := none
+  kind              : AccessKind := .load
+  sampleGoodAddrs?  : Option (Nat × Array Nat) := none
+  affineColBase?    : Option (Nat × Nat) := none
+  periodicityProved : Bool := true
+  param2Name        : Option String := none
   deriving Repr
 
 structure AmdKernelResult where
@@ -1388,19 +1391,61 @@ private def AmdSymExpr.depth : AmdSymExpr → Nat
   | .bin _ a b => 1 + max a.depth b.depth
   | .tri _ a b c => 1 + max a.depth (max b.depth c.depth)
 
-private def AmdSymExpr.singleParamVar? (e : AmdSymExpr) : Option String :=
-  let rec go (x : AmdSymExpr) (acc : Option String) : Option (Option String) :=
+private def AmdSymExpr.usesParam : AmdSymExpr → Bool
+  | .const _ | .lane _ => false
+  | .param _ => true
+  | .bin _ a b => a.usesParam || b.usesParam
+  | .tri _ a b c => a.usesParam || b.usesParam || c.usesParam
+
+private def AmdSymExpr.isPeriodicMod256 (e : AmdSymExpr) : Bool :=
+  if !e.usesParam then true
+  else match e with
+  | .const _ | .lane _ | .param _ => true
+  | .bin op a b =>
+      match op with
+      | .add | .sub | .subrev | .mul | .band | .bor | .bxor =>
+          a.isPeriodicMod256 && b.isPeriodicMod256
+      | .lshl => a.isPeriodicMod256 && !b.usesParam
+      | .lshlrev => b.isPeriodicMod256 && !a.usesParam
+      | .bnot => a.isPeriodicMod256
+      | .lshr | .lshrrev | .ashr | .ashrrev | .minU | .minS | .maxU | .maxS
+      | .mulHiU | .mulHiS | .bcnt | .bfrev | .clz | .ctz | .absS => false
+  | .tri op a b c =>
+      match op with
+      | .lshlAdd | .lshlOr => a.isPeriodicMod256 && !b.usesParam && c.isPeriodicMod256
+      | .addLshl => a.isPeriodicMod256 && b.isPeriodicMod256 && !c.usesParam
+      | .andOr | .or3 | .add3 | .mad | .addc =>
+          a.isPeriodicMod256 && b.isPeriodicMod256 && c.isPeriodicMod256
+      | .bfi | .bfe | .alignbit | .perm | .med3U | .med3S => false
+
+private def AmdSymExpr.paramVars? (e : AmdSymExpr) : Option (List String) :=
+  let rec go (x : AmdSymExpr) (acc : List String) : Option (List String) :=
     match x with
     | .const _ | .lane _ => some acc
     | .param nm =>
-        match acc with
-        | none => some (some nm)
-        | some prev => if prev == nm then some acc else none
+        if acc.contains nm then some acc
+        else if acc.length < 2 then some (acc ++ [nm])
+        else none
     | .bin _ a b => (go a acc).bind (go b)
     | .tri _ a b c => ((go a acc).bind (go b)).bind (go c)
-  match go e none with
-  | some (some pv) => some pv
-  | _ => none
+  match go e [] with
+  | some vs => if vs.isEmpty then none else some vs
+  | none => none
+
+private def AmdSymExpr.evalWithParam2 (e : AmdSymExpr) (pv1 pv2 : String) (p1Val p2Val lane : Nat) : UInt32 :=
+  match e with
+  | .const v => UInt32.ofNat v
+  | .lane wOff => UInt32.ofNat (wOff + lane)
+  | .param nm =>
+      if nm == pv1 then UInt32.ofNat p1Val
+      else if nm == pv2 then UInt32.ofNat p2Val
+      else 0
+  | .bin op a b => evalAmdBinOp op (a.evalWithParam2 pv1 pv2 p1Val p2Val lane) (b.evalWithParam2 pv1 pv2 p1Val p2Val lane)
+  | .tri op a b c =>
+      evalAmdTriOp op
+        (a.evalWithParam2 pv1 pv2 p1Val p2Val lane)
+        (b.evalWithParam2 pv1 pv2 p1Val p2Val lane)
+        (c.evalWithParam2 pv1 pv2 p1Val p2Val lane)
 
 private def AmdSymExpr.evalWithParam (e : AmdSymExpr) (pVal lane : Nat) : UInt32 :=
   match e with
@@ -1417,7 +1462,8 @@ private def parseKernargLoad? (raw : String) : Option (AmdRegRange × String) :=
   else
     let (opRaw, opsTail) := splitFirstWs clean
     let op := stripEncSuffix opRaw.toLower
-    if op == "s_load_dword" || op == "s_load_dwordx2" || op == "s_load_b32" || op == "s_load_b64" then
+    if op == "s_load_dword" || op == "s_load_dwordx2" || op == "s_load_dwordx4" || op == "s_load_dwordx8" ||
+       op == "s_load_b32" || op == "s_load_b64" || op == "s_load_b128" || op == "s_load_b256" then
       let ops := splitOperands opsTail
       match ops[0]?.bind parseRegRange?, ops[2]? with
       | some rng, some offTok =>
@@ -1946,6 +1992,22 @@ private structure AmdJoinSnap where
   savedExec  : Std.HashMap String Nat
   laneSpills : Std.HashMap (Nat × Nat) UInt32 := {}
   scc?       : Option Bool := none
+  vSym       : Array (Option AmdSymExpr) := #[]
+  sSym       : Array (Option AmdSymExpr) := #[]
+
+private def joinSymArrays (snaps : Array (Array (Option AmdSymExpr))) (sz : Nat) :
+    Array (Option AmdSymExpr) := Id.run do
+  let mut out : Array (Option AmdSymExpr) := Array.replicate sz none
+  if snaps.isEmpty then return out
+  for i in [0:sz] do
+    let first? : Option AmdSymExpr :=
+      if i < snaps[0]!.size then snaps[0]![i]! else none
+    match first? with
+    | none => pure ()
+    | some e0 =>
+        let allEq := snaps.all fun a => (if i < a.size then a[i]! else none) == some e0
+        if allEq then out := out.set! i (some e0)
+  return out
 
 private def alistToMap (xs : List (String × Nat)) : Std.HashMap String Nat :=
   xs.foldl (fun m (k, v) => m.insert k v) {}
@@ -2084,11 +2146,14 @@ private def joinSnaps (snaps : Array AmdJoinSnap) : AmdJoinSnap :=
       let first := snaps[0].scc?
       if snaps.all (fun s => s.scc? == first) then first else none
     else none
+  let vSymJ := joinSymArrays (snaps.map (·.vSym)) 256
+  let sSymJ := joinSymArrays (snaps.map (·.sSym)) 128
   { vregs := vregs, sregs := sregs,
     vAligned := vAl, sAligned := sAl,
     vIvStrides := vIvs, sIvStrides := sIvs,
     vStage := vSt, sStage := sSt,
-    execMask := em, sgprMasks := sgprM, savedExec := savedE, laneSpills := spills, scc? := sccJoined }
+    execMask := em, sgprMasks := sgprM, savedExec := savedE, laneSpills := spills, scc? := sccJoined,
+    vSym := vSymJ, sSym := sSymJ }
 
 /-- Single-wavefront array-backed runtime audit of an AMDGPU kernel (parameterized by `waveIdx`
     so wave-specialized consumer blocks with `v0 = waveIdx * 64 + lane` are verified live). -/
@@ -2199,7 +2264,8 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
       (vSt sSt : Array (Option (Nat × Nat)))
       (em : Nat) (sm se : List (String × Nat))
       (spills : Std.HashMap (Nat × Nat) UInt32)
-      (sc : Option Bool) : AmdJoinSnap :=
+      (sc : Option Bool)
+      (vS sS : Array (Option AmdSymExpr)) : AmdJoinSnap :=
     { vregs := vrs, sregs := srs,
       vAligned := vAl, sAligned := sAl,
       vIvStrides := vIvs, sIvStrides := sIvs,
@@ -2208,7 +2274,9 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
       sgprMasks := alistToMap sm,
       savedExec := alistToMap se,
       laneSpills := spills,
-      scc? := sc }
+      scc? := sc,
+      vSym := vS,
+      sSym := sS }
 
   let mut curSourceFile : Option String := none
   let mut curSourceLine : Option Nat := none
@@ -2437,7 +2505,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
           if !snaps.isEmpty then
             let incoming :=
               if deadFallthrough then snaps
-              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc?)
+              else snaps.push (makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym)
             let joined := joinSnaps incoming
             vregs := joined.vregs
             sregs := joined.sregs
@@ -2452,6 +2520,8 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
             savedExec := mapToAlist joined.savedExec
             laneSpills := joined.laneSpills
             scc? := joined.scc?
+            vSym := joined.vSym
+            sSym := joined.sSym
             certAstEligible := false
             pendingJoins := pendingJoins.erase nm
         deadFallthrough := false
@@ -2461,7 +2531,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
         if !seenLabels.contains tgt then
           let lowLn := rawLine.toLower
           let isCond := (lowLn.splitOn "s_cbranch").length > 1
-          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc?
+          let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym
           let staticTaken? : Option Bool :=
             if !isCond then some true
             else if hasSubstr lowLn "s_cbranch_scc0" then scc?.map (!·)
@@ -2976,35 +3046,79 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
             if kind == .store || kind == .atomic then hasUnknownLdsWrite := true
             if parametricSites.size < 64 then
               if let some symE := evalSymOp vSym sSym addrOp then
-                if let some pname := symE.singleParamVar? then
-                  let o0 := offs.headD 0
-                  let alignReq := max 1 w.bytesPerAccess
-                  let modCyc := arch.bankCycleBytes
-                  let evalLaneAt (pVal : Nat) (l : Fin 64) : Nat :=
-                    ((symE.evalWithParam pVal l.val).toNat + o0) % 0x100000000
-                  let allAlignedAt (pVal : Nat) : Bool :=
-                    (List.finRange 64).all fun l =>
-                      !execMask.testBit l.val || (evalLaneAt pVal l % alignReq == 0)
-                  let paramStep :=
-                    (([1, 2, 4, 8, 16] : List Nat).find? (fun s => allAlignedAt (modCyc + s))).getD (max 4 alignReq)
-                  let analysis := analyzeAmdSymbolicParam pname arch kind w execMask evalLaneAt paramStep
-                  let goodSample? : Option (Nat × Array Nat) :=
-                    match analysis.goodResidues.head? with
-                    | some r0 =>
-                        let p0 := r0 + analysis.modulus
-                        some (p0, (Array.range 64).map fun li =>
-                          ((symE.evalWithParam p0 li).toNat + o0) % 0x100000000)
-                    | none => none
-                  parametricSites := parametricSites.push {
-                    pc := pc, opcode := opcode, width := w, isStore := (kind == .store), offset := o0,
-                    activeMask := execMask, activeLanes := popcount64 execMask, inLoop := inLp,
-                    paramName := analysis.paramName, modulus := analysis.modulus,
-                    alignStep := analysis.alignStep, verdict := analysis.verdict,
-                    precondition := analysis.precondition, goodResidues := analysis.goodResidues,
-                    badResidues := analysis.badResidues, worstWay := analysis.worstWay,
-                    worstWitness := analysis.worstWitness, sourceFile := curSourceFile,
-                    sourceLine := curSourceLine, kind := kind, sampleGoodAddrs? := goodSample?
-                  }
+                let o0 := offs.headD 0
+                let alignReq := max 1 w.bytesPerAccess
+                let modCyc := arch.bankCycleBytes
+                let isPer := symE.isPeriodicMod256
+                match symE.paramVars? with
+                | some [pname] =>
+                    let evalLaneAt (pVal : Nat) (l : Fin 64) : Nat :=
+                      ((symE.evalWithParam pVal l.val).toNat + o0) % 0x100000000
+                    let allAlignedAt (pVal : Nat) : Bool :=
+                      (List.finRange 64).all fun l =>
+                        !execMask.testBit l.val || (evalLaneAt pVal l % alignReq == 0)
+                    let paramStep :=
+                      (([1, 2, 4, 8, 16] : List Nat).find? (fun s => allAlignedAt (modCyc + s))).getD (max 4 alignReq)
+                    let analysis := analyzeAmdSymbolicParam pname arch kind w execMask evalLaneAt paramStep
+                    let preStr :=
+                      if isPer then analysis.precondition
+                      else analysis.precondition ++ " (bounded sample — non-periodic op on param)"
+                    let affCol? : Option (Nat × Nat) :=
+                      if isPer then
+                        let base0 := evalLaneAt modCyc ⟨0, by decide⟩
+                        let v0 := evalLaneAt modCyc ⟨1, by decide⟩
+                        let v1 := evalLaneAt (modCyc + 1) ⟨1, by decide⟩
+                        if v1 > v0 then
+                          let sc := v1 - v0
+                          let ok := ([modCyc, modCyc + 1, modCyc + 4, modCyc + 8] : List Nat).all fun pvTest =>
+                            (List.finRange 64).all fun l =>
+                              evalLaneAt pvTest l == (base0 + l.val * (pvTest * sc)) % 0x100000000
+                          if ok then some (base0, sc) else none
+                        else none
+                      else none
+                    let goodSample? : Option (Nat × Array Nat) :=
+                      match analysis.goodResidues.head? with
+                      | some r0 =>
+                          let p0 := r0 + analysis.modulus
+                          some (p0, (Array.range 64).map fun li =>
+                            ((symE.evalWithParam p0 li).toNat + o0) % 0x100000000)
+                      | none => none
+                    parametricSites := parametricSites.push {
+                      pc := pc, opcode := opcode, width := w, isStore := (kind == .store), offset := o0,
+                      activeMask := execMask, activeLanes := popcount64 execMask, inLoop := inLp,
+                      paramName := analysis.paramName, modulus := analysis.modulus,
+                      alignStep := analysis.alignStep, verdict := analysis.verdict,
+                      precondition := preStr, goodResidues := analysis.goodResidues,
+                      badResidues := analysis.badResidues, worstWay := analysis.worstWay,
+                      worstWitness := analysis.worstWitness, sourceFile := curSourceFile,
+                      sourceLine := curSourceLine, kind := kind, sampleGoodAddrs? := goodSample?,
+                      affineColBase? := affCol?, periodicityProved := isPer, param2Name := none
+                    }
+                | some [p1, p2] =>
+                    let eval2 (v1 v2 : Nat) (l : Fin 64) : Nat :=
+                      ((symE.evalWithParam2 p1 p2 v1 v2 l.val).toNat + o0) % 0x100000000
+                    let al1 (v : Nat) : Bool :=
+                      (List.finRange 64).all fun l => !execMask.testBit l.val || (eval2 v modCyc l % alignReq == 0)
+                    let al2 (v : Nat) : Bool :=
+                      (List.finRange 64).all fun l => !execMask.testBit l.val || (eval2 modCyc v l % alignReq == 0)
+                    let step1 := (([1, 2, 4, 8, 16] : List Nat).find? (fun s => al1 (modCyc + s))).getD (max 4 alignReq)
+                    let step2 := (([1, 2, 4, 8, 16] : List Nat).find? (fun s => al2 (modCyc + s))).getD (max 4 alignReq)
+                    let a2 := analyzeAmdSymbolicParam2 p1 p2 arch kind w execMask eval2 step1 step2
+                    let preStr :=
+                      if isPer then a2.precondition
+                      else a2.precondition ++ " (bounded sample — non-periodic op on param)"
+                    parametricSites := parametricSites.push {
+                      pc := pc, opcode := opcode, width := w, isStore := (kind == .store), offset := o0,
+                      activeMask := execMask, activeLanes := popcount64 execMask, inLoop := inLp,
+                      paramName := p1, modulus := a2.modulus,
+                      alignStep := a2.step1, verdict := a2.verdict,
+                      precondition := preStr, goodResidues := [], badResidues := [],
+                      worstWay := a2.worstWay, worstWitness := a2.worstWitness.map Prod.fst,
+                      sourceFile := curSourceFile, sourceLine := curSourceLine,
+                      kind := kind, sampleGoodAddrs? := none, affineColBase? := none,
+                      periodicityProved := isPer, param2Name := some p2
+                    }
+                | _ => pure ()
             if kind == .load || kind == .atomic then
               if let some rng := dstInv? then
                 if certAstEligible && certAstOps.size < 40 then
@@ -3751,8 +3865,10 @@ private def amdParamSiteToJson (p : AmdParamSiteResult) : String :=
     s!"\"active_lanes\":{p.activeLanes}",
     s!"\"in_loop\":{p.inLoop}",
     s!"\"param_name\":{jsonStr p.paramName}",
+    s!"\"param2_name\":{jsonOptStr p.param2Name}",
     s!"\"modulus\":{p.modulus}",
     s!"\"align_step\":{p.alignStep}",
+    s!"\"periodicity_proved\":{p.periodicityProved}",
     s!"\"verdict\":{jsonStr p.verdict.toStr}",
     s!"\"precondition\":{jsonStr p.precondition}",
     s!"\"good_residues\":{jsonNatList p.goodResidues}",
@@ -3845,6 +3961,7 @@ private def extractFirstCycleAligned (reqCycle : Nat) :
 def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : String := Id.run do
   let mut lines : Array String := #[
     "import TileCert.Hardware.AmdLdsModel",
+    "import TileCert.Hardware.Parametric",
     "import TileCert.Isa.Soundness",
     "",
     "/-!",
@@ -3950,21 +4067,69 @@ def emitAmdLeanCert (ks : Array AmdKernelResult) (maxCertSites : Nat := 32) : St
     let mut paramEmitted := 0
     for ps in k.parametricSites do
       if paramEmitted ≥ maxCertSites then break
-      match ps.sampleGoodAddrs? with
-      | some (p0, addrs) =>
-          if addrs.size == 64 then
-            let pTag := sanitizeAmdIdent ps.paramName
-            let thmName := s!"k{kIdx}_{kTag}_pc{ps.pc}_param_{pTag}_bcf"
-            let kindCtor := match ps.kind with | .atomic => ".atomic" | .store => ".store" | .load => ".load"
-            let wCtor := amdWidthLeanCtor ps.width
-            let arrStr := String.intercalate ", " (addrs.toList.map toString)
-            lines := lines.push s!"/-- Verified AMDGPU parametric witness `{ps.paramName} = {p0}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
-            lines := lines.push s!"theorem {thmName}_witness :"
-            lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {ps.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
-            lines := lines.push s!"  (fastMaskedAmdLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {ps.activeMask} _).mp (by decide)"
-            lines := lines.push ""
-            paramEmitted := paramEmitted + 1
-      | none => pure ()
+      let pTag := sanitizeAmdIdent ps.paramName
+      let thmName := s!"k{kIdx}_{kTag}_pc{ps.pc}_param_{pTag}_bcf"
+      let kindCtor := match ps.kind with | .atomic => ".atomic" | .store => ".store" | .load => ".load"
+      let wCtor := amdWidthLeanCtor ps.width
+      match ps.affineColBase? with
+      | some (base, sc) =>
+          if sc > 0 && ps.periodicityProved && ps.activeMask == fullWaveMask64 && ps.kind != .atomic then
+            match k.arch, ps.width with
+            | .cdna3, .b32 =>
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 8 = 4) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b32 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  amd_cdna3_col_stride_b32_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .cdna3, .b64 =>
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 16 = 8) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b64 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  amd_cdna3_col_stride_b64_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .cdna3, .b128 =>
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA3 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 32 = 16) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna3 .b128 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  amd_cdna3_col_stride_b128_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .cdna4, .b32 =>
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 8 = 4) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b32 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  amd_cdna4_col_stride_b32_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .cdna4, .b64 =>
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 16 = 8) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b64 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  amd_cdna4_col_stride_b64_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .cdna4, .b128 =>
+                lines := lines.push s!"/-- Universally verified AMDGPU CDNA4 parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 32 = 16) :"
+                lines := lines.push s!"    AmdLdsConflictFree .cdna4 .b128 (fun l : Fin 64 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  amd_cdna4_col_stride_b128_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | _, _ => pure ()
+      | none =>
+          match ps.sampleGoodAddrs? with
+          | some (p0, addrs) =>
+              if addrs.size == 64 then
+                let arrStr := String.intercalate ", " (addrs.toList.map toString)
+                lines := lines.push s!"/-- Verified AMDGPU parametric witness `{ps.paramName} = {p0}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName}_witness :"
+                lines := lines.push s!"    MaskedAmdLdsConflictFree {archCtor} {kindCtor} {wCtor} {ps.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
+                lines := lines.push s!"  (fastMaskedAmdLdsStats_bcf_iff {archCtor} {kindCtor} {wCtor} {ps.activeMask} _).mp (by decide)"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+          | none => pure ()
     kIdx := kIdx + 1
   lines := lines.push "end TileCert.Cert.AmdGpu"
   return String.intercalate "\n" lines.toList ++ "\n"
