@@ -1895,8 +1895,11 @@ def _cmd_optimize(argv: List[str]) -> int:
         print("  tilecert optimize --layout \"<expr>\" [--arch sm90|sm100] [--width <w>] [--out-hpp F] [--out-lean F]")
         print("  tilecert optimize --rows R --cols C --elem-bytes E [--arch sm80|sm90|sm100|cdna3|cdna4|cdna34|gfx942|gfx950] [--width <w>]")
         print("  tilecert optimize --ptx-expr \"<sexpr>\" [--arch sm90|sm100] [--width <w>] [--out-lean F]")
+        print("  tilecert optimize --parametric --kind <pad|swizzle> [--arch sm90|cdna4] [--width b128] [--emit-cert F] [--out-hpp F]")
         print("  tilecert optimize <file.ptx|.s> [--arch sm_90a|gfx950] [--emit-cert Out.lean]")
         return 0
+    if "--parametric" in argv:
+        return _delegate_lean("optimize-parametric", [a for a in argv if a != "--parametric"])
     if any(f in argv for f in ("--layout", "--ptx-expr", "--rows", "--cols")):
         return _delegate_lean("optimize", _replace_flag(argv, "--ptx-expr", "--expr"))
     return cmd_audit(argv, prog="tilecert optimize")
@@ -1904,7 +1907,19 @@ def _cmd_optimize(argv: List[str]) -> int:
 
 def main(argv: Optional[List[str]] = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    lean_passthrough = {"parse", "scan", "export", "check-2d", "check-tma", "check-ptx-expr", "check-sf", "audit-amdgpu", "audit-ttgir"}
+    lean_passthrough = {
+        "parse",
+        "scan",
+        "export",
+        "check-2d",
+        "check-tma",
+        "check-ptx-expr",
+        "check-sf",
+        "check-parametric",
+        "optimize-parametric",
+        "audit-amdgpu",
+        "audit-ttgir",
+    }
 
     if argv and argv[0] in ("-V", "--version"):
         from tilecert import __version__
@@ -1918,8 +1933,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         print("  tilecert audit-hip     <file.hip...>    Compile HIP .hip -> AMDGPU asm (supports --compile-commands) and audit with tilecert-lean")
         print("  tilecert audit-triton  [--dir D | --offline --file F --kernel K --sig ... | -- <cmd...>]  Audit Triton .ttgir + lowered .ptx/.amdgcn")
         print("  tilecert check         <target|flags>   Verify layouts, TMA, SF, 2D swizzles, headers, PTX/AMDGPU/binaries")
+        print("  tilecert check-parametric  <flags>      Verify parametric swizzle grids (e.g. quack) & symbolic stride preconditions")
         print("  tilecert compare       <before> <after> Compare before/after PTX/.cu/.cubin for wavefront & vectorization regressions")
         print("  tilecert optimize      <target|flags>   Synthesize & prove bank-conflict-free swizzle/padding rewrites")
+        print("  tilecert optimize-parametric <flags>    Synthesize verified ∀-quantified padding/swizzle rules (.lean cert + C++20 .hpp)")
         print("  tilecert export        --name N --layout \"...\" [-o out.hpp]  Export verified C++20 CuTe header")
         print("  tilecert wrap-nvcc     [--report-dir DIR] [--strict] [--] <nvcc args...>   Drop-in NVCC build interceptor")
         print("  tilecert wrap-hipcc    [--report-dir DIR] [--strict] [--] <hipcc args...>  Drop-in HIPCC build interceptor")

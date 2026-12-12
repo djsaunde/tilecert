@@ -8,6 +8,7 @@ import TileCert.Hardware.DescriptorModel
 import TileCert.Hardware.TmemModel
 import TileCert.Hardware.BlockScaledModel
 import TileCert.Hardware.OptimizerModel
+import TileCert.Hardware.Parametric
 import TileCert.Hardware.AmdLdsModel
 import TileCert.Hardware.LinearLayout
 import TileCert.Hardware.BoundsModel

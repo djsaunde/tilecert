@@ -23,6 +23,7 @@ import Std.Data.HashMap
 import Std.Data.HashSet
 import TileCert.Hardware.BankModel
 import TileCert.Hardware.DescriptorModel
+import TileCert.Hardware.Parametric
 import TileCert.Hardware.TmemModel
 import TileCert.Isa.Common
 
@@ -1432,6 +1433,79 @@ def SymPtxExpr.onlyLK : SymPtxExpr → Bool
   | .unOp _ a => a.onlyLK
   | .prmt a b sel => a.onlyLK && b.onlyLK && sel.onlyLK
   | .shfl _ src _ _ => src.onlyLK
+
+/-- If `e` depends on a single unconstrained runtime `ld.param` variable (`param_*`) plus
+    `l`/`k`/loop IVs (and no other unresolved symbols), return `some paramVar`. -/
+def SymPtxExpr.singleParamVar? (e : SymPtxExpr) : Option String :=
+  let rec go (x : SymPtxExpr) (acc : Option String) : Option (Option String) :=
+    match x with
+    | .const _ | .k2 | .iv _ | .stage _ => some acc
+    | .argAligned _ _ => none
+    | .var nm =>
+        if nm == "l" || nm == "k" then some acc
+        else if nm.startsWith "param_" then
+          match acc with
+          | none => some (some nm)
+          | some prev => if prev == nm then some acc else none
+        else none
+    | .bin _ a b => (go a acc).bind (go b)
+    | .lop3 a b c _ => ((go a acc).bind (go b)).bind (go c)
+    | .bfe a pos len => ((go a acc).bind (go pos)).bind (go len)
+    | .bfi f a pos len => (((go f acc).bind (go a)).bind (go pos)).bind (go len)
+    | .unOp _ a => go a acc
+    | .prmt a b sel => ((go a acc).bind (go b)).bind (go sel)
+    | .shfl _ src _ _ => go src acc
+  match go e none with
+  | some (some pv) => some pv
+  | _ => none
+
+/-- Evaluate a `SymPtxExpr` substituting a concrete value `pVal` for runtime parameter `paramVar`. -/
+def SymPtxExpr.evalWithParam (e : SymPtxExpr) (paramVar : String) (pVal lane kVal : Nat)
+    (k2Val : Nat := 0) (stageVal : Nat := 0) : Nat :=
+  let m32 := 0x100000000
+  match e with
+  | .const v => v % m32
+  | .var nm =>
+      if nm == "l" then lane % m32
+      else if nm == "k" then kVal % m32
+      else if nm == paramVar then pVal % m32
+      else 0
+  | .k2 => k2Val % m32
+  | .iv _ => 0
+  | .stage m => (if m == 0 then 0 else stageVal % m) % m32
+  | .argAligned _ _ => 0
+  | .bin op a b =>
+      let av := UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal)
+      let bv := UInt32.ofNat (b.evalWithParam paramVar pVal lane kVal k2Val stageVal)
+      (evalPtxBinOp op av bv).toNat
+  | .lop3 a b c imm =>
+      (evalPtxLop3U32
+        (UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal))
+        (UInt32.ofNat (b.evalWithParam paramVar pVal lane kVal k2Val stageVal))
+        (UInt32.ofNat (c.evalWithParam paramVar pVal lane kVal k2Val stageVal)) imm).toNat
+  | .bfe a pos len =>
+      let av := a.evalWithParam paramVar pVal lane kVal k2Val stageVal
+      let p := pos.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
+      let l := len.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
+      let mask := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
+      ((av >>> p) &&& mask) % m32
+  | .bfi f a pos len =>
+      let fv := f.evalWithParam paramVar pVal lane kVal k2Val stageVal
+      let av := a.evalWithParam paramVar pVal lane kVal k2Val stageVal
+      let p := pos.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
+      let l := len.evalWithParam paramVar pVal lane kVal k2Val stageVal &&& 31
+      let m := if l ≥ 32 then 0xFFFFFFFF else (1 <<< l) - 1
+      let insMask := (m <<< p) &&& 0xFFFFFFFF
+      (((av &&& (0xFFFFFFFF ^^^ insMask)) ||| (((fv &&& m) <<< p) &&& insMask)) &&& 0xFFFFFFFF) % m32
+  | .unOp op a =>
+      (evalPtxUnOp op (UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal))).toNat
+  | .prmt a b sel =>
+      (evalPtxPrmt
+        (UInt32.ofNat (a.evalWithParam paramVar pVal lane kVal k2Val stageVal))
+        (UInt32.ofNat (b.evalWithParam paramVar pVal lane kVal k2Val stageVal))
+        (UInt32.ofNat (sel.evalWithParam paramVar pVal lane kVal k2Val stageVal))).toNat
+  | .shfl mode src off clamp =>
+      src.evalWithParam paramVar pVal (evalPtxShflLane mode (lane % 32) off clamp) kVal k2Val stageVal
 
 def SymPtxExpr.hasK : SymPtxExpr → Bool
   | .const _ | .k2 | .iv _ | .stage _ | .argAligned _ _ => false
@@ -4215,6 +4289,31 @@ private def evaluateUmmaDescKb (arch : GpuArch) (pc : Nat) (opcode operand : Str
       ok := errs.isEmpty, errors := errs, sourceFile := srcFile, sourceLine := srcLine
     }
 
+structure PtxParamSiteResult where
+  pc              : Nat
+  opcode          : String
+  accessBytes     : Nat
+  accessWidth     : AccessWidth
+  isStore         : Bool
+  activeMask      : Nat
+  activeLanes     : Nat
+  inLoop          : Bool
+  paramName       : String
+  modulus         : Nat
+  alignStep       : Nat
+  verdict         : ParamVerdict
+  precondition    : String
+  goodResidues    : List Nat
+  badResidues     : List Nat
+  worstWay        : Nat
+  worstWitness    : Option Nat
+  sourceFile      : Option String := none
+  sourceLine      : Option Nat := none
+  kind            : AccessKind := .load
+  affineColBase?  : Option (Nat × Nat) := none
+  sampleGoodAddrs? : Option (Nat × Array Nat) := none
+  deriving Repr
+
 structure PtxKernelResult where
   name                 : String
   arch                 : String
@@ -4265,6 +4364,7 @@ structure PtxKernelResult where
   smemOpsB64           : Nat := 0
   smemOpsB128          : Nat := 0
   ptxasFusedGroups     : Nat := 0
+  parametricSites      : Array PtxParamSiteResult := #[]
   deriving Repr
 
 private def smemLimitForArch (arch : String) : Nat :=
@@ -4725,6 +4825,7 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
   let mut globalSitesUncoalesced := 0
   let mut globalSites : Array PtxGlobalSiteResult := #[]
   let mut sites : Array PtxSiteResult := #[]
+  let mut parametricSites : Array PtxParamSiteResult := #[]
 
   for pcI in [0:k.insts.size] do
     let ins := k.insts[pcI]!
@@ -5072,6 +5173,51 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
         kind := kind
       }
       break
+    if !didSlice && parametricSites.size < 64 then
+      for exprRaw in paths do
+        let expr := (normalizeRingStage exprRaw).stripAligned128
+        match expr.singleParamVar? with
+        | some pv =>
+            let cleanName := if pv.startsWith "param_" then (pv.drop 6).toString else pv
+            let alignReq := max 1 w.bytesPerAccess
+            let allAlignedAt (pVal : Nat) : Bool :=
+              (List.finRange 32).all fun l =>
+                !laneActive32 activeMask l || ((expr.evalWithParam pv pVal l.val 0) % alignReq == 0)
+            let paramStep :=
+              (([1, 2, 4, 8, 16] : List Nat).find? (fun s => allAlignedAt (128 + s))).getD (max 4 ab)
+            let analysis := analyzeNvidiaSymbolicParam cleanName kind w activeMask
+              (fun pVal l => expr.evalWithParam pv pVal l.val 0) paramStep
+            -- Detect exact affine column-stride form `base + l * (p * scale)` for universal `∀ p` certs
+            let base0 := expr.evalWithParam pv 128 0 0
+            let v128 := expr.evalWithParam pv 128 1 0
+            let v129 := expr.evalWithParam pv 129 1 0
+            let affCol? : Option (Nat × Nat) :=
+              if v129 > v128 then
+                let sc := v129 - v128
+                let ok := ([128, 129, 132, 136] : List Nat).all fun pvTest =>
+                  (List.finRange 32).all fun l =>
+                    expr.evalWithParam pv pvTest l.val 0 == (base0 + l.val * (pvTest * sc)) % 0x100000000
+                if ok then some (base0, sc) else none
+              else none
+            let goodSample? : Option (Nat × Array Nat) :=
+              match analysis.goodResidues.head? with
+              | some r0 =>
+                  let p0 := r0 + analysis.modulus
+                  some (p0, (Array.range 32).map fun l => expr.evalWithParam pv p0 l 0)
+              | none => none
+            parametricSites := parametricSites.push {
+              pc := pcI, opcode := op, accessBytes := ab, accessWidth := w,
+              isStore := isSt, activeMask := activeMask, activeLanes := activeLanes,
+              inLoop := inLp, paramName := analysis.paramName,
+              modulus := analysis.modulus, alignStep := analysis.alignStep,
+              verdict := analysis.verdict, precondition := analysis.precondition,
+              goodResidues := analysis.goodResidues, badResidues := analysis.badResidues,
+              worstWay := analysis.worstWay, worstWitness := analysis.worstWitness,
+              sourceFile := ins.sourceFile, sourceLine := ins.sourceLine,
+              kind := kind, affineColBase? := affCol?, sampleGoodAddrs? := goodSample?
+            }
+            break
+        | none => pure ()
     if !didSlice && writesSmem && trackUninit then
       seenStore := true
       unknownStoreSeen := true
@@ -5341,7 +5487,8 @@ def auditPtxKernel (k : ParsedPtxKernel) (arch : String := "sm_100a")
     smemOpsB32 := smemOpsB32,
     smemOpsB64 := smemOpsB64,
     smemOpsB128 := smemOpsB128,
-    ptxasFusedGroups := ptxasFusedGroups
+    ptxasFusedGroups := ptxasFusedGroups,
+    parametricSites := parametricSites
   }
 
 /-- Audit an entire NVPTX module natively in Lean 4 (parallelized across kernels, with optional
@@ -5475,8 +5622,35 @@ private def ptxUmmaDescToJson (u : PtxUmmaDescResult) : String :=
     s!"\"source_line\":{srcLineJson}"
   ] ++ "}"
 
+private def ptxParamSiteToJson (p : PtxParamSiteResult) : String :=
+  let srcFileJson := match p.sourceFile with | some sf => ptxJsonStr sf | none => "null"
+  let srcLineJson := match p.sourceLine with | some sl => toString sl | none => "null"
+  let goodJson := "[" ++ String.intercalate "," (p.goodResidues.map toString) ++ "]"
+  let badJson := "[" ++ String.intercalate "," (p.badResidues.map toString) ++ "]"
+  "{" ++ String.intercalate "," [
+    s!"\"pc\":{p.pc}",
+    s!"\"opcode\":{ptxJsonStr p.opcode}",
+    s!"\"access_bytes\":{p.accessBytes}",
+    s!"\"is_store\":{p.isStore}",
+    s!"\"active_mask\":{p.activeMask}",
+    s!"\"active_lanes\":{p.activeLanes}",
+    s!"\"in_loop\":{p.inLoop}",
+    s!"\"param_name\":{ptxJsonStr p.paramName}",
+    s!"\"modulus\":{p.modulus}",
+    s!"\"align_step\":{p.alignStep}",
+    s!"\"verdict\":{ptxJsonStr p.verdict.toStr}",
+    s!"\"precondition\":{ptxJsonStr p.precondition}",
+    s!"\"good_residues\":{goodJson}",
+    s!"\"bad_residues\":{badJson}",
+    s!"\"worst_way\":{p.worstWay}",
+    s!"\"worst_witness\":{optNatJson p.worstWitness}",
+    s!"\"source_file\":{srcFileJson}",
+    s!"\"source_line\":{srcLineJson}"
+  ] ++ "}"
+
 def ptxKernelResultToJson (k : PtxKernelResult) : String :=
   let sitesJson := "[" ++ String.intercalate "," (k.sites.toList.map ptxSiteToJson) ++ "]"
+  let paramSitesJson := "[" ++ String.intercalate "," (k.parametricSites.toList.map ptxParamSiteToJson) ++ "]"
   let globalSitesJson := "[" ++ String.intercalate "," (k.globalSites.toList.map ptxGlobalSiteToJson) ++ "]"
   let wgmmaDescsJson := "[" ++ String.intercalate "," (k.wgmmaDescReports.toList.map ptxWgmmaDescToJson) ++ "]"
   let ummaDescsJson := "[" ++ String.intercalate "," (k.ummaDescReports.toList.map ptxUmmaDescToJson) ++ "]"
@@ -5532,6 +5706,7 @@ def ptxKernelResultToJson (k : PtxKernelResult) : String :=
     s!"\"global_site_reports\":{globalSitesJson}",
     s!"\"assumptions\":{assumesJson}",
     s!"\"smem_site_reports\":{sitesJson}",
+    s!"\"parametric_sites\":{paramSitesJson}",
     s!"\"errors\":{errsJson}",
     s!"\"warnings\":{warnsJson}"
   ] ++ "}"
@@ -5585,6 +5760,7 @@ private def compileSymExprToCert : SymPtxExpr → Nat → Option (List String ×
 def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : String := Id.run do
   let mut lines : Array String := #[
     "import TileCert.Hardware.BankModel",
+    "import TileCert.Hardware.Parametric",
     "import TileCert.Isa.Soundness",
     "",
     "/-!",
@@ -5790,6 +5966,52 @@ def emitPtxLeanCert (ks : Array PtxKernelResult) (maxCertSites : Nat := 32) : St
         lines := lines.push s!"  checkUmmaDescHiKbBool_sound {archCtor} (KnownBits64.mk ({u.kbMask.toNat} : UInt64) ({u.kbVal.toNat} : UInt64)) (by decide)"
         lines := lines.push ""
         descEmitted := descEmitted + 1
+    -- Emit universal parametric theorems for runtime `ld.param` SMEM sites
+    let mut paramEmitted := 0
+    for ps in k.parametricSites do
+      if paramEmitted ≥ maxCertSites then break
+      let pTag := sanitizeIdent ps.paramName
+      let thmName := s!"k{kIdx}_{kTag}_pc{ps.pc}_param_{pTag}_bcf"
+      let kindCtor := match ps.kind with | .atomic => ".atomic" | .store => ".store" | .load => ".load"
+      let wCtor := accessWidthLeanCtor ps.accessWidth
+      match ps.affineColBase? with
+      | some (base, sc) =>
+          if sc > 0 && ps.activeMask == fullWarpMask32 && ps.kind != .atomic then
+            match ps.accessWidth with
+            | .b32 =>
+                lines := lines.push s!"/-- Universally verified runtime parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 8 = 4) :"
+                lines := lines.push s!"    BankConflictFree .b32 (fun l : Fin 32 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  (nvidia_col_stride_b32_bcf_iff {base} ({pTag} * {sc}) (by omega) (by omega)).mpr (by omega)"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .b64 =>
+                lines := lines.push s!"/-- Universally verified runtime parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 16 = 8) :"
+                lines := lines.push s!"    BankConflictFree .b64 (fun l : Fin 32 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  nvidia_col_stride_b64_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | .b128 =>
+                lines := lines.push s!"/-- Universally verified runtime parameter `{ps.paramName}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName} ({pTag} : Nat) (hpre : ({pTag} * {sc}) % 32 = 16) :"
+                lines := lines.push s!"    BankConflictFree .b128 (fun l : Fin 32 => {base} + l.val * ({pTag} * {sc})) :="
+                lines := lines.push s!"  nvidia_col_stride_b128_bcf {base} ({pTag} * {sc}) hpre"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+            | _ => pure ()
+      | none =>
+          match ps.sampleGoodAddrs? with
+          | some (p0, addrs) =>
+              if addrs.size == 32 then
+                let arrStr := String.intercalate ", " (addrs.toList.map toString)
+                lines := lines.push s!"/-- Verified clean witness `{ps.paramName} = {p0}` (`{ps.precondition}`) for `{ps.opcode}` at pc={ps.pc}. -/"
+                lines := lines.push s!"theorem {thmName}_witness :"
+                lines := lines.push s!"    MaskedBankConflictFree {kindCtor} {wCtor} {ps.activeMask} (fun l => (#[{arrStr}] : Array Nat)[l.val]!) :="
+                lines := lines.push s!"  (fastMaskedBankStats_bcf_iff {kindCtor} {wCtor} {ps.activeMask} _).mp (by decide)"
+                lines := lines.push ""
+                paramEmitted := paramEmitted + 1
+          | none => pure ()
     kIdx := kIdx + 1
   lines := lines.push "end TileCert.Cert.Ptx"
   return String.intercalate "\n" lines.toList ++ "\n"
