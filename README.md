@@ -4,20 +4,19 @@ Static analyzer and Lean 4 verifier for GPU shared-memory layouts, swizzles, ban
 
 A native Lean 4 binary (`tilecert-lean`, built on Lean `v4.36.0` using `Init` and `Std` only, with no Mathlib, `sorry`, or `native_decide`) audits compiled PTX (`.ptx`), AMDGPU assembly (`.s`), and Triton/Gluon `.ttgir`. It can synthesize conflict-free rewrites and emit standalone `.lean` proof certificates.
 
-## GitHub Action
+## Usage
 
-Drop TileCert into a workflow to audit `.ptx`, AMDGPU `.s`, `.ttgir`, `.cu`/`.hip`, or compiled GPU binaries (`.so`, `.cubin`, `.fatbin`, `.hsaco`) on plain Linux CPU runners without installing Lean:
+### CLI
 
-```yaml
-- uses: djsaunde/tilecert@v0
-  with:
-    files: 'build/**/*.ptx build/**/*.s build/**/*.ttgir'
-    arch: sm_90a
+Download the prebuilt Linux x86_64 binary from the [v0.1.0 release](https://github.com/djsaunde/tilecert/releases/tag/v0.1.0):
+
+```bash
+curl -fsSLO https://github.com/djsaunde/tilecert/releases/download/v0.1.0/tilecert-lean-linux-x86_64.tar.gz
+tar -xzf tilecert-lean-linux-x86_64.tar.gz
+./tilecert-lean audit-ptx kernel.ptx --arch sm_90a --suggest-fix --emit-cert Cert.lean
 ```
 
-By default, the action checks first-party code and hot loops, emits inline PR annotations, and writes a job summary table. On existing repos, you can snapshot current findings with `save-baseline: tilecert-baseline.json` (and `fail-on-findings: 'false'`), then pass `baseline: tilecert-baseline.json` so CI only fails on newly introduced issues. Set `upload-sarif: 'true'` if your workflow grants `security-events: write`.
-
-## Usage
+Or build from source (requires Lean 4) and install the optional Python wrapper:
 
 ```bash
 LEAN_NUM_THREADS=2 lake build
@@ -40,6 +39,19 @@ lake env lean Cert.lean
 .venv/bin/tilecert check --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" --arch sm90 --width b128
 .venv/bin/tilecert optimize --layout "Layout<(8,128),(128,1)>" --arch sm90 --width b128 --out-hpp opt.hpp
 ```
+
+### GitHub Action
+
+Drop TileCert into a workflow to audit `.ptx`, AMDGPU `.s`, `.ttgir`, `.cu`/`.hip`, or compiled GPU binaries (`.so`, `.cubin`, `.fatbin`, `.hsaco`) on plain Linux CPU runners without installing Lean:
+
+```yaml
+- uses: djsaunde/tilecert@v0
+  with:
+    files: 'build/**/*.ptx build/**/*.s build/**/*.ttgir'
+    arch: sm_90a
+```
+
+By default, the action checks first-party code and hot loops, emits inline PR annotations, and writes a job summary table. On existing repos, you can snapshot current findings with `save-baseline: tilecert-baseline.json` (and `fail-on-findings: 'false'`), then pass `baseline: tilecert-baseline.json` so CI only fails on newly introduced issues. Set `upload-sarif: 'true'` if your workflow grants `security-events: write`.
 
 ## Modules
 
