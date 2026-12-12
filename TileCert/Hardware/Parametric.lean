@@ -1283,7 +1283,7 @@ def analyzeNvidiaSymbolicParam (pname : String) (kind : AccessKind) (w : AccessW
     let r := i * step
     let pRep := r + modulus
     let addrs := evalActiveLanes32 mask (evalAt pRep)
-    let (ok, mw, _) := fastMaskedBankStats kind w mask (fun l => addrs[l.val]!)
+    let (ok, mw, _) := fastMaskedBankStatsArr kind w mask addrs
     if ok then
       goodA := goodA.push r
     else
@@ -1334,7 +1334,7 @@ def analyzeAmdSymbolicParam (pname : String) (arch : AmdGpuArch) (kind : AccessK
     let r := i * step
     let pRep := r + modulus
     let addrs := evalActiveLanes64 mask (evalAt pRep)
-    let (ok, mw, _) := fastMaskedAmdLdsStats arch kind w mask (fun l => addrs[l.val]!)
+    let (ok, mw, _) := fastMaskedAmdLdsStatsArr arch kind w mask addrs
     if ok then
       goodA := goodA.push r
     else
@@ -1391,7 +1391,7 @@ def analyzeNvidiaSymbolicParamLoop (pname : String) (kind : AccessKind) (w : Acc
     let mut maxW : Nat := 1
     for kVal in [0:nk] do
       let addrs := evalActiveLanes32 mask (evalAt pRep kVal)
-      let (ok1, mw1, _) := fastMaskedBankStats kind w mask (fun l => addrs[l.val]!)
+      let (ok1, mw1, _) := fastMaskedBankStatsArr kind w mask addrs
       if !ok1 then allOk := false
       if mw1 > maxW then maxW := mw1
     if allOk then
@@ -1536,7 +1536,7 @@ def analyzeNvidiaSymbolicParam2 (p1 p2 : String) (kind : AccessKind) (w : Access
       let mut maxW : Nat := 1
       for kVal in [0:nk] do
         let addrs := evalActiveLanes32 mask (evalAt p1Rep p2Rep kVal)
-        let (ok1, mw1, _) := fastMaskedBankStats kind w mask (fun l => addrs[l.val]!)
+        let (ok1, mw1, _) := fastMaskedBankStatsArr kind w mask addrs
         if !ok1 then allOk := false
         if mw1 > maxW then maxW := mw1
       if allOk then
@@ -1590,7 +1590,7 @@ def analyzeAmdSymbolicParam2 (p1 p2 : String) (arch : AmdGpuArch) (kind : Access
     for j in [0:n2] do
       let p2Rep := r2s[j]! + modulus
       let addrs := evalActiveLanes64 mask (evalAt p1Rep p2Rep)
-      let (ok1, mw1, _) := fastMaskedAmdLdsStats arch kind w mask (fun l => addrs[l.val]!)
+      let (ok1, mw1, _) := fastMaskedAmdLdsStatsArr arch kind w mask addrs
       if ok1 then
         gridOk := gridOk.set! (i * n2 + j) true
         goodCount := goodCount + 1

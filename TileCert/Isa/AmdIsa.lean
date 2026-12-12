@@ -168,23 +168,30 @@ private def alistSet (xs : List (String × Nat)) (k : String) (v : Nat) : List (
 private def alistErase (xs : List (String × Nat)) (k : String) : List (String × Nat) :=
   xs.filter (fun p => p.1 != k)
 
-private def hasSubstr (s sub : String) : Bool :=
-  (s.splitOn sub).length > 1
+@[inline] private def hasSubstr (s sub : String) : Bool :=
+  fastHasSub s sub
 
-private def parseNatHexOrDec? (s : String) : Option Nat :=
-  let t := s.trimAscii.toString
-  if t.startsWith "0x" || t.startsWith "0X" then
-    let hex := (t.drop 2).toString
-    if hex.isEmpty then none
-    else hex.toList.foldl (fun acc? ch => do
-      let acc ← acc?
-      let d ←
-        if '0' ≤ ch && ch ≤ '9' then some (ch.toNat - '0'.toNat)
-        else if 'a' ≤ ch && ch ≤ 'f' then some (ch.toNat - 'a'.toNat + 10)
-        else if 'A' ≤ ch && ch ≤ 'F' then some (ch.toNat - 'A'.toNat + 10)
-        else none
-      return acc * 16 + d) (some 0)
-  else t.toNat?
+private def parseNatHexOrDec? (s : String) : Option Nat := Id.run do
+  let t := fastTrimSlice s 0 s.utf8ByteSize
+  let n := t.utf8ByteSize
+  if n == 0 then return none
+  if n ≥ 2 && fastByteAt t 0 == '0'.toUInt8 &&
+     (fastByteAt t 1 == 'x'.toUInt8 || fastByteAt t 1 == 'X'.toUInt8) then
+    if n == 2 then return none
+    let mut acc : Nat := 0
+    for i in [2:n] do
+      let b := fastByteAt t i
+      if '0'.toUInt8 ≤ b && b ≤ '9'.toUInt8 then
+        acc := acc * 16 + (b - '0'.toUInt8).toNat
+      else if 'a'.toUInt8 ≤ b && b ≤ 'f'.toUInt8 then
+        acc := acc * 16 + (b - 'a'.toUInt8).toNat + 10
+      else if 'A'.toUInt8 ≤ b && b ≤ 'F'.toUInt8 then
+        acc := acc * 16 + (b - 'A'.toUInt8).toNat + 10
+      else
+        return none
+    return some acc
+  else
+    return t.toNat?
 
 private def parseLit64? (s : String) : Option Nat :=
   let t := s.trimAscii.toString
@@ -728,34 +735,64 @@ theorem checkAllSlicedSitesBcf_eq_true_iff (arch : AmdGpuArch) (st : AmdWaveStat
 
 /-! ### 4. Native Compiled AMDGPU Assembly / Disassembly Parser & Fast Auditor -/
 
-private def stripCommentsAndObjdump (line : String) : String :=
-  let s := match line.splitOn "//" with | h :: _ => h | [] => line
-  let s := match s.splitOn ";" with | h :: _ => h | [] => s
-  let s := trimStr s
-  -- Strip `llvm-objdump` hex address prefix like `00001234: ...`
-  match s.splitOn ":" with
-  | pfx :: rest :: more =>
-      if !pfx.isEmpty && pfx.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F')) &&
-          rest.startsWith " " then
-        trimStr (String.intercalate ":" (rest :: more))
-      else s
-  | _ => s
+@[inline] private def isHexByte (b : UInt8) : Bool :=
+  ('0'.toUInt8 ≤ b && b ≤ '9'.toUInt8) ||
+  ('a'.toUInt8 ≤ b && b ≤ 'f'.toUInt8) ||
+  ('A'.toUInt8 ≤ b && b ≤ 'F'.toUInt8)
 
-private def splitOperands (s : String) : List String :=
-  let rec go (cs : List Char) (depth : Nat) (cur : List Char) (acc : List String) : List String :=
-    match cs with
-    | [] =>
-        let tok := trimStr (String.ofList cur.reverse)
-        if tok.isEmpty then acc.reverse else (tok :: acc).reverse
-    | c :: rest =>
-        if c == '[' || c == '(' then go rest (depth + 1) (c :: cur) acc
-        else if c == ']' || c == ')' then go rest (depth - 1) (c :: cur) acc
-        else if c == ',' && depth == 0 then
-          let tok := trimStr (String.ofList cur.reverse)
-          let acc' := if tok.isEmpty then acc else tok :: acc
-          go rest 0 [] acc'
-        else go rest depth (c :: cur) acc
-  go s.toList 0 [] []
+private def stripCommentsAndObjdump (line : String) : String := Id.run do
+  let n := line.utf8ByteSize
+  let mut hi := n
+  let mut i := 0
+  while i < n do
+    let b := fastByteAt line i
+    if b == ';'.toUInt8 then
+      hi := i
+      break
+    if b == '/'.toUInt8 && i + 1 < n && fastByteAt line (i + 1) == '/'.toUInt8 then
+      hi := i
+      break
+    i := i + 1
+  -- Trim [0, hi)
+  let mut lo := 0
+  while lo < hi && isAsciiWs (fastByteAt line lo) do
+    lo := lo + 1
+  while hi > lo && isAsciiWs (fastByteAt line (hi - 1)) do
+    hi := hi - 1
+  if lo ≥ hi then return ""
+  -- Strip `llvm-objdump` hex address prefix like `00001234: ...`
+  let mut j := lo
+  let mut allHex := true
+  while j < hi do
+    let b := fastByteAt line j
+    if b == ':'.toUInt8 then
+      if j > lo && allHex && j + 1 < hi && fastByteAt line (j + 1) == ' '.toUInt8 then
+        return fastTrimSlice line (j + 1) hi
+      break
+    if !isHexByte b then
+      allHex := false
+      break
+    j := j + 1
+  return fastSlice line lo hi
+
+private def splitOperands (s : String) : List String := Id.run do
+  let n := s.utf8ByteSize
+  let mut depth : Nat := 0
+  let mut start : Nat := 0
+  let mut out : Array String := #[]
+  for i in [0:n] do
+    let b := fastByteAt s i
+    if b == '['.toUInt8 || b == '('.toUInt8 then
+      depth := depth + 1
+    else if b == ']'.toUInt8 || b == ')'.toUInt8 then
+      depth := depth - 1
+    else if b == ','.toUInt8 && depth == 0 then
+      let tok := fastTrimSlice s start i
+      if !tok.isEmpty then out := out.push tok
+      start := i + 1
+  let last := fastTrimSlice s start n
+  if !last.isEmpty then out := out.push last
+  return out.toList
 
 private def stripEncSuffix (op : String) : String :=
   if op.endsWith "_e32" then (op.dropEnd 4).toString
@@ -915,11 +952,8 @@ private def parseCmpHeader? (op : String) : Option (Bool × AmdCmpOp × Bool) :=
         | _, _ => none
     | _ => none
 
-private def splitFirstWs (s : String) : (String × String) :=
-  let cs := s.toList
-  let head := cs.takeWhile (fun c => !c.isWhitespace)
-  let tail := (cs.drop head.length).dropWhile (fun c => c.isWhitespace)
-  (String.ofList head, String.ofList tail)
+@[inline] private def splitFirstWs (s : String) : (String × String) :=
+  fastSplitFirstWs s
 
 private def parseSwizzleMacro? (s : String) : Option Nat :=
   let t := trimStr s
@@ -1000,11 +1034,14 @@ private def parseDsSwizzleOffset? (tail : String) : Option (Nat × String) :=
 
 /-- Decode one raw AMDGPU assembly line into a typed `AmdInstr`. -/
 def parseAmdLine (raw : String) : AmdInstr :=
+  let b0 := firstNonWsByte raw
+  if b0 == 0 || b0 == 59 || (b0 == 46 && !fastHasSub raw ":") then .nop
+  else
   let clean := stripCommentsAndObjdump raw
   if clean.isEmpty then .nop
   else if clean.endsWith ":" then
-    .label (trimStr (clean.dropEnd 1).toString)
-  else if clean.startsWith "." then .nop
+    .label (fastTrimSlice clean 0 (clean.utf8ByteSize - 1))
+  else if fastByteAt clean 0 == 46 then .nop
   else
     let (opRaw, opsTail) := splitFirstWs clean
     let op := stripEncSuffix opRaw.toLower
@@ -1372,11 +1409,20 @@ private def popcount64 (m : Nat) : Nat := Id.run do
     if m.testBit i then c := c + 1
   return c
 
-private def stripInlineComment (s : String) : String :=
-  let s := match s.splitOn "//" with | h :: _ => h | [] => s
-  let s := match s.splitOn ";" with | h :: _ => h | [] => s
-  let s := match s.splitOn "#" with | h :: _ => h | [] => s
-  trimStr s
+private def stripInlineComment (s : String) : String := Id.run do
+  let n := s.utf8ByteSize
+  let mut hi := n
+  let mut i := 0
+  while i < n do
+    let b := fastByteAt s i
+    if b == ';'.toUInt8 || b == '#'.toUInt8 then
+      hi := i
+      break
+    if b == '/'.toUInt8 && i + 1 < n && fastByteAt s (i + 1) == '/'.toUInt8 then
+      hi := i
+      break
+    i := i + 1
+  return fastTrimSlice s 0 hi
 
 private def isUniform64 (arr : Array UInt32) : Bool := Id.run do
   if arr.size == 0 then return true
@@ -1744,6 +1790,7 @@ private def parseDwarfLoc? (raw : String) : Option (Nat × Nat × List (String �
 private def parseDwarfFileTable (lines : Array String) : Std.HashMap Nat String := Id.run do
   let mut tbl : Std.HashMap Nat String := {}
   for raw in lines do
+    if firstNonWsByte raw != 46 then continue
     let ln := trimStr raw
     if ln.startsWith ".file" then
       let (_, rest) := splitFirstWs ln
@@ -1814,7 +1861,7 @@ private def computeLoopAnalysis (instrs : Array AmdInstr) (lines : Array String)
                 if s > 0 then regIvs := regIvs.push (hdr, tail, amdRegKey dst, s)
           | _, _ => pure ()
       | _ => pure ()
-      if j < lines.size then
+      if j < lines.size && fastHasSub lines[j]! "m0" then
         match parseM0Update? lines[j]! with
         | some (.bin .add a b) =>
             if a == "m0" then
@@ -2262,21 +2309,24 @@ private def joinSnaps (snaps : Array AmdJoinSnap) : AmdJoinSnap :=
 /-- Single-wavefront array-backed runtime audit of an AMDGPU kernel (parameterized by `waveIdx`
     so wave-specialized consumer blocks with `v0 = waveIdx * 64 + lane` are verified live). -/
 private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInfo : AmdKernelMeta)
-    (lines : Array String) (fileTable : Std.HashMap Nat String := {})
+    (lines : Array String) (instrs : Array AmdInstr) (loopInfo : LoopAnalysis)
+    (fileTable : Std.HashMap Nat String := {})
     (constArgs : List (String × Nat) := [])
     (alignedArgs : List (String × Nat) := [])
     (waveIdx : Nat := 0) : (AmdKernelResult × Bool) := Id.run do
-  let instrs := lines.map parseAmdLine
-  let loopInfo := computeLoopAnalysis instrs lines
+  let mut isLibCache : Std.HashMap Nat Bool := {}
+  for (fid, fpath) in fileTable.toList do
+    isLibCache := isLibCache.insert fid (TileCert.Isa.isLibraryOrHeaderPath fpath)
 
   let mut ldsBytes := metaInfo.lds
   if ldsBytes == 0 then
     for raw in lines do
-      let ln := trimStr (stripInlineComment raw)
-      if ln.startsWith ".amdhsa_group_segment_fixed_size" then
-        let (_, rest) := splitFirstWs ln
-        let (vTok, _) := splitFirstWs rest
-        if let some n := parseNatHexOrDec? vTok then ldsBytes := n
+      if fastHasSub raw ".amdhsa_group_segment_fixed_size" then
+        let ln := trimStr (stripInlineComment raw)
+        if ln.startsWith ".amdhsa_group_segment_fixed_size" then
+          let (_, rest) := splitFirstWs ln
+          let (vTok, _) := splitFirstWs rest
+          if let some n := parseNatHexOrDec? vTok then ldsBytes := n
 
   let mut vregs : Array (Option (Array UInt32)) := Array.replicate 256 none
   let mut sregs : Array (Option (Array UInt32)) := Array.replicate 128 none
@@ -2346,13 +2396,16 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
   -- uninitialized-LDS errors on multi-wavefront workgroups (e.g. wave_id = v0 >> 6,
   -- packed workitem_id v_bfe_u32, s_getreg_b32) or dynamically guarded branches.
   let isMultiWave : Bool := lines.any fun raw =>
-    let l := stripInlineComment raw
-    (l.splitOn "s_getreg_b32").length > 1 ||
-    (l.splitOn "v_bfe_u32").length > 1 ||
-    ((l.splitOn "v_lshrrev_b32").length > 1 &&
-      ((l.splitOn ", 6, v0").length > 1 || (l.splitOn ", 7, v0").length > 1 ||
-       (l.splitOn ", 8, v0").length > 1 || (l.splitOn ", 10, v0").length > 1 ||
-       (l.splitOn ", 20, v0").length > 1))
+    if !(fastHasSub raw "s_getreg_b32" || fastHasSub raw "v_bfe_u32" || fastHasSub raw "v_lshrrev_b32") then
+      false
+    else
+      let l := stripInlineComment raw
+      fastHasSub l "s_getreg_b32" ||
+      fastHasSub l "v_bfe_u32" ||
+      (fastHasSub l "v_lshrrev_b32" &&
+        (fastHasSub l ", 6, v0" || fastHasSub l ", 7, v0" ||
+         fastHasSub l ", 8, v0" || fastHasSub l ", 10, v0" ||
+         fastHasSub l ", 20, v0"))
   let mut hasDynamicBranch := false
   let mut sawStaticWaveSkip := false
   let mut scc? : Option Bool := none
@@ -2535,64 +2588,69 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
     let lpDepth := if h : pc < loopInfo.depths.size then loopInfo.depths[pc] else 0
     let inLp := lpDepth > 0
 
-    if let some (fid, lnum, inlineFrames) := parseDwarfLoc? rawLine then
-      let resolveFramePath (fp : String) : String :=
-        if fp.contains '/' then fp
-        else
-          let suffix := "/" ++ fp
-          match fileTable.toList.find? (fun (_, full) => full == fp || full.endsWith suffix) with
-          | some (_, full) => full
-          | none => fp
-      let primaryFile? := fileTable[fid]?
-      let primaryIsLib := match primaryFile? with
-        | some pf => TileCert.Isa.isLibraryOrHeaderPath pf
-        | none => false
-      let userFrame? :=
-        if primaryIsLib || primaryFile?.isNone then
-          inlineFrames.findSome? fun (fp, fl) =>
-            let resolved := resolveFramePath fp
-            if !TileCert.Isa.isLibraryOrHeaderPath resolved then some (resolved, fl)
-            else none
-        else none
-      match userFrame? with
-      | some (uf, ul) =>
-          curSourceFile := some uf
-          curSourceLine := some ul
-      | none =>
-          curSourceFile := primaryFile?
-          curSourceLine := some lnum
+    if fastHasSub rawLine ".loc" then
+      if let some (fid, lnum, inlineFrames) := parseDwarfLoc? rawLine then
+        let primaryFile? := fileTable[fid]?
+        let primaryIsLib := isLibCache.getD fid false
+        let userFrame? :=
+          if (primaryIsLib || primaryFile?.isNone) && !inlineFrames.isEmpty then
+            let resolveFramePath (fp : String) : String :=
+              if fp.contains '/' then fp
+              else
+                let suffix := "/" ++ fp
+                match fileTable.toList.find? (fun (_, full) => full == fp || full.endsWith suffix) with
+                | some (_, full) => full
+                | none => fp
+            inlineFrames.findSome? fun (fp, fl) =>
+              let resolved := resolveFramePath fp
+              if !TileCert.Isa.isLibraryOrHeaderPath resolved then some (resolved, fl)
+              else none
+          else none
+        match userFrame? with
+        | some (uf, ul) =>
+            curSourceFile := some uf
+            curSourceLine := some ul
+        | none =>
+            curSourceFile := primaryFile?
+            curSourceLine := some lnum
 
     if deadFallthrough then
       match ins with
       | .label _ => pure ()
       | _ => continue
 
-    if isBarrierLine rawLine then
+    if (fastHasSub rawLine "barrier" || fastHasSub rawLine "BARRIER") && isBarrierLine rawLine then
       if seenAnyLdsWrite then
         seenBarrierAfterWrite := true
 
-    if isUnknownDsWriteLine rawLine ins then
+    if (fastHasSub rawLine "ds_" || fastHasSub rawLine "DS_") && isUnknownDsWriteLine rawLine ins then
       seenAnyLdsWrite := true
       hasUnknownLdsWrite := true
 
-    if isUnmodeledLdsOrFlatLine rawLine ins then
+    if (fastHasSub rawLine "ds_" || fastHasSub rawLine "DS_" ||
+        fastHasSub rawLine "flat_" || fastHasSub rawLine "FLAT_") &&
+       isUnmodeledLdsOrFlatLine rawLine ins then
       unmodeledLdsOps := unmodeledLdsOps + 1
 
-    if let some m0Upd := parseM0Update? rawLine then
-      match m0Upd with
-      | .mov src =>
-          m0State := some (evalScalarTok vregs sregs m0State src)
-      | .readfirstlane src =>
-          m0State := some (evalScalarTok vregs sregs m0State src)
-      | .bin bop a b =>
-          match evalScalarTok vregs sregs m0State a, evalScalarTok vregs sregs m0State b with
-          | some va, some vb => m0State := some (some (evalAmdBinOp bop va vb))
-          | _, _ => m0State := some none
-      | .unknown =>
-          m0State := some none
+    if fastHasSub rawLine "m0" then
+      if let some m0Upd := parseM0Update? rawLine then
+        match m0Upd with
+        | .mov src =>
+            m0State := some (evalScalarTok vregs sregs m0State src)
+        | .readfirstlane src =>
+            m0State := some (evalScalarTok vregs sregs m0State src)
+        | .bin bop a b =>
+            match evalScalarTok vregs sregs m0State a, evalScalarTok vregs sregs m0State b with
+            | some va, some vb => m0State := some (some (evalAmdBinOp bop va vb))
+            | _, _ => m0State := some none
+        | .unknown =>
+            m0State := some none
 
     let prevExecMask := execMask
-    let writelaneHit? := parseWritelane? rawLine
+    let writelaneHit? :=
+      if fastHasSub rawLine "writelane" || fastHasSub rawLine "WRITELANE" then
+        parseWritelane? rawLine
+      else none
     if let some (vIdx, srcOp, laneIdx) := writelaneHit? then
       match evalOp vregs sregs srcOp with
       | some va =>
@@ -2603,14 +2661,17 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
       | none =>
           laneSpills := laneSpills.erase (vIdx, laneIdx)
 
-    if let some (cmpOp, opA, opB) := parseScalarCmp? rawLine then
-      match evalOp vregs sregs opA, evalOp vregs sregs opB with
-      | some va, some vb =>
-          if va.size > 0 && vb.size > 0 then
-            scc? := evalScalarCmp32 cmpOp va[0]! vb[0]!
-          else scc? := none
-      | _, _ => scc? := none
-    else if isScalarAluClobberingScc rawLine then
+    if (fastHasSub rawLine "s_cmp_" || fastHasSub rawLine "S_CMP_") then
+      if let some (cmpOp, opA, opB) := parseScalarCmp? rawLine then
+        match evalOp vregs sregs opA, evalOp vregs sregs opB with
+        | some va, some vb =>
+            if va.size > 0 && vb.size > 0 then
+              scc? := evalScalarCmp32 cmpOp va[0]! vb[0]!
+            else scc? := none
+        | _, _ => scc? := none
+      else if scc?.isSome && isScalarAluClobberingScc rawLine then
+        scc? := none
+    else if scc?.isSome && (fastHasSub rawLine "s_" || fastHasSub rawLine "S_") && isScalarAluClobberingScc rawLine then
       scc? := none
 
     match ins with
@@ -2647,7 +2708,7 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
         -- Backward branches (loops) leave `pendingJoins` and `deadFallthrough` untouched.
         if !seenLabels.contains tgt then
           let lowLn := rawLine.toLower
-          let isCond := (lowLn.splitOn "s_cbranch").length > 1
+          let isCond := fastHasSub lowLn "s_cbranch"
           let cur := makeSnap vregs sregs vAligned sAligned vIvStrides sIvStrides vStage sStage execMask sgprMasks savedExec laneSpills scc? vSym sSym anyParamSym
           let staticTaken? : Option Bool :=
             if !isCond then some true
@@ -2694,12 +2755,17 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                 let (s1, _, stN, stStride, ivListOut, stModOut) := activeSweepParams m0IvList none
                 let deltas := boundedMultiIvDeltas ivListOut stN stStride
                 let baseAddrFn : Fin 64 → Nat := amdBufferLoadLdsAddr m0Base immOff elemBytes
+                let sampleArr : Array Nat :=
+                  (Array.range 64).map (fun i => (m0Base + immOff + i * elemBytes) % 0x100000000)
                 let mut bcf := true
                 let mut mw : Nat := 1
                 let mut ex : Nat := 0
+                let mut addrsBuf : Array Nat := Array.replicate 64 0
                 for delta in deltas do
-                  let af : Fin 64 → Nat := fun l => (baseAddrFn l + delta) % 0x100000000
-                  let (b1, m1, e1) := fastMaskedAmdLdsStats arch .store w execMask af
+                  for li in [0:64] do
+                    if execMask.testBit li then
+                      addrsBuf := addrsBuf.set! li ((sampleArr[li]! + delta) % 0x100000000)
+                  let (b1, m1, e1) := fastMaskedAmdLdsStatsArr arch .store w execMask addrsBuf
                   bcf := bcf && b1
                   if m1 > mw then mw := m1
                   if e1 > ex then ex := e1
@@ -2732,8 +2798,6 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                   sitesConf := sitesConf + 1
                   if inLp then sitesHotConf := sitesHotConf + 1
                   errors := errors.push s!"LDS {mw}-way store bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w}, direct-to-LDS)"
-                let sampleArr : Array Nat :=
-                  (Array.range 64).map (fun i => (m0Base + immOff + i * elemBytes) % 0x100000000)
                 sites := sites.push {
                   pc := pc, opcode := opcode, width := w, isStore := true, kind := .store,
                   accessBytes := elemBytes, offset := immOff,
@@ -3408,22 +3472,31 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                   sitesTotal := sitesTotal + 1
                   sitesSliced := sitesSliced + 1
                   if activeLanes < 64 then maskedSites := maskedSites + 1
-                  let addrFn : Fin 64 → Nat := fun l => (va[l.val]!.toNat + off) % 0x100000000
-                  let (baseBcf, _, _) := fastMaskedAmdLdsStats arch kind w execMask addrFn
+                  let sampleArr : Array Nat :=
+                    (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000)
+                  let addrFn : Fin 64 → Nat := fun l => sampleArr[l.val]!
+                  let (baseBcf, baseMw, baseEx) := fastMaskedAmdLdsStatsArr arch kind w execMask sampleArr
                   siteBaseBcf := siteBaseBcf && baseBcf
                   let mut bcf := true
                   let mut mw : Nat := 1
                   let mut ex : Nat := 0
+                  let mut addrsBuf : Array Nat := Array.replicate 64 0
                   for delta in deltas do
-                    let af : Fin 64 → Nat := fun l => (va[l.val]!.toNat + off + delta) % 0x100000000
-                    let (b1, m1, e1) := fastMaskedAmdLdsStats arch kind w execMask af
+                    let (b1, m1, e1) :=
+                      if delta == 0 then (baseBcf, baseMw, baseEx)
+                      else Id.run do
+                        let mut buf := addrsBuf
+                        for li in [0:64] do
+                          if execMask.testBit li then
+                            buf := buf.set! li ((sampleArr[li]! + delta) % 0x100000000)
+                        return fastMaskedAmdLdsStatsArr arch kind w execMask buf
                     bcf := bcf && b1
                     if m1 > mw then mw := m1
                     if e1 > ex then ex := e1
                   let mut alOk := true
                   if align > 1 then
                     for i in [0:64] do
-                      if execMask.testBit i && (va[i]!.toNat + off) % align != 0 then
+                      if execMask.testBit i && sampleArr[i]! % align != 0 then
                         alOk := false
                   if !alOk then
                     sitesMis := sitesMis + 1
@@ -3466,8 +3539,6 @@ private def auditAmdKernelLinesWave (name : String) (arch : AmdGpuArch) (metaInf
                     if inLp then sitesHotConf := sitesHotConf + 1
                     let kindLbl := match kind with | .store => "store" | .load => "load" | .atomic => "atomic"
                     errors := errors.push s!"LDS {mw}-way {kindLbl} bank conflict on {amdArchStr arch} at pc={pc} `{opcode}` ({amdWidthStr w})"
-                  let sampleArr : Array Nat :=
-                    (Array.range 64).map (fun i => (va[i]!.toNat + off) % 0x100000000)
                   sites := sites.push {
                     pc := pc, opcode := opcode, width := w, isStore := (kind == .store), kind := kind,
                     accessBytes := w.bytesPerAccess, offset := off,
@@ -3664,7 +3735,9 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
     (lines : Array String) (fileTable : Std.HashMap Nat String := {})
     (constArgs : List (String × Nat) := [])
     (alignedArgs : List (String × Nat) := []) : AmdKernelResult := Id.run do
-  let (res0, sawWaveSkip) := auditAmdKernelLinesWave name arch metaInfo lines fileTable constArgs alignedArgs 0
+  let instrs := lines.map parseAmdLine
+  let loopInfo := computeLoopAnalysis instrs lines
+  let (res0, sawWaveSkip) := auditAmdKernelLinesWave name arch metaInfo lines instrs loopInfo fileTable constArgs alignedArgs 0
   let hasDeadSite := res0.sites.any (fun s => s.activeLanes == 0)
   if !sawWaveSkip && !hasDeadSite then
     return res0
@@ -3683,7 +3756,7 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
   let mut extraDirectTotal : Nat := 0
   let mut extraDirectSliced : Nat := 0
   for wi in [1:8] do
-    let (rw, _) := auditAmdKernelLinesWave name arch metaInfo lines fileTable constArgs alignedArgs wi
+    let (rw, _) := auditAmdKernelLinesWave name arch metaInfo lines instrs loopInfo fileTable constArgs alignedArgs wi
     for s in rw.sites do
       if s.activeLanes == 0 then continue
       let key := (s.pc, s.offset)
@@ -3739,14 +3812,20 @@ def auditAmdKernelLines (name : String) (arch : AmdGpuArch) (metaInfo : AmdKerne
 
 /-- Detect CDNA3 (`gfx942`) vs CDNA4 (`gfx950`) from `.amdgcn_target` or ISA text. -/
 def detectAmdArch (text : String) : AmdGpuArch :=
-  let low := text.toLower
-  if hasSubstr low "gfx950" || hasSubstr low "cdna4" || hasSubstr low "mi350" || hasSubstr low "mi355" then
+  if fastHasSub text "gfx950" || fastHasSub text "GFX950" ||
+     fastHasSub text "cdna4"  || fastHasSub text "CDNA4"  ||
+     fastHasSub text "mi350"  || fastHasSub text "MI350"  ||
+     fastHasSub text "mi355"  || fastHasSub text "MI355" then
     .cdna4
   else
     .cdna3
 
-private def leadingSpaces (s : String) : Nat :=
-  (s.toList.takeWhile (fun c => c == ' ')).length
+private def leadingSpaces (s : String) : Nat := Id.run do
+  let n := s.utf8ByteSize
+  let mut i := 0
+  while i < n && fastByteAt s i == ' '.toUInt8 do
+    i := i + 1
+  return i
 
 private def unquoteYaml (s : String) : String :=
   let t := trimStr s
@@ -3764,6 +3843,9 @@ private def parseAmdYamlMeta (lines : Array String) : Std.HashMap String AmdKern
     | some k => if k.startsWith "__pending" then m else m.insert k v
     | none => m
   for raw in lines do
+    if !inMeta then
+      if !(fastHasSub raw ".amdgpu_metadata" || fastHasSub raw "amdhsa.kernels:") then
+        continue
     let stripped := trimStr raw
     if hasSubstr stripped ".amdgpu_metadata" || hasSubstr stripped "amdhsa.kernels:" then
       inMeta := true
@@ -3811,6 +3893,8 @@ private def isHexStr (s : String) : Bool :=
   !s.isEmpty && s.all (fun c => c.isDigit || ('a' ≤ c && c ≤ 'f') || ('A' ≤ c && c ≤ 'F'))
 
 private def parseObjdumpHeader? (s : String) : Option String :=
+  if !fastHasSub s ">:" then none
+  else
   let t := trimStr s
   if !(t.endsWith ">:") then none
   else
@@ -3827,9 +3911,7 @@ private def looksLikeAmdInstr (raw : String) : Bool :=
   c.startsWith "s_" || c.startsWith "v_" || c.startsWith "ds_" ||
   c.startsWith "global_" || c.startsWith "flat_" || c.startsWith "buffer_"
 
-/-- Split AMDGPU `.s` assembly OR `llvm-objdump -d` disassembly into `(name, meta, bodyLines)`. -/
-def splitAmdModule (text : String) : Array (String × AmdKernelMeta × Array String) := Id.run do
-  let lineArr := (text.splitOn "\n").toArray
+private def splitAmdModuleLines (lineArr : Array String) : Array (String × AmdKernelMeta × Array String) := Id.run do
   let yamlMeta := parseAmdYamlMeta lineArr
 
   -- Check for `llvm-objdump -d` headers (`0000000000001200 <kernel_name>:`)
@@ -3867,6 +3949,7 @@ def splitAmdModule (text : String) : Array (String × AmdKernelMeta × Array Str
   let mut curKd : Option String := none
   let mut curKdMeta : AmdKernelMeta := {}
   for raw in lineArr do
+    if firstNonWsByte raw != 46 then continue
     let ln := stripInlineComment raw
     if ln.startsWith ".amdhsa_kernel" then
       if let some prev := curKd then amdhsaMeta := amdhsaMeta.insert prev curKdMeta
@@ -3916,37 +3999,48 @@ def splitAmdModule (text : String) : Array (String × AmdKernelMeta × Array Str
   let mut curName : Option String := none
   let mut curBody : Array String := #[]
   for raw in lineArr do
-    let s := trimStr raw
-    if s.endsWith ":" && !s.startsWith ".L" && !(s.contains ' ') then
-      let noCmt := stripCommentsAndObjdump s
-      if noCmt.endsWith ":" then
-        let lbl := trimStr (noCmt.dropEnd 1).toString
-        if knownFuncs.contains lbl || (knownFuncs.isEmpty && !lbl.startsWith ".") then
-          if let some nm := curName then
-            out := out.push (nm, getMeta nm, curBody)
-          curName := some lbl
-          curBody := #[]
-          continue
-    else if (s.contains ':') && !s.startsWith "." then
-      let noCmt := stripCommentsAndObjdump s
-      if noCmt.endsWith ":" && !noCmt.startsWith ".L" && !(noCmt.contains ' ') then
-        let lbl := trimStr (noCmt.dropEnd 1).toString
-        if knownFuncs.contains lbl || (knownFuncs.isEmpty && !lbl.startsWith ".") then
-          if let some nm := curName then
-            out := out.push (nm, getMeta nm, curBody)
-          curName := some lbl
-          curBody := #[]
-          continue
-    if let some nm := curName then
-      if s.startsWith ".Lfunc_end" || s.startsWith ".amdhsa_kernel" || s.startsWith ".amdgpu_metadata" || s.startsWith ".section" then
-        out := out.push (nm, getMeta nm, curBody)
-        curName := none
-        curBody := #[]
+    let b0 := firstNonWsByte raw
+    if b0 == 0 then
+      if curName.isSome then curBody := curBody.push raw
+      continue
+    if b0 != 46 && fastHasSub raw ":" then
+      let s := trimStr raw
+      if s.endsWith ":" && !s.startsWith ".L" && !(s.contains ' ') then
+        let noCmt := stripCommentsAndObjdump s
+        if noCmt.endsWith ":" then
+          let lbl := trimStr (noCmt.dropEnd 1).toString
+          if knownFuncs.contains lbl || (knownFuncs.isEmpty && !lbl.startsWith ".") then
+            if let some nm := curName then
+              out := out.push (nm, getMeta nm, curBody)
+            curName := some lbl
+            curBody := #[]
+            continue
       else
-        curBody := curBody.push raw
+        let noCmt := stripCommentsAndObjdump s
+        if noCmt.endsWith ":" && !noCmt.startsWith ".L" && !(noCmt.contains ' ') then
+          let lbl := trimStr (noCmt.dropEnd 1).toString
+          if knownFuncs.contains lbl || (knownFuncs.isEmpty && !lbl.startsWith ".") then
+            if let some nm := curName then
+              out := out.push (nm, getMeta nm, curBody)
+            curName := some lbl
+            curBody := #[]
+            continue
+    if let some nm := curName then
+      if b0 == 46 then
+        let s := trimStr raw
+        if s.startsWith ".Lfunc_end" || s.startsWith ".amdhsa_kernel" || s.startsWith ".amdgpu_metadata" || s.startsWith ".section" then
+          out := out.push (nm, getMeta nm, curBody)
+          curName := none
+          curBody := #[]
+          continue
+      curBody := curBody.push raw
   if let some nm := curName then
     out := out.push (nm, getMeta nm, curBody)
   return out
+
+/-- Split AMDGPU `.s` assembly OR `llvm-objdump -d` disassembly into `(name, meta, bodyLines)`. -/
+def splitAmdModule (text : String) : Array (String × AmdKernelMeta × Array String) :=
+  splitAmdModuleLines (fastSplitLines text)
 
 /-- Audit an entire AMDGPU `.s` or `llvm-objdump` text natively in Lean 4 (parallelized across
     kernels, with optional pre-audit vendor-kernel filtering). -/
@@ -3955,13 +4049,14 @@ def auditAmdAsmTextFiltered (text : String) (archOpt : Option AmdGpuArch := none
     (alignedArgs : List (String × Nat) := [])
     (firstPartyOnly : Bool := false) : Array AmdKernelResult × Nat :=
   let arch := archOpt.getD (detectAmdArch text)
-  let fileTable := parseDwarfFileTable (text.splitOn "\n").toArray
-  let parsed := splitAmdModule text
+  let lineArr := fastSplitLines text
+  let fileTable := parseDwarfFileTable lineArr
+  let parsed := splitAmdModuleLines lineArr
   let selected :=
     if firstPartyOnly then parsed.filter (fun (nm, _, _) => !isVendorMangledKernel nm)
     else parsed
   let omitted := parsed.size - selected.size
-  let res := parallelMapChunked selected fun (nm, m, body) =>
+  let res := parallelMapBalanced selected (fun (_, _, body) => body.size + 1) fun (nm, m, body) =>
     auditAmdKernelLines nm arch m body fileTable constArgs alignedArgs
   (res, omitted)
 

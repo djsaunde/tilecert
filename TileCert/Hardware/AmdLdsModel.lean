@@ -284,6 +284,66 @@ def fastMaskedAmdLdsStats (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWid
       (max accMw pm, accEx + (pm - 1))) (1, 0)
   (mw == 1, mw, ex)
 
+/-- Zero-`List` imperative runtime equivalent of `fastMaskedAmdLdsStats` taking a pre-evaluated
+    64-lane byte-address array `addrs`. -/
+def fastMaskedAmdLdsStatsArr (arch : AmdGpuArch) (kind : AccessKind) (w : AmdLdsWidth)
+    (mask : Nat) (addrs : Array Nat) : Bool × Nat × Nat := Id.run do
+  let nb := w.effectiveBanks arch
+  let bankMask := nb - 1
+  let bc := w.baselineCycles arch
+  let nPh := w.numPhases arch
+  let lpp := w.lanesPerPhase arch
+  let wpl := w.wordsPerLane
+  let isAtom := kind == .atomic
+  let mut accMw : Nat := 1
+  let mut accEx : Nat := 0
+  let mut bankCnt : Array Nat := Array.replicate nb 0
+  let mut firstWord : Array Nat := Array.replicate nb 0
+  for p in [0:nPh] do
+    if p > 0 then
+      for b in [0:nb] do
+        bankCnt := bankCnt.set! b 0
+    let mut rawPm : Nat := 1
+    let mut extra : Array (Nat × Nat) := #[]
+    let baseLane := p * lpp
+    for k in [0:lpp] do
+      let lane := baseLane + k
+      if mask.testBit lane then
+        let a0 := if lane < addrs.size then addrs[lane]! else 0
+        let w0 := a0 >>> 2
+        for j in [0:wpl] do
+          let wa := w0 + j
+          let bk := wa &&& bankMask
+          let c := bankCnt[bk]!
+          if isAtom then
+            let c' := c + 1
+            bankCnt := bankCnt.set! bk c'
+            if c' > rawPm then rawPm := c'
+          else if c == 0 then
+            bankCnt := bankCnt.set! bk 1
+            firstWord := firstWord.set! bk wa
+          else if firstWord[bk]! == wa then
+            pure ()
+          else if c == 1 then
+            bankCnt := bankCnt.set! bk 2
+            extra := extra.push (bk, wa)
+            if 2 > rawPm then rawPm := 2
+          else
+            let mut seen := false
+            for (eb, ew) in extra do
+              if eb == bk && ew == wa then
+                seen := true
+                break
+            if !seen then
+              let c' := c + 1
+              bankCnt := bankCnt.set! bk c'
+              extra := extra.push (bk, wa)
+              if c' > rawPm then rawPm := c'
+    let pm := if isAtom then rawPm else 1 + (rawPm - bc)
+    if pm > accMw then accMw := pm
+    accEx := accEx + (pm - 1)
+  return (accMw == 1, accMw, accEx)
+
 /-- Unmasked fast runtime evaluator (`EXEC = 0xFFFFFFFFFFFFFFFF`). -/
 def fastAmdLdsStats (arch : AmdGpuArch) (w : AmdLdsWidth) (addr : Fin 64 → Nat) :
     Bool × Nat × Nat :=

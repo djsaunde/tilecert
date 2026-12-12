@@ -924,6 +924,20 @@ def checkMaskedWarpByteWriteRaceFree (w : AccessWidth) (mask : Nat) (addr : Fin 
         decide (addr l1 + w.bytesPerAccess ≤ addr l2 ∨ addr l2 + w.bytesPerAccess ≤ addr l1)
       else true
 
+/-- Zero-`List` imperative equivalent of `checkMaskedWarpByteWriteRaceFree` on a pre-evaluated
+    32-lane `Array Nat` address buffer (half the pair comparisons + early exit). -/
+def fastCheckMaskedWarpByteWriteRaceFreeArr (w : AccessWidth) (mask : Nat) (addrs : Array Nat) : Bool := Id.run do
+  let ab := w.bytesPerAccess
+  for i in [0:32] do
+    if mask.testBit i then
+      let ai := addrs[i]!
+      for j in [i + 1 : 32] do
+        if mask.testBit j then
+          let aj := addrs[j]!
+          if !(ai + ab ≤ aj || aj + ab ≤ ai) then
+            return false
+  return true
+
 theorem checkMaskedWarpByteWriteRaceFree_eq_true_iff (w : AccessWidth) (mask : Nat)
     (addr : Fin 32 → Nat) :
     checkMaskedWarpByteWriteRaceFree w mask addr = true ↔
@@ -1522,6 +1536,63 @@ def fastMaskedBankStats (kind : AccessKind) (w : AccessWidth) (mask : Nat)
         | .atomic => phaseStoreMaxWay 32 (entries.map Prod.fst)
       (max accMw pm, accEx + (pm - 1))) (1, 0)
   (mw == 1, mw, ex)
+
+/-- Zero-`List` imperative runtime equivalent of `fastMaskedBankStats` taking a pre-evaluated
+    32-lane byte-address array `addrs`. Avoids `List.finRange`/`flatMap`/`Vector` heap churn
+    inside hot loop-IV and parametric sweeps. -/
+def fastMaskedBankStatsArr (kind : AccessKind) (w : AccessWidth) (mask : Nat)
+    (addrs : Array Nat) : Bool × Nat × Nat := Id.run do
+  let nPh := w.numPhases
+  let lpp := w.lanesPerPhase
+  let wpl := w.wordsPerLane
+  let mut accMw : Nat := 1
+  let mut accEx : Nat := 0
+  let isAtom := kind == .atomic
+  let mut bankCnt : Array Nat := Array.replicate 32 0
+  let mut firstWord : Array Nat := Array.replicate 32 0
+  for p in [0:nPh] do
+    if p > 0 then
+      for b in [0:32] do
+        bankCnt := bankCnt.set! b 0
+    let mut pm : Nat := 1
+    let mut extra : Array (Nat × Nat) := #[]
+    let baseLane := p * lpp
+    for k in [0:lpp] do
+      let lane := baseLane + k
+      if mask.testBit lane then
+        let a0 := if lane < addrs.size then addrs[lane]! else 0
+        let w0 := a0 >>> 2
+        for j in [0:wpl] do
+          let wa := w0 + j
+          let bk := wa &&& 31
+          let c := bankCnt[bk]!
+          if isAtom then
+            let c' := c + 1
+            bankCnt := bankCnt.set! bk c'
+            if c' > pm then pm := c'
+          else if c == 0 then
+            bankCnt := bankCnt.set! bk 1
+            firstWord := firstWord.set! bk wa
+          else if firstWord[bk]! == wa then
+            pure ()
+          else if c == 1 then
+            bankCnt := bankCnt.set! bk 2
+            extra := extra.push (bk, wa)
+            if 2 > pm then pm := 2
+          else
+            let mut seen := false
+            for (eb, ew) in extra do
+              if eb == bk && ew == wa then
+                seen := true
+                break
+            if !seen then
+              let c' := c + 1
+              bankCnt := bankCnt.set! bk c'
+              extra := extra.push (bk, wa)
+              if c' > pm then pm := c'
+    if pm > accMw then accMw := pm
+    accEx := accEx + (pm - 1)
+  return (accMw == 1, accMw, accEx)
 
 theorem nodup_map_of_inj {α β : Type} {f : α → β} {xs : List α}
     (hnd : xs.Nodup) :
