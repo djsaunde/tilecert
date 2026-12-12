@@ -661,19 +661,29 @@ def _print_lean_summary(
             tot_s = int(k.get("lds_sites_sliced", len(sites)))
             tot_all = int(k.get("lds_sites_total", tot_s))
             unmodeled = int(k.get("unmodeled_lds_ops", 0))
+        psites = k.get("parametric_sites") or []
+        param_always_conf = sum(
+            1
+            for ps in psites
+            if ps.get("verdict") == "ALWAYS_CONFLICT" and ps.get("periodicity_proved", True)
+        )
+        kc += param_always_conf
         n_err += len(k_errs)
         n_conf += kc
         if k_errs:
             tag = "FAIL"
         elif kc > 0:
             tag = "WARN"
-        elif (tot_all > 0 or unmodeled > 0) and tot_s == 0:
+        elif (tot_all > 0 or unmodeled > 0) and tot_s == 0 and not psites:
             tag = "UNVERIFIED"
-        elif tot_s < tot_all:
+        elif tot_s + len(psites) < tot_all:
             tag = "PARTIAL"
+        elif psites:
+            tag = "PARAM"
         else:
             tag = "PASS"
-        print(f"[{tag}] {source} :: {kname} ({arch}) sites={tot_s}/{tot_all} conflicts={kc} errors={len(k_errs)}", file=stream)
+        param_sfx = f" param={len(psites)}" if psites else ""
+        print(f"[{tag}] {source} :: {kname} ({arch}) sites={tot_s}/{tot_all}{param_sfx} conflicts={kc} errors={len(k_errs)}", file=stream)
         sass = k.get("sass_smem_ops")
         if isinstance(sass, dict) and sass.get("total", 0) > 0:
             extra_m = ""
@@ -745,6 +755,31 @@ def _print_lean_summary(
         for e in k_errs:
             print(f"  ERROR: {e}", file=stream)
     return n_err, n_conf, len(fixes)
+
+
+GRID_FILENAMES = (".tilecert-grid.json", "tilecert-grid.json")
+_SKIP_GRID_DIRS = {".git", ".venv", "venv", "node_modules", ".lake", "__pycache__"}
+
+
+def _discover_grid_files(raw_targets: List[str]) -> List[str]:
+    found: List[str] = []
+    seen = set()
+    for t in raw_targets:
+        matched = glob.glob(t, recursive=True) if any(ch in t for ch in "*?[") else [t]
+        for p in matched:
+            if os.path.isdir(p):
+                for root, dnames, fnames in os.walk(p):
+                    dnames[:] = sorted(d for d in dnames if d not in _SKIP_GRID_DIRS)
+                    for fn in sorted(fnames):
+                        if fn in GRID_FILENAMES:
+                            fp = os.path.join(root, fn)
+                            if fp not in seen:
+                                seen.add(fp)
+                                found.append(fp)
+            elif os.path.isfile(p) and os.path.basename(p) in GRID_FILENAMES and p not in seen:
+                seen.add(p)
+                found.append(p)
+    return found
 
 
 def _expand_targets(raw_targets: List[str], include_bins: bool = True) -> List[str]:
@@ -835,8 +870,10 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
         print("ERROR: `tilecert-lean` binary not found. Run `LEAN_NUM_THREADS=2 lake build` first.", file=sys.stderr)
         return 2
 
-    files = _expand_targets(args.targets)
-    if not files:
+    grid_files = _discover_grid_files(args.targets)
+    grid_set = set(grid_files)
+    files = [f for f in _expand_targets(args.targets) if f not in grid_set]
+    if not files and not grid_files:
         print(f"ERROR: no auditable targets matched: {args.targets}", file=sys.stderr)
         return 2
 
@@ -942,13 +979,68 @@ def cmd_audit(argv: List[str], prog: str = "tilecert audit", flat_json_records: 
                     ec, cc, fc = _print_lean_summary(fpath, subcmd, j_obj, check_global=args.check_global)
                 else:
                     ec = sum(len(k.get("errors") or []) for k in (j_obj.get("kernels") or []) if isinstance(k, dict)) + len(j_obj.get("errors") or [])
-                    cc = sum(int(k.get("smem_sites_bank_conflicts", k.get("lds_sites_bank_conflicts", 0))) for k in (j_obj.get("kernels") or []) if isinstance(k, dict))
+                    cc = sum(
+                        int(k.get("smem_sites_bank_conflicts", k.get("lds_sites_bank_conflicts", 0)))
+                        + sum(
+                            1
+                            for ps in (k.get("parametric_sites") or [])
+                            if ps.get("verdict") == "ALWAYS_CONFLICT" and ps.get("periodicity_proved", True)
+                        )
+                        for k in (j_obj.get("kernels") or [])
+                        if isinstance(k, dict)
+                    )
                     fc = len(j_obj.get("suggested_fixes") or [])
                 total_err += ec
                 total_conf += cc
                 total_fixes += fc
                 if not args.quiet and cert_out and os.path.isfile(cert_out):
                     print(f"  EMITTED_CERT={cert_out}")
+
+    # Auto-discovered parametric swizzle grids (.tilecert-grid.json / tilecert-grid.json)
+    for gf in grid_files:
+        rg = subprocess.run([lean_cli, "check-parametric", "--grid-file", gf, "--json"], text=True, capture_output=True)
+        try:
+            gdoc = json.loads(rg.stdout) if rg.stdout.strip() else {"verified": False, "error": rg.stderr.strip()}
+        except json.JSONDecodeError:
+            gdoc = {"verified": False, "error": rg.stderr.strip() or rg.stdout.strip()}
+        gdoc["source"] = gf
+        all_json.append(gdoc)
+        if gdoc.get("verified"):
+            if not args.quiet:
+                print(
+                    f"[PASS] {gf} (parametric grid: {gdoc.get('points_checked', 0)} points verified, "
+                    f"arch={gdoc.get('arch', '')}, width={gdoc.get('width', '')})"
+                )
+        else:
+            total_err += 1
+            ce = gdoc.get("counterexample")
+            if isinstance(ce, dict):
+                msg = (
+                    f"parametric grid counterexample at param_n={ce.get('param_n')} "
+                    f"{ce.get('swizzle')} (row={ce.get('row_bytes')}B): {ce.get('reason')}"
+                )
+            else:
+                msg = str(gdoc.get("error", "parametric grid check failed"))
+            if not args.quiet:
+                print(f"[FAIL] {gf}: {msg}")
+            sarif_docs.append((
+                {
+                    "runs": [{
+                        "results": [{
+                            "ruleId": "tilecert/parametric-grid-failure",
+                            "level": "error",
+                            "message": {"text": msg},
+                            "locations": [{
+                                "physicalLocation": {
+                                    "artifactLocation": {"uri": gf},
+                                    "region": {"startLine": 1},
+                                }
+                            }],
+                        }]
+                    }]
+                },
+                gf,
+            ))
 
     if args.json:
         Path(args.json).parent.mkdir(parents=True, exist_ok=True)

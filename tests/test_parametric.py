@@ -633,3 +633,77 @@ __global__ void hip_dyn_col_f4(float4* out, int stride_f4) {
             assert "% 2 == 1" in psites[0]["precondition"]
         else:
             assert psites[0]["verdict"] in ("CONDITIONAL_BCF", "ALWAYS_CONFLICT")
+
+
+def test_audit_defaults_param_tag_always_conflict_and_grid_autodiscovery(tmp_path: Path):
+    # 1. CONDITIONAL_BCF -> [PARAM] (not [UNVERIFIED]), exit 0 even with --fail-on-conflict
+    cond_ptx = tmp_path / "cond.ptx"
+    cond_ptx.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry cond_k(.param .u32 p_s) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_s];
+    mul.lo.u32 %r3, %r1, %r2;
+    ld.shared.u32 %r4, [%r3];
+    ret;
+}
+""")
+    r_cond = _run_py_cli(["audit", str(cond_ptx), "--arch", "sm_90a", "--fail-on-conflict"])
+    assert r_cond.returncode == 0, r_cond.stdout + r_cond.stderr
+    assert "[PARAM]" in r_cond.stdout
+    assert "[UNVERIFIED]" not in r_cond.stdout
+
+    # 2. ALWAYS_CONFLICT (periodicity_proved=True) -> [WARN] and fails --fail-on-conflict
+    bad_ptx = tmp_path / "always_bad.ptx"
+    bad_ptx.write_text(""".version 8.7
+.target sm_90a
+.address_size 64
+.visible .entry always_bad_k(.param .u32 p_s) {
+    .shared .align 16 .b8 smem[16384];
+    .reg .b32 %r<8>;
+    mov.u32 %r1, %tid.x;
+    ld.param.u32 %r2, [p_s];
+    shl.b32 %r5, %r2, 3;
+    mul.lo.u32 %r3, %r1, %r5;
+    ld.shared.u32 %r4, [%r3];
+    ret;
+}
+""")
+    r_bad = _run_py_cli(["audit", str(bad_ptx), "--arch", "sm_90a", "--fail-on-conflict"])
+    assert r_bad.returncode == 1, r_bad.stdout + r_bad.stderr
+    assert "[WARN]" in r_bad.stdout
+    assert "conflicts=1" in r_bad.stdout
+
+    # 3. Auto-discovered .tilecert-grid.json in target directory
+    good_dir = tmp_path / "repo_good"
+    good_dir.mkdir()
+    (good_dir / ".tilecert-grid.json").write_text(json.dumps({
+        "arch": "sm90",
+        "width": "b128",
+        "points": [
+            {"param_n": 128, "B": 3, "M": 4, "S": 3, "row_bytes": 128},
+            {"param_n": 256, "B": 3, "M": 4, "S": 4, "row_bytes": 256},
+        ],
+    }))
+    r_gok = _run_py_cli(["audit", str(good_dir)])
+    assert r_gok.returncode == 0, r_gok.stdout + r_gok.stderr
+    assert "[PASS]" in r_gok.stdout and "2 points verified" in r_gok.stdout
+
+    bad_dir = tmp_path / "repo_bad"
+    bad_dir.mkdir()
+    (bad_dir / ".tilecert-grid.json").write_text(json.dumps({
+        "arch": "sm90",
+        "width": "b128",
+        "points": [
+            {"param_n": 16384, "B": 4, "M": 4, "S": 3, "row_bytes": 16384},
+        ],
+    }))
+    sarif_out = tmp_path / "grid.sarif"
+    r_gbad = _run_py_cli(["audit", str(bad_dir), "--sarif", str(sarif_out)])
+    assert r_gbad.returncode == 1
+    assert "[FAIL]" in r_gbad.stdout and "non_bijective_swizzle" in r_gbad.stdout
+    sarif = json.loads(sarif_out.read_text())
+    assert any(res["ruleId"] == "tilecert/parametric-grid-failure" for res in sarif["runs"][0]["results"])

@@ -38,7 +38,16 @@ lake env lean Cert.lean
 # Standalone layout/descriptor checks and rewrite synthesis
 .venv/bin/tilecert check --layout "ComposedLayout(Swizzle<3,4,3>, 0, Layout<(8,128),(128,1)>)" --arch sm90 --width b128
 .venv/bin/tilecert optimize --layout "Layout<(8,128),(128,1)>" --arch sm90 --width b128 --out-hpp opt.hpp
+
+# Parametric swizzle grids, symbolic stride preconditions, and ∀-quantified rewrite synthesis
+.venv/bin/tilecert check-parametric --grid-file .tilecert-grid.json --emit-cert GridCert.lean
+.venv/bin/tilecert check-parametric --stride-param stride --arch sm90 --width b128
+.venv/bin/tilecert optimize-parametric --kind pad --arch sm90 --width b128 --elem-bytes 4 --emit-cert PadCert.lean --out-hpp pad.hpp
+.venv/bin/tilecert optimize-parametric --kind swizzle --arch sm90 --width b128 --min-log-row 7 --max-log-row 10 --out-hpp sw.hpp
+.venv/bin/tilecert optimize-parametric --kind gf2 --arch cdna3And4 --width b128 --min-log-row 8 --max-log-row 10 --out-hpp gf2.hpp
 ```
+
+During `tilecert audit`, runtime-parameterized sites (`ld.param` in PTX, `s_load_dword*` kernargs in AMDGPU) are analyzed automatically: `CONDITIONAL_BCF` prints the exact conflict-free precondition (e.g. `stride % 8 == 4`), while proved `ALWAYS_CONFLICT` sites count toward conflicts and fail `--fail-on-conflict`. Any `.tilecert-grid.json` (or `tilecert-grid.json`) in the audited directory is also verified automatically.
 
 ### GitHub Action
 
@@ -62,7 +71,8 @@ By default, the action checks first-party code and hot loops, emits inline PR an
 | Descriptors and TMEM | TMA, `wgmma`, and `tcgen05` 64-bit descriptors, SMEM/LDS limits, Blackwell TMEM (`128x512`, `cta_group::{1,2}`), MXFP8/MXFP4/NVFP4 scale layouts | [DescriptorModel.lean](TileCert/Hardware/DescriptorModel.lean), [TmemModel.lean](TileCert/Hardware/TmemModel.lean), [BlockScaledModel.lean](TileCert/Hardware/BlockScaledModel.lean) |
 | Alignment, races, global | Alignment faults, intra-warp write-write races, 32B NVIDIA and 64B AMD global coalescing | [PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [AmdIsa.lean](TileCert/Isa/AmdIsa.lean), [CoalesceModel.lean](TileCert/Hardware/CoalesceModel.lean) |
 | Triton / Gluon `.ttgir` | `#ttg.{swizzled,amd_rotating,nvmma,padded,shared_linear}` and `#ttng.tensor_memory_encoding` | [Ttgir.lean](TileCert/Isa/Ttgir.lean) |
-| Rewrite synthesis | Conflict-free swizzles (preserving vector alignment `MBase`) or row padding, with C++20 CuTe export | [OptimizerModel.lean](TileCert/Hardware/OptimizerModel.lean), [CppExporter.lean](TileCert/Bridge/CppExporter.lean) |
+| Rewrite synthesis | Conflict-free swizzles (preserving vector alignment `MBase`), row padding, and dual-arch CDNA3+CDNA4 GF(2) XOR rules, with C++20 export | [OptimizerModel.lean](TileCert/Hardware/OptimizerModel.lean), [Parametric.lean](TileCert/Hardware/Parametric.lean), [CppExporter.lean](TileCert/Bridge/CppExporter.lean) |
+| Parametric verification | Universal `∀ base stride` NVIDIA/AMD lifting, unbounded `∀ logRowB` swizzle proofs, runtime-param precondition synthesis (1–2 params, periodicity guard), and JSON parameter grid checks | [Parametric.lean](TileCert/Hardware/Parametric.lean), [PtxIsa.lean](TileCert/Isa/PtxIsa.lean), [AmdIsa.lean](TileCert/Isa/AmdIsa.lean) |
 
 ## Trust boundary
 

@@ -1211,6 +1211,9 @@ private def ptxCurrentFindingKeys (kernels : Array PtxKernelResult) : List Strin
         keys := keys ++ [s!"{k.name}|alignment_trap|{s.opcode}"]
       if s.writeRace then
         keys := keys ++ [s!"{k.name}|write_race|{s.opcode}"]
+    for ps in k.parametricSites do
+      if ps.verdict == .alwaysConflict && ps.periodicityProved then
+        keys := keys ++ [s!"{k.name}|parametric_always_conflict|{ps.opcode}"]
     for e in k.errors do
       keys := keys ++ [s!"{k.name}|error|{e}"]
   return keys
@@ -1229,6 +1232,9 @@ private def amdCurrentFindingKeys (kernels : Array AmdKernelResult) : List Strin
         keys := keys ++ [s!"{k.name}|alignment_trap|{s.opcode}"]
       if s.writeCollision then
         keys := keys ++ [s!"{k.name}|write_race|{s.opcode}"]
+    for ps in k.parametricSites do
+      if ps.verdict == .alwaysConflict && ps.periodicityProved then
+        keys := keys ++ [s!"{k.name}|parametric_always_conflict|{ps.opcode}"]
     for e in k.errors do
       keys := keys ++ [s!"{k.name}|error|{e}"]
   return keys
@@ -1341,11 +1347,13 @@ private def finishAuditExit (o : AuditOpts) (curKeys : List String) (anyErr : Bo
     return (if newKeys.isEmpty then 0 else 1)
   return (if anyErr then 1 else 0)
 
-private def auditStatusTag (hasErrors : Bool) (shownConf sliced total unmodeled : Nat) : String :=
+private def auditStatusTag (hasErrors : Bool) (shownConf sliced total unmodeled : Nat)
+    (paramCount : Nat := 0) (paramAlwaysConf : Nat := 0) : String :=
   if hasErrors then "FAIL"
-  else if shownConf > 0 then "WARN"
-  else if (total > 0 || unmodeled > 0) && sliced == 0 then "UNVERIFIED"
-  else if sliced < total then "PARTIAL"
+  else if shownConf > 0 || paramAlwaysConf > 0 then "WARN"
+  else if (total > 0 || unmodeled > 0) && sliced == 0 && paramCount == 0 then "UNVERIFIED"
+  else if sliced + paramCount < total then "PARTIAL"
+  else if paramCount > 0 then "PARAM"
   else "PASS"
 
 private def fmtFixLoc (f? : Option String) (l? : Option Nat) : String :=
@@ -1492,11 +1500,12 @@ private def cmdAuditAmdGpu (args : List String) : IO UInt32 := do
     for k in kernels do
       totSites := totSites + k.ldsSitesSliced
       totTotal := totTotal + k.ldsSitesTotal
-      totConf := totConf + k.ldsSitesConf
+      let paramAlwaysConf := (k.parametricSites.filter fun ps => ps.verdict == .alwaysConflict && ps.periodicityProved).size
+      totConf := totConf + k.ldsSitesConf + paramAlwaysConf
       totHot := totHot + k.ldsSitesHotConf
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.ldsSitesHotConf else k.ldsSitesConf
-      let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.ldsSitesSliced k.ldsSitesTotal k.unmodeledLdsOps
+      let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.ldsSitesSliced k.ldsSitesTotal k.unmodeledLdsOps k.parametricSites.size paramAlwaysConf
       IO.println s!"[{tag}] {k.name} ({amdArchStr k.arch}): lds={k.staticLdsBytes}B mfma={k.mfmaOps} sites={k.ldsSitesSliced}/{k.ldsSitesTotal} bcf={k.ldsSitesBcf} conf={k.ldsSitesConf} hot_conf={k.ldsSitesHotConf} bounds_err={k.ldsBoundsViolations} uninit={k.ldsUninitReads} direct_lds={k.directLdsSitesSliced}/{k.directLdsSitesTotal} masked={k.maskedSites}"
       for s in k.sites do
         if !s.bankConflictFree && (!o.hotOnly || s.inLoop) then
@@ -1621,11 +1630,12 @@ private def cmdAuditPtx (args : List String) : IO UInt32 := do
     for k in kernels do
       totSites := totSites + k.smemSitesSliced
       totTotal := totTotal + k.smemSitesTotal
-      totConf := totConf + k.smemSitesConf
+      let paramAlwaysConf := (k.parametricSites.filter fun ps => ps.verdict == .alwaysConflict && ps.periodicityProved).size
+      totConf := totConf + k.smemSitesConf + paramAlwaysConf
       totHot := totHot + k.smemSitesHotConf
       totErr := totErr + k.errors.size
       let shownConf := if o.hotOnly then k.smemSitesHotConf else k.smemSitesConf
-      let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.smemSitesSliced k.smemSitesTotal 0
+      let tag := auditStatusTag (!k.errors.isEmpty) shownConf k.smemSitesSliced k.smemSitesTotal 0 k.parametricSites.size paramAlwaysConf
       let fusedNote := if k.ptxasFusedGroups > 0 then s!" ptxas_fused={k.ptxasFusedGroups}" else ""
       IO.println s!"[{tag}] {k.name} ({k.arch}): smem={k.staticSmemBytes}B tma={k.tmaOps} wgmma={k.wgmmaOps}(descs={k.wgmmaDescsChecked}) tcgen05={k.tcgen05MmaOps}(descs={k.ummaDescsChecked}) sites={k.smemSitesSliced}/{k.smemSitesTotal} bcf={k.smemSitesBcf} conf={k.smemSitesConf} hot_conf={k.smemSitesHotConf} atomic_cont={k.smemAtomicContention} bounds_err={k.smemBoundsViolations} uninit={k.smemUninitReads} masked={k.maskedSites} wf={k.totalSmemWavefronts}{fusedNote}"
       for s in k.sites do
