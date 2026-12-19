@@ -2655,3 +2655,5 @@ def main (args : List String) : IO UInt32 := do
           IO.eprintln s!"ERROR: unknown subcommand '{cmd}'"
           printUsage
           return 2
+
+-- ci cache verification probe
