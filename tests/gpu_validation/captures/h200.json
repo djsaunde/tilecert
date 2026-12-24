@@ -1,0 +1,473 @@
+{
+  "sku": "H200",
+  "eff_arch": "sm_90a",
+  "device": {
+    "gpu_name": "NVIDIA H200",
+    "compute_cap_major": 9,
+    "compute_cap_minor": 0,
+    "multiprocessor_count": 132,
+    "l2_cache_bytes": 62914560,
+    "warp_size": 32,
+    "max_smem_per_sm": 233472,
+    "max_smem_per_block_optin": 232448,
+    "max_smem_per_block_default": 49152,
+    "reserved_smem_per_block": 1024,
+    "cuda_driver_version": 13030,
+    "cuda_runtime_version": 12090
+  },
+  "isa_probes": {
+    "ldmatrix_x4": {
+      "supported": true
+    },
+    "stmatrix_x4": {
+      "supported": true
+    },
+    "tma_2d": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp1gxris7c/tma_2d.ptx, line 5; error   : Feature 'cp.async.bulk.tensor with destination state space as .shared::cta' requires PTX ISA .version 8.6 or later\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "wgmma_fence": {
+      "supported": true
+    },
+    "tcgen05_alloc": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp1gxris7c/tcgen05_alloc.ptx, line 5; error   : Instruction 'tcgen05.alloc' not supported on .target 'sm_90a'\nptxas /tmp/tmp1gxris7c/tcgen05_alloc.ptx, line 5; error   : Feature '.cta_group::1' not supported "
+    },
+    "ld_global_v8_u32_ptx88": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp1gxris7c/ld_global_v8_u32_ptx88.ptx, line 5; error   : Feature '256 bit wide load/store' requires .target sm_100 or higher\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "ld_global_v4_b64_ptx88": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp1gxris7c/ld_global_v4_b64_ptx88.ptx, line 5; error   : Feature '256 bit wide load/store' requires .target sm_100 or higher\nptxas fatal   : Ptx assembly aborted due to errors"
+    },
+    "ld_shared_v8_u32_ptx88": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp1gxris7c/ld_shared_v8_u32_ptx88.ptx, line 5; error   : Feature '256 bit wide load/store' requires .target sm_100 or higher\nptxas /tmp/tmp1gxris7c/ld_shared_v8_u32_ptx88.ptx, line 5; error   : global state s"
+    },
+    "ld_shared_v4_b64_ptx88": {
+      "supported": false,
+      "error": "ptxas /tmp/tmp1gxris7c/ld_shared_v4_b64_ptx88.ptx, line 5; error   : Feature '256 bit wide load/store' requires .target sm_100 or higher\nptxas /tmp/tmp1gxris7c/ld_shared_v4_b64_ptx88.ptx, line 5; error   : global state s"
+    }
+  },
+  "tma_modes": [
+    {
+      "sid": 0,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 0,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 1,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 2,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "store",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 3,
+      "dir": "load",
+      "encode_rc": 0,
+      "sync_rc": 0,
+      "mismatches_std": 0
+    },
+    {
+      "sid": 4,
+      "dir": "store",
+      "encode_rc": 1
+    },
+    {
+      "sid": 4,
+      "dir": "load",
+      "encode_rc": 1
+    },
+    {
+      "sid": 5,
+      "dir": "store",
+      "encode_rc": 1
+    },
+    {
+      "sid": 5,
+      "dir": "load",
+      "encode_rc": 1
+    },
+    {
+      "sid": 6,
+      "dir": "store",
+      "encode_rc": 1
+    },
+    {
+      "sid": 6,
+      "dir": "load",
+      "encode_rc": 1
+    }
+  ],
+  "ncu_exact": 22,
+  "ncu_total": 22,
+  "ncu_rows": [
+    {
+      "kernel": "smem_ld_b32_linear_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b32",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b32_broadcast_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b32",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b32_stride32_32way",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b32",
+        "kind": "load",
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 31,
+      "ncu_wf": 32,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b128_sw343_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b128",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_b128_sw252_sm100_clean",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "b128",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_ldmatrix_x1_inactive_garbage",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "ldmatrix_x1",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_ld_ldmatrix_x2_inactive_garbage",
+      "cat": "smem_ld",
+      "pred": {
+        "cat": "smem_ld",
+        "width": "ldmatrix_x2",
+        "kind": "load",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 2
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 2,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_linear_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_stride32_32way",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 32,
+        "pred_excess_wf": 31,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 31,
+      "ncu_wf": 32,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_same_word",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_two_words_same_bank",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 2,
+        "pred_excess_wf": 1,
+        "pred_total_wf": 2
+      },
+      "ncu_conf": 1,
+      "ncu_wf": 2,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b8_same_word_distinct_bytes",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b8",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b16_same_word_distinct_halves",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b16",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b32_pred_lane0_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b32",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b128_sw343_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b128",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_b128_noswizzle_conflict",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "b128",
+        "kind": "store",
+        "lean_bcf": false,
+        "pred_max_way": 8,
+        "pred_excess_wf": 28,
+        "pred_total_wf": 32
+      },
+      "ncu_conf": 28,
+      "ncu_wf": 32,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_stmatrix_x4_sw343_clean",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "ldmatrix_x4",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 4
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 4,
+      "exact_ok": true
+    },
+    {
+      "kernel": "smem_st_stmatrix_x1_inactive_garbage",
+      "cat": "smem_st",
+      "pred": {
+        "cat": "smem_st",
+        "width": "ldmatrix_x1",
+        "kind": "store",
+        "lean_bcf": true,
+        "pred_max_way": 1,
+        "pred_excess_wf": 0,
+        "pred_total_wf": 1
+      },
+      "ncu_conf": 0,
+      "ncu_wf": 1,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_coalesced_u32_4sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 4
+      },
+      "ncu_sectors": 4,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_coalesced_u128_16sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 16
+      },
+      "ncu_sectors": 16,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_misaligned_plus4_5sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 5
+      },
+      "ncu_sectors": 5,
+      "exact_ok": true
+    },
+    {
+      "kernel": "gmem_stride8_u32_32sec",
+      "cat": "gmem",
+      "pred": {
+        "cat": "gmem",
+        "pred_sectors": 32
+      },
+      "ncu_sectors": 32,
+      "exact_ok": true
+    }
+  ]
+}

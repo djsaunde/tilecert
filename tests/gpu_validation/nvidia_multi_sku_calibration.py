@@ -9,19 +9,19 @@ TileCert — Multi-SKU NVIDIA Silicon Calibration Suite via Modal (Zero-ctypes, 
 
 Usage:
   .venv/bin/modal run tests/gpu_validation/nvidia_multi_sku_calibration.py --skus A100,A10G,L40S,B200,B300
+  python3 tests/gpu_validation/nvidia_multi_sku_calibration.py --local --sku RTX4070_LAPTOP
 """
 
 from __future__ import annotations
 
+import argparse
 import csv
 import io
 import json
 import os
 import subprocess
 import tempfile
-from typing import Any, Dict, List
-
-import modal
+from typing import Any, Dict, List, Optional
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 LEAN_ORACLE = os.path.join(REPO_ROOT, ".lake", "build", "bin", "tilecert-oracle")
@@ -499,7 +499,7 @@ def _probe_ptxas(arch_flag: str) -> Dict[str, Any]:
     return out
 
 
-def _run_sku_full(arch_flag: str, enable_sm90: bool, run_tma: bool, run_ncu: bool) -> dict:
+def _run_sku_full(arch_flag: str, enable_sm90: Optional[bool], run_tma: Optional[bool], run_ncu: bool) -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         # 1. Device properties
         dev_cu = os.path.join(tmp, "dev.cu")
@@ -517,6 +517,14 @@ def _run_sku_full(arch_flag: str, enable_sm90: bool, run_tma: bool, run_ncu: boo
         eff_arch = arch_flag
         if eff_arch == "auto_blackwell":
             eff_arch = f"{cc}a"
+        is_sm90 = device_info["compute_cap_major"] >= 9
+        if eff_arch == "auto":
+            eff_arch = f"{cc}a" if is_sm90 else cc
+        # None = decide from the card (local mode)
+        if enable_sm90 is None:
+            enable_sm90 = is_sm90
+        if run_tma is None:
+            run_tma = is_sm90
 
         # 2. ptxas ISA probes (safe subprocesses)
         isa_probes = _probe_ptxas(eff_arch)
@@ -592,33 +600,63 @@ def _run_sku_full(arch_flag: str, enable_sm90: bool, run_tma: bool, run_ncu: boo
         }
 
 
-app = modal.App("tilecert-nvidia-multi-sku-calibration")
-cuda_image = modal.Image.from_registry("nvidia/cuda:12.9.1-devel-ubuntu22.04", add_python="3.12")
+# Modal entrypoints (lazy-imported so `--local` works even without modal)
+try:
+    import modal
 
+    app = modal.App("tilecert-nvidia-multi-sku-calibration")
+    cuda_image = modal.Image.from_registry("nvidia/cuda:12.9.1-devel-ubuntu22.04", add_python="3.12")
 
-@app.function(image=cuda_image, gpu="A100", timeout=600)
-def calibrate_a100() -> dict:
-    return _run_sku_full("sm_80", enable_sm90=False, run_tma=False, run_ncu=True)
+    @app.function(image=cuda_image, gpu="A100", timeout=600)
+    def calibrate_a100() -> dict:
+        return _run_sku_full("sm_80", enable_sm90=False, run_tma=False, run_ncu=True)
 
+    @app.function(image=cuda_image, gpu="A10G", timeout=600)
+    def calibrate_a10g() -> dict:
+        return _run_sku_full("sm_86", enable_sm90=False, run_tma=False, run_ncu=True)
 
-@app.function(image=cuda_image, gpu="A10G", timeout=600)
-def calibrate_a10g() -> dict:
-    return _run_sku_full("sm_86", enable_sm90=False, run_tma=False, run_ncu=True)
+    @app.function(image=cuda_image, gpu="L40S", timeout=600)
+    def calibrate_l40s() -> dict:
+        return _run_sku_full("sm_89", enable_sm90=False, run_tma=False, run_ncu=True)
 
+    @app.function(image=cuda_image, gpu="B200", timeout=600)
+    def calibrate_b200() -> dict:
+        return _run_sku_full("sm_100a", enable_sm90=True, run_tma=True, run_ncu=False)
 
-@app.function(image=cuda_image, gpu="L40S", timeout=600)
-def calibrate_l40s() -> dict:
-    return _run_sku_full("sm_89", enable_sm90=False, run_tma=False, run_ncu=True)
+    @app.function(image=cuda_image, gpu="B300", timeout=600)
+    def calibrate_b300() -> dict:
+        return _run_sku_full("auto_blackwell", enable_sm90=True, run_tma=True, run_ncu=True)
 
+    @app.local_entrypoint()
+    def main(skus: str = "A100,A10G,L40S,B200,B300"):
+        fn_map = {
+            "A100": (calibrate_a100, False),
+            "A10G": (calibrate_a10g, False),
+            "L40S": (calibrate_l40s, False),
+            "B200": (calibrate_b200, True),
+            "B300": (calibrate_b300, True),
+        }
+        selected = [s.strip().upper() for s in skus.split(",") if s.strip()]
+        handles = {}
+        for s in selected:
+            fn, _ = fn_map[s]
+            print(f"Spawning Modal calibration for {s}...")
+            handles[s] = fn.spawn()
 
-@app.function(image=cuda_image, gpu="B200", timeout=600)
-def calibrate_b200() -> dict:
-    return _run_sku_full("sm_100a", enable_sm90=True, run_tma=True, run_ncu=False)
+        def results():
+            for s in selected:
+                _, is_sm90 = fn_map[s]
+                print(f"\n================ {s} ================")
+                try:
+                    raw = handles[s].get()
+                except Exception as e:
+                    print(f"FAILED {s}: {e}")
+                    continue
+                yield s, is_sm90, raw
 
-
-@app.function(image=cuda_image, gpu="B300", timeout=600)
-def calibrate_b300() -> dict:
-    return _run_sku_full("auto_blackwell", enable_sm90=True, run_tma=True, run_ncu=True)
+        _report(results())
+except ImportError:
+    pass
 
 
 def _swizzle(B: int, M: int, S: int, x: int) -> int:
@@ -677,30 +715,8 @@ def _lean_predictions(include_sm90: bool) -> Dict[str, Dict[str, Any]]:
     return preds
 
 
-@app.local_entrypoint()
-def main(skus: str = "A100,A10G,L40S,B200,B300"):
-    fn_map = {
-        "A100": (calibrate_a100, False),
-        "A10G": (calibrate_a10g, False),
-        "L40S": (calibrate_l40s, False),
-        "B200": (calibrate_b200, True),
-        "B300": (calibrate_b300, True),
-    }
-    selected = [s.strip().upper() for s in skus.split(",") if s.strip()]
-    handles = {}
-    for s in selected:
-        fn, _ = fn_map[s]
-        print(f"Spawning Modal calibration for {s}...")
-        handles[s] = fn.spawn()
-
-    for s in selected:
-        _, is_sm90 = fn_map[s]
-        print(f"\n================ {s} ================")
-        try:
-            raw = handles[s].get()
-        except Exception as e:
-            print(f"FAILED {s}: {e}")
-            continue
+def _report(results) -> None:
+    for s, is_sm90, raw in results:
         if "error" in raw:
             print(f"ERROR {s}: {raw['error']}")
             continue
@@ -769,3 +785,23 @@ def main(skus: str = "A100,A10G,L40S,B200,B300"):
         with open(out_path, "w") as f:
             json.dump(payload, f, indent=2)
         print(f"Saved -> {out_path}")
+
+
+def cli_main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--local", action="store_true", help="Run the suite on this machine's NVIDIA GPU instead of Modal")
+    ap.add_argument("--sku", default="LOCAL", help="Capture name for --local (written to captures/<sku>.json, file name lowercased)")
+    args = ap.parse_args()
+    if args.local:
+        sku = args.sku.strip().upper()
+        print(f"\n================ {sku} ================")
+        raw = _run_sku_full("auto", enable_sm90=None, run_tma=None, run_ncu=True)
+        is_sm90 = raw.get("device", {}).get("compute_cap_major", 0) >= 9
+        _report([(sku, is_sm90, raw)])
+        return 0
+    print("Run via Modal API: `.venv/bin/modal run tests/gpu_validation/nvidia_multi_sku_calibration.py --skus L40S`")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_main())

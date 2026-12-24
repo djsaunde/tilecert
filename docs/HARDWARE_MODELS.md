@@ -1,22 +1,24 @@
-# Silicon-Validated GPU Memory Models (11 SKUs: A100, A10G, L40S, H100, B200, B300, RTX PRO 6000, RTX 5090, GB10, MI300X, MI350X)
+# Silicon-Validated GPU Memory Models (13 SKUs: A100, A10G, L40S, RTX 4070 Laptop, H100, H200, B200, B300, RTX PRO 6000, RTX 5090, GB10, MI300X, MI350X)
 
-Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **eleven physical GPU SKUs** spanning every NVIDIA generation from Ampere through Grace-Blackwell GB10 (`sm_121a`) plus AMD CDNA3 and CDNA4:
+Formal verification of GPU memory layouts is only as faithful as the hardware model inside the proof assistant. To close the spec-vs-silicon gap, TileCert validates its Lean 4 hardware models ([BankModel.lean](../TileCert/Hardware/BankModel.lean), [CoalesceModel.lean](../TileCert/Hardware/CoalesceModel.lean), [DescriptorModel.lean](../TileCert/Hardware/DescriptorModel.lean), [AmdLdsModel.lean](../TileCert/Hardware/AmdLdsModel.lean)) against real hardware performance counters, `ptxas`, and live TMA execution across **thirteen physical GPU SKUs** spanning every NVIDIA generation from Ampere through Grace-Blackwell GB10 (`sm_121a`) plus AMD CDNA3 and CDNA4:
 
 | GPU | ISA Target | Profiler / Method | Calibration Result | Raw Capture |
 |---|---|---|---|---|
 | **NVIDIA A100 SXM4** | `sm_80` (Ampere) | `ncu` + `ptxas` + device attrs (`164 KiB` SMEM) | **20 / 20 exact** | [a100.json](../tests/gpu_validation/captures/a100.json) |
 | **NVIDIA A10G / A10** | `sm_86` (Ampere) | `ncu` + `ptxas` + device attrs (`100 KiB` SMEM) | **20 / 20 exact** | [a10g.json](../tests/gpu_validation/captures/a10g.json) |
 | **NVIDIA L40S** | `sm_89` (Ada) | `ncu` + `ptxas` + device attrs (`100 KiB` SMEM) | **20 / 20 exact** | [l40s.json](../tests/gpu_validation/captures/l40s.json) |
+| **NVIDIA GeForce RTX 4070 Laptop** | `sm_89` (Ada) | `ncu` + `ptxas` + device attrs (`36 SMs`, `100 KiB` SMEM) | **20 / 20 exact** | [rtx4070_laptop.json](../tests/gpu_validation/captures/rtx4070_laptop.json) |
 | **NVIDIA Hopper H100** | `sm_90a` (Hopper) | `ncu` (`l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_{ld,st}.sum`, `wavefronts`, `t_sectors`) | **22 / 22 exact** | [h100.json](../tests/gpu_validation/captures/h100.json) |
+| **NVIDIA Hopper H200** | `sm_90a` (Hopper) | `ncu` + `ptxas` + device attrs (`132 SMs`, `228 KiB` SMEM) | **22 / 22 exact** | [h200.json](../tests/gpu_validation/captures/h200.json) |
 | **NVIDIA Blackwell B200** | `sm_100a` (Blackwell) | `ncu` + all 7 TMA Load/Store modes + `ptxas` CUDA 12.9.1 | **22 / 22 exact + 7/7 TMA** | [b200.json](../tests/gpu_validation/captures/b200.json) |
 | **NVIDIA Blackwell Ultra B300** | `sm_103a` (Blackwell Ultra) | `ncu` (CUDA 13.1) + all 7 TMA Load/Store modes + `ptxas` (`148 SMs`, `228 KiB` SMEM) | **22 / 22 exact + 7/7 TMA** | [b300.json](../tests/gpu_validation/captures/b300.json) |
-| **NVIDIA RTX PRO 6000 Blackwell** | `sm_120a` (Blackwell Server) | Live all 7 TMA Load/Store modes + device attrs (`188 SMs`, `100 KiB` SMEM) | **7 / 7 TMA + SMEM** | [rtxpro6000.json](../tests/gpu_validation/captures/rtxpro6000.json) |
+| **NVIDIA RTX PRO 6000 Blackwell** | `sm_120a` (Blackwell Server) | `ncu` + live all 7 TMA Load/Store modes + device attrs (`188 SMs`, `100 KiB` SMEM) | **22 / 22 exact + 7 / 7 TMA + SMEM** | [rtxpro6000.json](../tests/gpu_validation/captures/rtxpro6000.json), [rtxpro6000_ncu.json](../tests/gpu_validation/captures/rtxpro6000_ncu.json) |
 | **NVIDIA GeForce RTX 5090** | `sm_120` (GeForce Blackwell) | Driver API + PTX 8.7/8.8 JIT + all 7 TMA modes + volatile `ld.shared` timing (`100 KiB` SMEM) | **7 / 7 TMA + ISA + bank scaling** | [rtx5090.json](../tests/gpu_validation/captures/rtx5090.json) |
 | **NVIDIA GB10 (DGX Spark)** | `sm_121a` (Grace-Blackwell ARM64) | Live all 7 TMA Load/Store modes + `ptxas` PTX 9.0 + device attrs (`48 SMs`, `100 KiB` SMEM) | **7 / 7 TMA + ISA + SMEM** | [gb10.json](../tests/gpu_validation/captures/gb10.json) |
 | **AMD Instinct MI300X** | `gfx942` (CDNA3) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **20 / 20 exact** | [mi300x.json](../tests/gpu_validation/captures/mi300x.json) |
 | **AMD Instinct MI350X** | `gfx950` (CDNA4) | `rocprofv3` (`SQ_LDS_BANK_CONFLICT`, `TCP_TCC_READ_REQ_sum`) | **24 / 24 exact** | [mi350x.json](../tests/gpu_validation/captures/mi350x.json) |
 
-Total hardware counter concordance: **170 / 170 exact integer matches** (`126/126` NVIDIA `ncu` across 6 architectures + `44/44` AMD `rocprofv3` across 2 architectures), replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`.
+Total hardware counter concordance: **234 / 234 exact integer matches** (`190/190` NVIDIA `ncu` across 7 architectures + `44/44` AMD `rocprofv3` across 2 architectures), replayed automatically in CI via `test_h100_and_b200_silicon_concordance_exact` and `test_mi300x_and_mi350x_silicon_concordance_exact`.
 
 ---
 
@@ -147,7 +149,7 @@ Matching documented CDNA cache hierarchy on both MI300X and MI350X, `TCP_TCC_REA
 ## Reproducing Locally & on Live GPUs
 
 ```bash
-# Replay all 170 captured silicon kernel checks against compiled Lean 4 `tilecert-oracle` on CPU
+# Replay all 234 captured silicon kernel checks against compiled Lean 4 `tilecert-oracle` on CPU
 .venv/bin/pytest -v -k silicon_concordance_exact
 
 # Re-run live NVIDIA H100 / B200 capture via Modal + Nsight Compute

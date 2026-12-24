@@ -327,7 +327,7 @@ def test_ptx_ldmatrix_x1_x2_inactive_lanes_and_b256_arch_guards(tmp_path: Path):
 
 
 def test_h100_and_b200_silicon_concordance_exact():
-    """Replay ALL 126 captured NVIDIA `ncu` kernels across 6 architectures against Lean `tilecert-oracle`."""
+    """Replay ALL 190 captured NVIDIA `ncu` kernels across 7 architectures against Lean `tilecert-oracle`."""
     harness_path = os.path.join(REPO_ROOT, "tests", "gpu_validation", "nvidia_ncu_concordance.py")
     spec = importlib.util.spec_from_file_location("nvidia_ncu_concordance", harness_path)
     mod = importlib.util.module_from_spec(spec)
@@ -341,7 +341,10 @@ def test_h100_and_b200_silicon_concordance_exact():
         ("a100.json", 20),
         ("a10g.json", 20),
         ("l40s.json", 20),
+        ("rtx4070_laptop.json", 20),
         ("b300.json", 22),
+        ("h200.json", 22),
+        ("rtxpro6000_ncu.json", 22),
     ):
         raw = json.loads(open(os.path.join(captures_dir, json_name)).read())
         rows = raw.get("ncu_rows", raw.get("rows", []))

@@ -107,7 +107,7 @@ Lean 4 checks layout algebra, bank/LDS conflict freedom, parametric precondition
 
 ## Validation
 
-Hardware models match **170 / 170** measured `ncu` and `rocprofv3` counter values across 11 physical GPUs (A100, A10G, L40S, H100, B200, B300, RTX PRO 6000, RTX 5090, GB10, MI300X, and MI350X; see [docs/HARDWARE_MODELS.md](docs/HARDWARE_MODELS.md)) and are differential-tested against PyCuTe, host C++20 CUTLASS, and Triton C++. Upstream bug reports and PRs are tracked in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
+Hardware models match **234 / 234** measured `ncu` and `rocprofv3` counter values across 13 physical GPUs (A100, A10G, L40S, RTX 4070 Laptop, H100, H200, B200, B300, RTX PRO 6000, RTX 5090, GB10, MI300X, and MI350X; see [docs/HARDWARE_MODELS.md](docs/HARDWARE_MODELS.md)) and are differential-tested against PyCuTe, host C++20 CUTLASS, and Triton C++. Upstream bug reports and PRs are tracked in [docs/UPSTREAM_CONTRIBUTIONS.md](docs/UPSTREAM_CONTRIBUTIONS.md).
 
 ## Build and Test
 
